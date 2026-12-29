@@ -59,7 +59,8 @@ VOLUME_TUBES = {"double_rarefaction_3d": [(1, 2)], "shu_osher_3d": [(1, 10)],
                 "noh_wall_3d": [(0, 1)]}
 RT = ("rayleigh_taylor", "rayleigh_taylor_3d")
 MACH = ("double_mach", "double_mach_3d")
-PHYSICAL = ("implosion", "implosion_3d", "noh", "noh_3d", *RT, *MACH)
+DISK = ("keplerian_disk", "keplerian_disk_3d")
+PHYSICAL = (*DISK, "implosion", "implosion_3d", "noh", "noh_3d", *RT, *MACH)
 GRAY_VOLUME = tuple(f"radiation_3d_m{degree}" for degree in range(1, 4))
 WALL_VOLUME = tuple(f"marshak_3d_m{degree}" for degree in range(1, 4))
 VOLUME_MOMENTS = GRAY_VOLUME + WALL_VOLUME + tuple(f"{profile}_3d_m{degree}" for profile in ("radiation_front", "gaussian_pulse")
@@ -94,7 +95,7 @@ def options(problem, family, width, threshold=0.08):
         stop = ".0001" if problem == "interacting_blasts_3d" else ".001"
     if problem in RT:
         stop = ".01"
-    if problem in MACH:
+    if problem in MACH + DISK:
         stop = ".02"
     if problem in VOLUME_MOMENTS:
         stop = ".25" if problem in WALL_VOLUME else ".06"
@@ -588,12 +589,12 @@ def compare_volume_tube(args, root, name, width):
 
 
 def physical_time(name):
-    return .02 if name in MACH else .01 if name in RT else .001
+    return .02 if name in MACH + DISK else .01 if name in RT else .001
 
 
 def check_physical_profile(path, name, width, cells, fine):
     axes = "xyz" if name.endswith("_3d") else "xy"
-    length = .3 if name.startswith("implosion") else 1.
+    length = 5. if name in DISK else .3 if name.startswith("implosion") else 1.
     side = 2 * width
     aspect = 4 if name in MACH else 1
     occupied = bytearray(aspect * side**len(axes))
@@ -603,8 +604,10 @@ def check_physical_profile(path, name, width, cells, fine):
         rows = csv.DictReader(stream)
         fields = ["time", *axes, "rho", *("v" + a for a in axes), "p", "energy", "tau",
                   "specific_internal_energy", "using_tau"]
-        if name.startswith("noh"):
+        if name.startswith("noh") or name in DISK:
             fields.extend(["rho_reference", *("v" + a + "_reference" for a in axes), "p_reference"])
+        if name in DISK:
+            fields.extend(["r", "specific_angular_momentum", "circular_velocity"])
         if rows.fieldnames != [*fields, "level", "dx"]:
             raise ValueError(f"wrong physical profile columns for {name}")
         for row in rows:
@@ -619,17 +622,18 @@ def check_physical_profile(path, name, width, cells, fine):
             stride = 2 >> level
             for axis in axes:
                 pos = float(row[axis])
-                index = round(pos / dx - .5)
+                origin = -2.5 if name in DISK and axis != "z" else 0.
+                index = round((pos - origin) / dx - .5)
                 extent = width * (aspect if axis == "x" else 1)
-                if not 0 <= index < extent << level or pos != (index + .5) * dx:
+                if not 0 <= index < extent << level or pos != origin + (index + .5) * dx:
                     raise ValueError("misaligned physical cell")
                 spans.append(range(index * stride, (index + 1) * stride))
-            if name == "double_mach_3d":
-                # The incident shock and all refinement tags are extruded in z.
+            if name in ("double_mach_3d", "keplerian_disk_3d"):
+                # Both initial conditions and their refinement tags are extruded in z.
                 key = (spans[0].start, spans[1].start)
                 state = tuple(float(v) for k, v in row.items() if k != "z")
                 if float(row["vz"]) or columns.setdefault(key, state) != state:
-                    raise ValueError("nonuniform Mach column")
+                    raise ValueError("nonuniform physical column")
             for point in itertools.product(*spans):
                 index = 0
                 for coord in point:
@@ -663,6 +667,14 @@ def check_physical_state(state, name, width):
             raise ValueError("invalid moving shock boundary")
         if name.endswith("_3d") and (float(state["max_abs_vz"]) or float(state["max_z_density_jump"])):
             raise ValueError("unexpected transverse Mach variation")
+    if name in DISK:
+        if (not all(float(state[k]) > 0 for k in ("angular_momentum", "rho_l1", "velocity_l1",
+                                                  "pressure_linf", "circular_speed_l1")) or
+                not float(state["work"]) or not float(state["angular_change"]) or
+                any("gravity_impulse_" + a not in state for a in "xy")):
+            raise ValueError("missing Keplerian source or spreading diagnostics")
+        if name.endswith("_3d") and (float(state["max_abs_vz"]) or float(state["max_z_density_jump"])):
+            raise ValueError("unexpected transverse disk variation")
     if name in RT:
         # Constant vertical gravity in a closed box, periodic horizontally.
         impulse = -.5 * float(state["mass"]) * float(state["t"])
@@ -678,6 +690,31 @@ def check_physical_state(state, name, width):
             for key in ("mass", "energy", "normal"):
                 if axis + side + "_" + key not in state:
                     raise ValueError("missing face budget")
+
+
+def check_disk(path, state, dimensions):
+    # Use physical cell volumes on the five-unit box. FV1 need not conserve
+    # angular momentum, so verify the measured change against the initial disk.
+    angular = initial = mass = 0.
+    with path.open() as stream:
+        for row in csv.DictReader(stream):
+            x, y, dx = (float(row[k]) for k in ("x", "y", "dx"))
+            r = math.hypot(x, y)
+            speed = r * (r * r + .01)**(-.75)
+            specific = x * float(row["vy"]) - y * float(row["vx"])
+            if (not math.isclose(r, float(row["r"]), rel_tol=1.e-14) or
+                    not math.isclose(speed, float(row["circular_velocity"]), rel_tol=1.e-14) or
+                    not math.isclose(specific, float(row["specific_angular_momentum"]), abs_tol=1.e-14, rel_tol=1.e-14)):
+                raise ValueError("inconsistent disk coordinates or velocity")
+            volume = dx**dimensions
+            mass += volume * float(row["rho"])
+            angular += volume * float(row["rho"]) * specific
+            initial += volume * float(row["rho_reference"]) * (
+                x * float(row["vy_reference"]) - y * float(row["vx_reference"]))
+    if (not math.isclose(float(state["mass"]), mass, rel_tol=1.e-12) or
+            not math.isclose(float(state["angular_momentum"]), angular, rel_tol=1.e-12) or
+            abs(float(state["angular_change"]) - (angular - initial)) > 1.e-12 * abs(initial)):
+        raise ValueError("disk angular momentum or mass differs from profile")
 
 
 def check_vertical_energy(path, dimensions, cells, *values):
@@ -718,6 +755,8 @@ def compare_physical(args, root, name, width):
         raise ValueError(f"different physical profiles or budgets for {name}")
     check_physical_state(state, name, width)
     check_physical_profile(profiles[0], name, width, int(state["cells"]), int(state["fine_cells"]))
+    if name in DISK:
+        check_disk(profiles[0], state, 3 if name.endswith("_3d") else 2)
     if name in RT:
         check_vertical_energy(profiles[0], 3 if name.endswith("_3d") else 2, int(state["cells"]),
                               reference[1]["kinetic_y"], state["kinetic_y"])

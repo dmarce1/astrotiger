@@ -86,11 +86,14 @@ class Coverage(unittest.TestCase):
 
     def test_physical_controls(self):
         for name in coverage.PHYSICAL:
-            width = 12 if name in coverage.RT or name == "double_mach" else 10
+            width = 12 if name in coverage.RT + coverage.DISK or name == "double_mach" else 10
             self.assertEqual(self.cases[name], ["physical", width])
             flags = coverage.options(name, *self.cases[name])
             self.assertIn("--grid.order=1", flags)
             self.assertEqual("--hydro.gamma=1.4" in flags, name.startswith("implosion") or name in coverage.MACH)
+            if name in coverage.DISK:
+                self.assertIn("--run.finalTime=.02", flags)
+                self.assertIn("--amr.blockSize=2", flags)
             if name in coverage.MACH:
                 self.assertIn("--run.finalTime=.02", flags)
                 self.assertIn("--amr.blockSize=4" if width == 12 else "--amr.blockSize=2", flags)
@@ -110,6 +113,13 @@ class Coverage(unittest.TestCase):
         for key in ("gravity_impulse", "max_abs_vy", "kinetic_y"):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 coverage.check_physical_state(dict(rt, **{key: "0"}), "rayleigh_taylor", 10)
+        disk = dict(state, case="keplerian_disk", gamma=str(5 / 3), t=".02", work=".001",
+                    gravity_impulse_x="0", gravity_impulse_y="0", angular_momentum="2",
+                    angular_change="-.1", circular_speed_l1=".01", rho_l1=".01", velocity_l1=".01", pressure_linf=".01")
+        coverage.check_physical_state(disk, "keplerian_disk", 10)
+        for key in ("angular_change", "work", "circular_speed_l1", "angular_momentum"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                coverage.check_physical_state({**disk, key: "0"}, "keplerian_disk", 10)
         mach = dict(state, case="double_mach", t=".02", nx="40", work="0", shock_top_x=".9749570435321427",
                     cells="640", fine_cells="320", updates="640")
         coverage.check_physical_state(mach, "double_mach", 10)
