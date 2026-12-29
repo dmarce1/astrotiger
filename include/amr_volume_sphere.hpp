@@ -298,7 +298,10 @@ public:
                     owns(p) ? lambda[l] * (l < r ? .25 : 1.) : 0.,
                     owns(q) ? lambda[r] * (r < l ? .25 : 1.) : 0.);
             }
-            double const z = dt * chi_ / job_.ratio;
+            // A finite physical step can have an unrepresentable dt * chi.
+            // Keep the usual rounding order away from the overflow boundary.
+            double const z = dt < std::numeric_limits<double>::max() / chi_ ?
+                dt * chi_ / job_.ratio : (dt / job_.ratio) * chi_;
             for (int p = 0; p < patches(); ++p) {
                 if (!owns(p)) continue;
                 auto const& [l, box] = layout_[p];
