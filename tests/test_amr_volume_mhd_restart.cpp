@@ -53,17 +53,37 @@ static void exercise(Shock kind, std::string const& mode, Path const& path) {
         FaceAudit::offline([&] { serial.emplace(kind, g.width, true); });
     });
     FaceAudit audit(g, *serial);
+    int donor = -1, slot = -1, detector = -1;
     FaceAudit::vote(kind, "layout", [&] {
         audit.map();
+        if (mode == "write" && distributed::sites() == 3) {
+            // Choose an actual fine face that has to change owners in
+            // both directions. Slot 3 is the low face, 0 the high face.
+            for (std::size_t i = 1; i < g.layers.size() && donor < 0; ++i) {
+                auto const& left = g.layers[i - 1];
+                auto const& right = g.layers[i];
+                if (left.n == right.n) continue;
+                auto const& fine = left.n > right.n ? left : right;
+                for (int id = fine.start; id < fine.start + fine.n * fine.n; ++id) {
+                    if (g.owner[id] != 2) continue;
+                    donor = id;
+                    slot = left.n > right.n ? 0 : 3;
+                    break;
+                }
+            }
+            FaceAudit::expect(donor >= 0, "third owner has no fine subface");
+        }
         compare(audit, now, reference, false);
     });
     bool const reject = mode == "reject";
     if (mode != "write") {
         // Inject a bit error into a single incident fine donor only. In
         // reject mode the caller supplies a damaged file instead.
-        bool const accepted = restore(g, now, end, path, reject ? -1 : audit.poison, audit.field);
+        bool const accepted = restore(g, now, end, path, reject ? -1 : audit.poison, audit.field, &detector);
         FaceAudit::vote(kind, "rollback", [&] {
-            FaceAudit::expect(!accepted && std::filesystem::exists(path), "expected import rejection");
+            FaceAudit::expect(!accepted && detector >= 0 && std::filesystem::exists(path),
+                "expected single-owner import rejection");
+            if (!reject) FaceAudit::expect(detector == g.owner[audit.poison], "wrong fault owner");
             compare(audit, now, reference, false);
         });
         if (!reject) {
@@ -96,8 +116,9 @@ static void exercise(Shock kind, std::string const& mode, Path const& path) {
     if (mode == "write") write(g, now, end, path);
     if (!distributed::rank())
         std::printf("PASS cold kind=%d mode=%s sites=%zu steps=%d time=%.17g cells=%zu bytes=%zu "
-            "cf=%.0f seam=%.0f halo=%zu packets=%zu\n", int(kind), mode.c_str(), distributed::sites(),
-            now.steps, now.time, g.owner.size(), length(g), stats[0], stats[1], g.bytes, g.packets);
+            "cf=%.0f seam=%.0f halo=%zu packets=%zu donor=%d slot=%d detector=%d\n",
+            int(kind), mode.c_str(), distributed::sites(),
+            now.steps, now.time, g.owner.size(), length(g), stats[0], stats[1], g.bytes, g.packets, donor, slot, detector);
 }
 
 void run(std::string mode, std::string prefix) {
@@ -130,7 +151,7 @@ int main(int argc, char** argv) {
         auto const prefix = vm["prefix"].as<std::string>();
         int const sites = vm["sites"].as<int>();
         bool failed = sites != int(amr::distributed::sites()) || prefix.empty() ||
-            (mode == "write" ? sites != 2 : mode != "resume" && mode != "reject");
+            (mode == "write" ? (sites != 2 && sites != 3) : mode != "resume" && mode != "reject");
         if (!failed) {
             std::vector<hpx::future<void>> pending;
             for (auto const& id : hpx::find_remote_localities())

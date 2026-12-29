@@ -114,7 +114,8 @@ inline void write(Grid const& g, Clock clock, double end, Path const& path) {
 
 // Decode into owned-only staging. A failed read on any one locality must
 // leave the live grid, accumulated wall integrals and clock untouched.
-inline bool restore(Grid& g, Clock& clock, double end, Path const& path, int damage = -1, int slot = 0) {
+inline bool restore(Grid& g, Clock& clock, double end, Path const& path,
+    int damage = -1, int slot = 0, int* detector = nullptr) {
     std::vector<Zone> cells;
     std::vector<Integral> boundary;
     Header h{};
@@ -161,7 +162,16 @@ inline bool restore(Grid& g, Clock& clock, double end, Path const& path, int dam
     } catch (std::exception const&) {
         invalid = true;
     }
-    if (distributed::maximum({double(invalid), 0, 0, 0})[0]) return false;
+    // Use spare lanes of the existing vote to identify a single failing
+    // reader. A header failure on every site must not pass as a face fault.
+    auto const rank = distributed::rank();
+    auto const sites = distributed::sites();
+    auto const bad = distributed::maximum({invalid ? double(rank + 1) : 0.,
+        invalid ? double(sites - rank) : 0., 0, 0});
+    if (bad[0]) {
+        if (detector && bad[0] + bad[1] == double(sites + 1)) *detector = int(bad[0]) - 1;
+        return false;
+    }
     std::copy(cells.begin(), cells.end(), g.cells.begin());
     g.boundary.swap(boundary);
     clock = {real(h[10]), int(h[11])};
