@@ -497,7 +497,7 @@ private:
         }
     }
 
-    void advectSpecies()
+    void advectSpecies(Type *nextCfl = nullptr)
         requires(interiorWidth > 0)
     {
         if constexpr (kSpecies) {
@@ -513,6 +513,14 @@ private:
                     if (getOptions().hydro.weno())
                         weno::speciesModes<dimensionCount, modeCount, degree, interiorWidth>(
                             species_.trial, species_.count, interior, domain);
+                    if constexpr (kHelmholtz) {
+                        if (nextCfl) {
+                            std::array<Type, kDimensionCount> speeds;
+                            checkSpeciesEndpoint(&speeds);
+                            *nextCfl = waveTimeStep(speeds);
+                            return;
+                        }
+                    }
                     checkSpeciesEndpoint();
                 };
 #ifdef OCTOII_CUDA
@@ -529,8 +537,9 @@ private:
                 }
 #endif
                 species::advect(species_.count, blocks, faces, false, species::Local{}, validate);
-                species_.template limit<kDimensionCount, kModeCount, degree>(
-                    species_.count, np1State_.getDensity());
+                if (!nextCfl)
+                    species_.template limit<kDimensionCount, kModeCount, degree>(
+                        species_.count, np1State_.getDensity());
             }
         }
     }

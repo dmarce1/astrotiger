@@ -67,7 +67,7 @@ private:
         return signalSpeeds(nullptr);
     }
 
-    auto signalSpeeds(Subgrid *trial) const {
+    auto signalSpeeds(Subgrid *trial, species::Field *partial = nullptr) const {
         using std::abs;
         using std::max;
         std::array<Type, kDimensionCount> maximum{};
@@ -77,7 +77,8 @@ private:
             constexpr int kSpeedNodes = kModeCount == 1 && !kMHD ? 1 : kNodeVolume;
             auto const closures = [&] {
                 if constexpr (kHelmholtz)
-                    return plasmaClosures<V>(trial, stageStates_.back(), species_, i, nodes);
+                    return plasmaClosures<V, true>(trial, stageStates_.back(),
+                        partial ? *partial : static_cast<species::Field const &>(species_), i, nodes, partial);
                 else
                     return std::array<V, 0>{};
             }();
