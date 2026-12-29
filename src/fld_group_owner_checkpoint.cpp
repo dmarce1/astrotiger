@@ -96,7 +96,8 @@ void validate(GroupSetup const &setup, Epoch const &epoch, double finalTime) {
         a.blockSize >= 2 && a.blockSize % 2 == 0 && setup.width % a.blockSize == 0 &&
         a.threshold > 0 && std::isfinite(a.threshold) && a.regridInterval >= 0 &&
         !a.subcycle && (a.distributed || d::sites() == 1) && (a.layout == "octree" || a.layout == "patch") &&
-        setup.options.boundary == Boundary::periodic && !setup.options.cuda, "invalid setup");
+        (setup.options.boundary == Boundary::periodic || setup.options.boundary == Boundary::reflecting) &&
+        !setup.options.cuda, "invalid setup");
     auto const &m = setup.medium;
     auto const positive = [](double v) { return v > 0 && std::isfinite(v); };
     require(positive(setup.length) && positive(m.density) && positive(m.molecularWeight) &&
@@ -182,11 +183,14 @@ void header(File &file, GroupSetup const &setup, Epoch &epoch, double finalTime,
     auto const &m = setup.medium;
     auto const &opts = setup.options;
     auto const c = getCodeConstants();
-    // Version 1 stays byte-compatible when the optional control is off.
-    // Earlier readers must not silently drop a requested accuracy policy.
+    // Periodic checkpoints keep versions 1 and 2. Version 3 declares
+    // reflecting walls explicitly and always records both accuracy fields,
+    // so an older reader cannot silently wrap a physical boundary.
+    bool const reflecting = opts.boundary == Boundary::reflecting;
     bool const controlled = setup.accuracy.relative != 0.;
+    double const version = reflecting ? 3. : (controlled ? 2. : 1.);
     std::pair<char const *, double> const settings[] = {
-        {"octoII_group_fld", controlled ? 2. : 1.}, {"width", double(setup.width)}, {"length", setup.length},
+        {"octoII_group_fld", version}, {"width", double(setup.width)}, {"length", setup.length},
         {"levels", double(a.levels)}, {"ratio", double(a.ratio)}, {"block_size", double(a.blockSize)},
         {"octree", double(a.layout == "octree")}, {"threshold", a.threshold},
         {"regrid_interval", double(a.regridInterval)}, {"fine_step", double(a.regridByFineStep)},
@@ -214,7 +218,8 @@ void header(File &file, GroupSetup const &setup, Epoch &epoch, double finalTime,
             data.push_back(value);
         };
         for (auto const &[name, expected] : settings) setting(name, expected);
-        if (controlled) {
+        if (reflecting) setting("reflecting", 1.);
+        if (reflecting || controlled) {
             setting("pointwise_relative", setup.accuracy.relative);
             setting("pointwise_contrast", setup.accuracy.contrast);
         }
@@ -235,7 +240,8 @@ void header(File &file, GroupSetup const &setup, Epoch &epoch, double finalTime,
     collectively([&] {
         std::size_t j = 0;
         for (auto const &[name, value] : settings) require(data.at(j++) == value, name);
-        if (controlled) {
+        if (reflecting) require(data.at(j++) == 1., "reflecting");
+        if (reflecting || controlled) {
             require(data.at(j++) == setup.accuracy.relative, "pointwise_relative");
             require(data.at(j++) == setup.accuracy.contrast, "pointwise_contrast");
         }

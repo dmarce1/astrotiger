@@ -166,7 +166,7 @@ struct FirstMoment {
 // Return whether the native admissible-donor optical correction applied.
 template <class U>
 inline bool glf(U const& a, U const& b, int axis, double tau, double left, double right,
-    U* outA, U* outB, auto& closure, int i, int j) {
+    U* outA, U* outB, auto& closure, int i, int j, bool slab = true) {
     if (a == b) return false;
     auto const fa = closure.flux(a, axis, i), fb = closure.flux(b, axis, j);
     U jump;
@@ -178,7 +178,7 @@ inline bool glf(U const& a, U const& b, int axis, double tau, double left, doubl
         U donor = forward ? a : b;
         add(donor, forward ? 1. : -1., forward ? fa : fb);
         isotropic(donor, -loss);
-        if (admissible(donor, true)) {
+        if (admissible(donor, slab)) {
             isotropic(jump, forward ? loss : -loss);
             thick = true;
         }
