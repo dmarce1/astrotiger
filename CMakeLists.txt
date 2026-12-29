@@ -327,6 +327,9 @@ add_library(dust INTERFACE)
 target_link_libraries(dust INTERFACE amr_hydro)
 add_executable(dust_hydro EXCLUDE_FROM_ALL benchmark/dust_hydro.cpp)
 target_link_libraries(dust_hydro PRIVATE dust ${OCTOII_STACKTRACE_LIBRARY})
+add_executable(dust_radiation EXCLUDE_FROM_ALL benchmark/dust_radiation.cpp
+  src/amr_radiation_hydro.cpp src/radiation.cpp src/constants.cpp src/random.cpp)
+target_link_libraries(dust_radiation PRIVATE dust ${OCTOII_STACKTRACE_LIBRARY})
 if(BUILD_TESTING)
   add_executable(dust_tests tests/test_dust.cpp tests/test_dust_transport.cpp)
   target_link_libraries(dust_tests PRIVATE dust GTest::gtest_main ${OCTOII_STACKTRACE_LIBRARY})
@@ -451,6 +454,7 @@ if(BUILD_TESTING)
       PROPERTIES PROCESSORS 2 TIMEOUT 600
       SKIP_RETURN_CODE 77 RESOURCE_LOCK species_hpx)
   endif()
+  include(cmake/dust_radiation.cmake)
   add_test(NAME AmrParallel.Sod COMMAND hpx_patches --hpx:threads=2 --hpx:use-process-mask
     --width=32 --levels=2 --cycles=4 --repeats=1)
   add_test(NAME AmrParallel.OctreeSod COMMAND hpx_patches --hpx:threads=2 --hpx:use-process-mask
