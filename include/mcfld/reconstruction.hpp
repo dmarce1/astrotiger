@@ -23,12 +23,12 @@ using HydroSlopes = std::array<HydroPrimitive, 3>;
 
 inline HydroPrimitive makeHydroPrimitive(
     Conserved const& gas, double gamma, EnergyDensity radiation = {}) {
+    auto const p = pressure(gas, gamma);
     return {gas.density,
         {gas.momentum[0] / gas.density, gas.momentum[1] / gas.density,
             gas.momentum[2] / gas.density},
-        pressure(gas, gamma), radiation,
-        make<Pressure>(1.0) *
-            std::pow(static_cast<double>(pressure(gas, gamma) / make<Pressure>(1.0)), 1.0 / gamma)};
+        p, radiation,
+        make<Pressure>(1.0) * std::pow(static_cast<double>(p / make<Pressure>(1.0)), 1.0 / gamma)};
 }
 
 namespace detail {

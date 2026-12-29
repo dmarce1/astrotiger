@@ -8,7 +8,7 @@
 #include "amr_ratio.hpp"
 #include "amr_transfer.hpp"
 #include "dg/dg_transforms.hpp"
-#include "radiation.hpp"
+#include "radiation_node.hpp"
 #include "simd.hpp"
 
 namespace amr {
@@ -72,6 +72,7 @@ template <class Gas>
 auto RadiationHydro<Gas>::solve(Polynomial const& gas, Light const& light, double dt) const
     -> Result {
     constexpr int order = Gas::order;
+    static_assert(Gas::State::kGamma > 1 && std::isfinite(Gas::State::kGamma));
     using QuadratureGrid =
         DgNodal<double, 3, kNodeSize<1, order, kSolverQuadrature>, kSolverQuadrature>;
     using Nodes = QuadratureGrid::Volume;
@@ -84,7 +85,7 @@ auto RadiationHydro<Gas>::solve(Polynomial const& gas, Light const& light, doubl
         std::array<double, 4> u{nodes[0][q], nodes[1][q], nodes[2][q], nodes[4][q]};
         auto rad = light;
         double tau = nodes[5][q];
-        solveImplicitRadiation(
+        ::radiation::detail::solveImplicitNode(
             rad, u, nodes[3][q], mu_, opacity_, Gas::State::kGamma, dt, &tau, ratio_);
         for (int f = 0; f < 4; ++f) {
             int const field = f == 3 ? 4 : f;

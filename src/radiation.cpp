@@ -11,7 +11,7 @@
 
 #include "constants.hpp"
 #include "container_arithmetic.hpp"
-#include "radiation.hpp"
+#include "radiation_node.hpp"
 #include "radiation_exchange.hpp"
 #include "radiation_state.hpp"
 #include "random.hpp"
@@ -266,27 +266,20 @@ int solveImplicitRadiation(std::array<T, kDimensions + 1>& uR, std::array<T, kDi
         clight_rsla);
 }
 
-int solveImplicitRadiation(std::array<T, kDimensions + 1>& uR, std::array<T, kDimensions + 1>& uG,
-    T const rho, T const mu, Opacities const opacity, T const gamma, T const dt, T* tau,
-    T const clight_rsla) {
-    T thermal;
-    int const n = solveImplicitRadiationStage(uR, uG, rho, mu, opacity, gamma, dt, tau, thermal,
-        clight_rsla);
-    if (tau && dt != 0 && (opacity.kappa != 0 || opacity.chi != 0)) {
-        T const kinetic = radiationGasKinetic(uG, rho);
-        *tau = radiationUpdatedTau(uG[kDimensions], kinetic, thermal, gamma);
+static void checkExchangeParameters(T mu, Opacities opacity, T gamma, T dt, T clight_rsla) {
+    if (!(mu > 0 && gamma > 1 && dt >= 0 && opacity.kappa >= 0 &&
+            opacity.chi >= opacity.scattering && opacity.scattering >= 0 &&
+            clight_rsla >= 1 && std::isfinite(clight_rsla) && std::isfinite(mu) &&
+            std::isfinite(gamma) && std::isfinite(dt) && std::isfinite(opacity.kappa) &&
+            std::isfinite(opacity.chi))) {
+        THROW("Invalid implicit radiation parameters");
     }
-    return n;
 }
 
-int solveImplicitRadiationStage(std::array<T, 4>& uR, std::array<T, 4>& uG, T const rho,
+static int implicitStage(std::array<T, 4>& uR, std::array<T, 4>& uG, T const rho,
     T const mu, Opacities const opacity, T const gamma, T const dt, T const* tau, T& thermal,
     T const clight_rsla) {
-    if (!(rho > 0 && mu > 0 && gamma > 1 && dt >= 0 && opacity.kappa >= 0 &&
-            opacity.chi >= opacity.scattering && opacity.scattering >= 0 &&
-            clight_rsla >= 1 && std::isfinite(clight_rsla) && std::isfinite(rho) &&
-            std::isfinite(mu) && std::isfinite(gamma) && std::isfinite(dt) &&
-            std::isfinite(opacity.kappa) && std::isfinite(opacity.chi))) {
+    if (!(rho > 0 && std::isfinite(rho))) {
         THROW("Invalid implicit radiation parameters");
     }
     auto const cons = getCodeConstants();
@@ -404,6 +397,37 @@ int solveImplicitRadiationStage(std::array<T, 4>& uR, std::array<T, 4>& uG, T co
         thermal = y.eps * rhoC2;
     }
     return n;
+}
+
+int solveImplicitRadiationStage(std::array<T, 4>& uR, std::array<T, 4>& uG, T const rho,
+    T const mu, Opacities const opacity, T const gamma, T const dt, T const* tau, T& thermal,
+    T const clight_rsla) {
+    checkExchangeParameters(mu, opacity, gamma, dt, clight_rsla);
+    return implicitStage(uR, uG, rho, mu, opacity, gamma, dt, tau, thermal, clight_rsla);
+}
+
+int radiation::detail::solveImplicitNode(std::array<T, 4>& uR, std::array<T, 4>& uG,
+    T const rho, T const mu, Opacities const opacity, T const gamma, T const dt, T* tau,
+    T const clight_rsla) {
+#ifndef NDEBUG
+    checkExchangeParameters(mu, opacity, gamma, dt, clight_rsla);
+#endif
+    T thermal;
+    int const n = implicitStage(uR, uG, rho, mu, opacity, gamma, dt, tau, thermal, clight_rsla);
+    if (tau && dt != 0 && (opacity.kappa != 0 || opacity.chi != 0)) {
+        T const kinetic = radiationGasKinetic(uG, rho);
+        *tau = radiationUpdatedTau(uG[kDimensions], kinetic, thermal, gamma);
+    }
+    return n;
+}
+
+int solveImplicitRadiation(std::array<T, kDimensions + 1>& uR, std::array<T, kDimensions + 1>& uG,
+    T const rho, T const mu, Opacities const opacity, T const gamma, T const dt, T* tau,
+    T const clight_rsla) {
+#ifdef NDEBUG
+    checkExchangeParameters(mu, opacity, gamma, dt, clight_rsla);
+#endif
+    return radiation::detail::solveImplicitNode(uR, uG, rho, mu, opacity, gamma, dt, tau, clight_rsla);
 }
 
 void testRadiation() {

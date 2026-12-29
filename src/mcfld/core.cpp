@@ -4,6 +4,7 @@
 #include <utility>
 
 #include "mcfld/core.hpp"
+#include "step_checks.hpp"
 
 namespace mcfld {
 
@@ -35,7 +36,9 @@ void advanceStep(
                 }
                 for (int retry = 0;; ++retry) {
                     try {
-                        hydroStep(grid, config, duration, diagnostics);
+                        // hydroTimeStep checked both fields on this unchanged grid.
+                        step_detail::advanceHydro(grid, config, duration, diagnostics,
+                            retry ? step_detail::Input::unchecked : step_detail::Input::checkedByCfl);
                         break;
                     } catch (std::runtime_error const&) {
                         if (retry >= 12 || duration * 0.5 == Time{}) {
@@ -49,14 +52,16 @@ void advanceStep(
                 radiation.updateCensus(grid);
                 remaining = std::max(Time{}, remaining - duration);
             }
+            return substeps;
         };
         advanceHydro();
         radiation.step(grid, dt, diagnostics);
         // Radiation can raise the sound speed. Reevaluate the hydro CFL here
         // rather than relying on the bound from the start of the full step.
-        advanceHydro();
+        auto const substeps = advanceHydro();
         updateMaterialOpacity(grid, config);
-        validateState(grid, config);
+        step_detail::validateEndpoint(grid, config, substeps && config.hydro ?
+                step_detail::Endpoint::hydro : step_detail::Endpoint::external);
     } catch (...) {
         grid = savedGrid;
         radiation = savedRadiation;
@@ -323,13 +328,24 @@ Energy totalEnergy(Grid const& grid) {
 }
 
 void validateState(Grid const& grid, Config const& c) {
+    step_detail::validateEndpoint(grid, c, step_detail::Endpoint::external);
+}
+
+void step_detail::validateEndpoint(Grid const& grid, Config const& c, Endpoint endpoint) {
+#ifndef NDEBUG
+    endpoint = Endpoint::external;
+#endif
+    // The last hydro stage checked every gas state before publishing it.
+    // The census can still have changed, including both cut-cell fields.
+    bool const gasChecked = endpoint == Endpoint::hydro;
+    bool const materialChecked = endpoint != Endpoint::external && usesMaterialOpacity(c);
     for (size_t cell = 0; cell < grid.size(); ++cell) {
         auto const& gas = grid.gas[cell];
-        if (!isfinite(gas.density) || !isfinite(gas.energy) || !isfinite(gas.thermalEnergy) ||
-            gas.thermalEnergy < EnergyDensity{} ||
-            !std::all_of(
-                gas.momentum.begin(), gas.momentum.end(),
-                [](auto value) { return isfinite(value); })) {
+        if (!gasChecked &&
+            (!isfinite(gas.density) || !isfinite(gas.energy) || !isfinite(gas.thermalEnergy) ||
+                gas.thermalEnergy < EnergyDensity{} ||
+                !std::all_of(gas.momentum.begin(), gas.momentum.end(),
+                    [](auto value) { return isfinite(value); }))) {
             throw std::runtime_error("nonfinite gas state");
         }
         if (!grid.diffusionRegion.empty()) {
@@ -342,11 +358,20 @@ void validateState(Grid const& grid, Config const& c) {
                 throw std::runtime_error("invalid cut-cell state in cell " + std::to_string(cell));
             }
         }
-        Pressure const p = pressure(grid.gas[cell], c.gamma);
-        Temperature const temp = temperature(grid.gas[cell], c.cv);
-        if (grid.gas[cell].density <= Density{} || gas.energy <= EnergyDensity{} || !isfinite(p) ||
-            p <= Pressure{} || !isfinite(temp) || temp <= Temperature{} ||
-            !isfinite(grid.radiation[cell]) || grid.radiation[cell] < EnergyDensity{} ||
+        if ((!gasChecked && (gas.density <= Density{} || gas.energy <= EnergyDensity{})) ||
+            !isfinite(grid.radiation[cell]) || grid.radiation[cell] < EnergyDensity{}) {
+            throw std::runtime_error("invalid state in cell " + std::to_string(cell));
+        }
+        // The material update already checked pressure, temperature and both
+        // opacities. Prescribed opacity skips that update.
+        if (materialChecked) continue;
+        Pressure const p = pressure(gas, c.gamma);
+        if (endpoint != Endpoint::radiation) {
+            Temperature const temp = temperature(gas, c.cv);
+            if (!isfinite(temp) || temp <= Temperature{})
+                throw std::runtime_error("invalid state in cell " + std::to_string(cell));
+        }
+        if (!isfinite(p) || p <= Pressure{} ||
             !isfinite(grid.kappaAbsorption[cell]) || grid.kappaAbsorption[cell] < MassOpacity{} ||
             !isfinite(grid.kappaScattering[cell]) || grid.kappaScattering[cell] < MassOpacity{}) {
             throw std::runtime_error("invalid state in cell " + std::to_string(cell));

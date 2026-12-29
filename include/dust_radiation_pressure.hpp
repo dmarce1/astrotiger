@@ -94,9 +94,11 @@ public:
                 m[d + 1] = std::fma(a, u.momentum[d], m[d + 1]);
             m[4] = std::fma(a, chi, m[4]);
         }
+#ifndef NDEBUG
         for (double value : m)
             if (!std::isfinite(value))
                 throw std::overflow_error("Unrepresentable grain opacity moment");
+#endif
         return m;
     }
 
@@ -123,8 +125,10 @@ public:
         for (int d = 0; d < 3; ++d) {
             double const mid = std::fma(.5 * m[4], impulse[d], m[d + 1]);
             result[d] = (duration / ratio_) * mid;
+#ifndef NDEBUG
             if (!std::isfinite(result[d]))
                 throw std::overflow_error("Unrepresentable dust radiation work");
+#endif
         }
         return result;
     }
@@ -134,8 +138,10 @@ public:
         Vector impulse;
         for (int d = 0; d < 3; ++d) {
             impulse[d] = duration * flux[d];
+#ifndef NDEBUG
             if (!std::isfinite(impulse[d]))
                 throw std::overflow_error("Unrepresentable radiation impulse");
+#endif
         }
         return {impulse, damping, work(m, impulse, duration)};
     }
