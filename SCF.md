@@ -30,6 +30,11 @@ Run from a build directory. Each example overwrites its mode's CSV. Use
 # Polytropic twins with a common envelope
 ./octoII --run.problem=scf --run.mode=binary --scf.contact=0.25
 
+# Critical outer surface, q starts at 0.98 and evolves with the density
+./octoII --run.problem=scf --run.mode=binary --scf.contact=1 \
+  --scf.massRatio=0.98 --scf.freeMassRatio=true --scf.tolerance=1e-7 \
+  --scf.primary.index=0.3 --scf.secondary.index=0.3
+
 # Unequal-mass bipolytropes with a common envelope
 ./octoII --run.problem=scf --run.mode=binary --scf.contact=0.25 \
   --scf.massRatio=0.8 --scf.primary.coreIndex=3 --scf.secondary.coreIndex=3
@@ -37,9 +42,11 @@ Run from a build directory. Each example overwrites its mode's CSV. Use
 
 `scf_single.csv` and `scf_binary.csv` give cell centers relative to the
 box center, density, pressure, enthalpy, inertial velocity, star number
-(0 vacuum, 1 primary, 2 secondary), and a core indicator. Vacuum has zero
-density and pressure. The L1 plane partitions a common envelope for mass
-accounting. The fluid is stationary in the rotating frame.
+(0 vacuum, 1 primary, 2 secondary), a core indicator and `primary_fraction`. The star number labels the cell
+center. In occupied cells multiply density by the last column and the cell
+volume to get primary mass. The remainder belongs to the secondary.
+Vacuum has zero density and pressure. An occupied surface cell can have
+negative center enthalpy. Pressure and density are cell averages there. The fluid is stationary in the rotating frame.
 
 ## Controls
 
@@ -57,7 +64,8 @@ Use the same dotted keys on the command line or in an OctoII INI file.
 | `scf.size` | 0.32 | Fraction of box length used as equatorial radius or initial orbital separation |
 | `scf.axisRatio` | 1 | Single star polar to equatorial radius, at most one |
 | `scf.massRatio` | 1 | Binary secondary mass divided by primary mass, at most one |
-| `scf.contact` | 0 | Zero for separate surfaces, positive and below one for overcontact |
+| `scf.contact` | 0 | Zero for separate surfaces, (0, 1] for a common envelope, 1 at the outer saddle |
+| `scf.freeMassRatio` | false | Contact only. Use `massRatio` to seed the model and let q evolve. |
 | `scf.tolerance` | 1e-5 | Maximum unrelaxed relative density defect and common-envelope mismatch |
 | `scf.relaxation` | 0.6 | Density update fraction in (0, 1] |
 | `scf.maxIterations` | 400 | Failure limit |
@@ -74,8 +82,8 @@ Append these fields to `scf.primary` or `scf.secondary`.
 
 Use `fill` only for separate binary surfaces. A shared envelope needs
 one index and one pressure normalization. Simple polytropes accept unequal
-mass ratios. The requested ratio must be consistent with the chosen contact
-depth and the common EOS. For asymmetric **composite** contact, the secondary
+mass ratios. With fixed q the requested ratio must be consistent with the chosen contact
+depth and the common EOS. For fixed-q asymmetric **composite** contact, the secondary
 needs a core index larger than its envelope index. The iteration adjusts its
 interface to fit both the mass ratio and the common envelope. The core mass
 fractions are outputs. Some choices admit no resolved equilibrium.
@@ -97,8 +105,10 @@ fix orbital angular momentum. Here $\Omega=\sqrt{G M a_0}/a^2$ uses the
 initial separation $a_0$ and the current centroid separation $a$.
 The rotation axis follows the barycenter. The final separation is an output.
 
-The solver estimates the effective potential along the line of centers and
-uses quadratic vertices for the extrema. Following
+The solver finds three local maxima alternating with two minima along
+the line of centers, then refines each extremum with a quadratic vertex.
+The local maximum between the wells defines L1. In deep contact the
+potential at either centroid can exceed this local maximum. Following
 [OctoTiger's SCF](https://github.com/STEllAR-GROUP/octotiger/blob/master/src/grid_scf.cpp),
 a separate star uses $C_i=(1-f_i)\Psi_{\min,i}+f_i\Psi_{L1}$.
 For contact the common constant is
@@ -123,15 +133,65 @@ This gives $dP/dH=\rho$ on both sides. The mass integral fixes $A$.
 For asymmetric composite contact the secondary interface moves inward
 when the primary's $A$ would overfill the secondary mass budget.
 
+## Cell averages and the L1 plane
+
+Reconstruct a linear enthalpy from centered differences of the signed
+effective-potential deficit, including neighbors in vacuum. In a surface
+cell integrate the positive part raised to the envelope index for density
+and to the index plus one for pressure. For indices below one the integration
+extends through the full envelope. For smoother envelopes the slope
+tapers linearly to zero as center enthalpy increases from one to 1.25
+times the maximum center-to-corner variation. This recovers midpoint
+sampling in the interior without a jump at first full occupancy. Cells
+cut by the surface or an outer saddle keep the full slope. Composite
+models retain a sharp, center-sampled core boundary. The interval in x is
+clipped at the outer saddle planes to exclude exterior material, including
+when a plane passes through a cell.
+
+[Huré and Hersant](https://arxiv.org/abs/1610.05953) describe the difficulty of
+singular surface gradients for indices below one.
+[Marichal and Mossinghoff](https://arxiv.org/abs/math/0607715) derive related
+cube-slicing identities. Here successive differences of the antiderivative
+give the cell mean. Near-flat directions use a four-point Gauss rule to
+avoid subtracting nearly identical antiderivatives.
+
+Let $w_1$ and $w_2$ denote the two fractional volumes cut by L1. Both
+masses integrate the same stored cell mean with these weights. Moments
+use the centroids of the two subvolumes. To project intermediate densities
+onto prescribed masses, solve the two-by-two system
+$B a = M$ with $B_{ij}=\sum \rho w_i w_j\,\Delta V$, and multiply
+each density by $w_1 a_1+w_2 a_2$. This accounts for overlap in the cut
+slab. In a shared envelope the accepted state always has a single amplitude.
+
 For two simple polytropes in contact, let $I_s=\int_s H^n\,dV$ on each
 side of L1. The single constant $K=A^{-1/n}/(n+1)$ fixes the same $A$
 throughout the fluid. The predicted mass ratio $q_*=I_2/I_1$ is independent
 of $A$. As in [Marcello et al. (2021), §4.1](https://arxiv.org/pdf/2101.08226#page=22),
-the iteration rescales the intermediate sources to the target masses
+the fixed-q iteration rescales the intermediate sources to the target masses
 to suppress runaway mass transfer. When $q_*$ agrees with the requested
 $q$, the solver uses $A=M/(I_1+I_2)$ on **both** sides and checks the
 unrelaxed density defect again with that single normalization. A fit that
 requires two different values of $K$ cannot pass.
+
+## Free mass ratio
+
+Set `scf.freeMassRatio=true` with positive contact to solve for q at a
+specified surface. The two envelopes share a single pressure scale. Any
+core interface fractions remain fixed. For indices below one the seed uses broad, closely spaced lobes with
+the requested initial mass ratio. At higher indices a mass-constrained
+iteration prepares the seed. The subsequent Newton solve
+recomputes both masses, the barycenter, orbital frequency and all three
+saddles at every gravity evaluation. It normalizes only total mass and
+never reflects the two components into one another, even with a unit seed.
+
+The nonlinear unknowns are signed enthalpy, the three axial cuts and,
+where needed, central enthalpies. A matrix-free GMRES solve approximates
+each Newton correction using finite differences and a backtracking line
+search. [Tichy et al.](https://arxiv.org/pdf/1910.09690) use Newton and GMRES
+for a different binary initial-data problem. Convergence requires the
+relative density defects, fractional change in q and motion of L1 in box
+units all to be within tolerance, followed by another unprojected gravity
+map. The reported iteration count includes seed preparation.
 
 ## Using and checking a model
 
@@ -144,10 +204,16 @@ p.contact = 0.25;
 auto const model = scf::solve(32, 1.0, 1.0, p);
 int const i = 15, j = 16, k = 16;
 double const rho = model.density[(i * model.width + j) * model.width + k];
-double const pressure = model.star[model.component(i)].eos.pressure(rho);
+auto const cell = model.state(i, j, k);
+double const pressure = cell.pressure;
+double const primaryDensity = rho * model.primaryFraction(i);
 ```
 
-The implementation reuses the gravity right-hand side for the proposed
+Use `model.state` to recover center enthalpy and pressure. Inverting an
+averaged density with the pointwise EOS loses the within-cell variation.
+Only averaged cells need extra thermodynamic records.
+
+The fixed-q iteration reuses the gravity right-hand side for the proposed
 density. Reflection symmetry leaves room for the previous residual and
 update in the output buffer during binary
 [Anderson mixing](https://doi.org/10.1137/10078356X). The stopping test
@@ -161,8 +227,8 @@ It measures a separate discretization error. Refine the grid and compare
 both diagnostics before using a model for evolution.
 
 [The tests](tests/test_scf.cpp) recompute the potential from returned
-densities, check the rotating Bernoulli integral and compare two grids
-against the spherical $n=1$ Lane–Emden solution. The marginal-contact test
+densities, check the rotating Bernoulli integral and compare cell averages and center samples at three
+resolutions against the spherical $n=1$ Lane–Emden solution. The marginal-contact test
 uses [Benvenuto, Blain & Ferrero (2024), Table A4](https://doi.org/10.1093/mnras/stad3851)
 at zero neck width, where the two fill conventions agree.
 A lost saddle, a missing core or envelope, a gap on the sampled shared
@@ -170,29 +236,33 @@ neck, and exhaustion of the iteration limit produce errors. If an outer
 saddle leaves the grid, decrease `scf.size`. If a core, surface, or
 neck spans only a few cells, increase `grid.cellsPerAxis`.
 
-## Unequal contact with one polytropic EOS
+## Grid continuation
 
-This example reproduces a discrete solution on a particular grid.
+Pass an accepted model as the last argument of `solve` to start free-q
+contact from a field on the same grid or one level coarser. Use the same
+box and total mass. Doubling resolution uses conservative minmod slopes.
+The input density and L1 plane replace the seed. In free-q mode the
+previous masses set the initial ratio. The same continuation argument
+also works for asymmetric fixed-q contact with a single polytropic EOS.
+In that case the requested ratio remains a convergence constraint. The example uses one grid sequence and no external snapshots.
 
-```sh
-./octoII --run.problem=scf --run.mode=binary --grid.cellsPerAxis=32 \
-  --scf.primary.index=0.3 --scf.secondary.index=0.3 --scf.massRatio=0.98 \
-  --scf.contact=0.840175 --scf.tolerance=1e-7 --gravity.multipoleDegree=4
+```cpp
+scf::Parameters p;
+p.binary = true;
+p.freeMassRatio = true;
+p.massRatio = 0.98;
+p.contact = 1;
+p.star[0].index = p.star[1].index = 0.3;
+p.tolerance = 1.e-7;
+gravity::Options const g{.order = 4, .degree = 4};
+auto m = scf::solve(32, 1., 0.001, p, g);
+for (int n : {64, 128, 256})
+    m = scf::solve(n, 1., 0.001, p, g, &m);
+double const q = m.star[1].mass / m.star[0].mass;
 ```
 
-On MrCharlie the iteration reached $q=0.98000008$ after 58 steps, with
-defect $8.13\times10^{-8}$ and virial error 0.0060. The returned field had
-two density maxima joined through L1. Recomputing gravity gave
-$\int\rho|H+\Psi-C|\,dV/\int\rho H\,dV=1.41\times10^{-7}$.
-
-**This result is sensitive to the grid.** The solver assigns whole cells
-by the position of their centers. Apportioning the intersected cells by
-volume at L1 changes the measured ratio to 0.955. At the same contact depth,
-the target was missed on $64^3$ after 120 iterations and on $128^3$ after
-40 iterations. The coarse solution does not establish a continuum equilibrium.
-
-For $n=1.5$, $q=0.8$ and contact 0.25, the common EOS predicted ratios
-near 0.618 after 40 iterations on all three grids. The solver reports the
-last predicted ratio when the iteration budget is exhausted. In a related
-calculation, [Rasio & Shapiro (1995), §3.1](https://arxiv.org/pdf/astro-ph/9406032#page=8)
-found Roche overflow before contact along their unequal-mass sequences.
+A small nonlinear residual does not establish spatial convergence. At
+critical contact the location of L1 relative to the mesh can materially
+affect q. Compare the virial imbalance, density profiles and mass ratio
+on several grids. Earlier fixed-q examples calibrated with whole-cell
+assignments are not reference solutions for this discretization.

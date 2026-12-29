@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <vector>
 
 #include "gravity.hpp"
@@ -25,12 +26,13 @@ struct Parameters {
     double tolerance = 1.e-5;    // Relative unrelaxed mass defect.
     int maxIterations = 400;
     bool binary = false;
+    bool freeMassRatio = false;    // Contact only. massRatio sets the seed, not the final masses.
 
     void serialize(auto& ar, unsigned) {
         for (auto& s : star)
             ar & s.index & s.coreIndex & s.interface & s.densityJump & s.fill;
         ar & size & axisRatio & massRatio & contact & relaxation & tolerance & maxIterations &
-            binary;
+            binary & freeMassRatio;
     }
 };
 
@@ -58,6 +60,11 @@ struct Saddle {
     double x = 0, potential = 0;
 };
 
+struct CellState {
+    double enthalpy, pressure;
+    bool core;
+};
+
 struct Model {
     // Cell centers are (i + 1/2 - width/2) * spacing on each axis.
     // Box order, k contiguous. No ghosts or atmospheric floor.
@@ -68,6 +75,20 @@ struct Model {
     Saddle l1, l2, l3;    // Between stars, right outer saddle, left outer saddle.
     std::vector<double> density;
 
+    // Sparse entries for cells whose EOS was integrated over a linear
+    // enthalpy profile. Only one y,z quadrant is needed by reflection.
+    struct Average {
+        std::size_t index;
+        double enthalpy, pressure;
+    };
+    std::vector<Average> averages;
+    bool reflectedX = false;
+
+    // Signed center enthalpy and volume-averaged pressure for occupied cells.
+    CellState state(int i, int j, int k) const;
+    double primaryFraction(int i) const;
+
+    // Center label for visualization only. Use primaryFraction for integrals.
     int component(int i) const {
         return star[1].mass > 0 && (i + 0.5 - width / 2) * spacing > l1.x;
     }
@@ -77,8 +98,9 @@ struct Model {
 };
 
 // Uniform, isolated, synchronously rotating Euler-Poisson equilibrium.
+// Optional initial density for free-q contact on the same or a doubled grid.
 // Throws on invalid data, unresolved geometry or failure to converge.
 Model solve(int width, double length, double totalMass, Parameters const& parameters = {},
-    gravity::Options gravity = {.order = 4});
+    gravity::Options gravity = {.order = 4}, Model const* initial = nullptr);
 
 }    // namespace scf
