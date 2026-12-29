@@ -182,6 +182,63 @@ TEST(Util, FractionalScalesAreAppliedBeforeIntegerConversion) {
     EXPECT_EQ((bytes * 256)[0], 8192);
 }
 
+TEST(Util, IntegerArraysCheckEachDestination) {
+    constexpr int low = std::numeric_limits<int>::min();
+    constexpr int high = std::numeric_limits<int>::max();
+    constexpr std::array big{high}, small{low}, one{1}, zero{0}, negative{-1};
+    static_assert(big + small == negative && small - small == zero);
+    static_assert(small % negative == zero);
+    EXPECT_THROW(big + one, std::overflow_error);
+    EXPECT_THROW(small - one, std::overflow_error);
+    EXPECT_THROW(-small, std::overflow_error);
+    EXPECT_THROW(big * big, std::overflow_error);
+    EXPECT_THROW(small / negative, std::overflow_error);
+    EXPECT_THROW(one / zero, std::domain_error);
+    EXPECT_THROW(one % zero, std::domain_error);
+    EXPECT_THROW(one / 0, std::domain_error);
+    EXPECT_THROW(small / -1, std::overflow_error);
+    EXPECT_THROW(big * 2, std::overflow_error);
+    EXPECT_THROW(2u * big * 2u, std::overflow_error);
+    EXPECT_THROW(-std::array{1u}, std::overflow_error);
+    using I = std::int16_t;
+    constexpr std::array<I, 1> narrow{-32768};
+    static_assert((narrow / -1)[0] == 32768);
+    EXPECT_THROW(narrow / I(-1), std::overflow_error);
+    EXPECT_THROW(narrow * I(2), std::overflow_error);
+}
+
+TEST(Util, MixedArrayScalesRespectTheDestinationSign) {
+    std::array a{-7, 7};
+    EXPECT_THROW(a / 2u, std::overflow_error);
+    a /= 2u;
+    EXPECT_EQ(a, (std::array{-3, 3}));
+    a *= 2u;
+    EXPECT_EQ(a, (std::array{-6, 6}));
+    EXPECT_THROW(a /= 0u, std::domain_error);
+    std::array<unsigned, 1> u{1};
+    EXPECT_THROW(u *= -1, std::overflow_error);
+    EXPECT_THROW(u /= -1, std::overflow_error);
+    EXPECT_THROW(u *= 0x1p32, std::overflow_error);
+    EXPECT_THROW(u /= 0., std::domain_error);
+    EXPECT_THROW(u *= std::numeric_limits<double>::quiet_NaN(), std::overflow_error);
+    u *= -.5;
+    EXPECT_EQ(u[0], 0u);
+}
+
+TEST(Matrix, FractionalCompoundScalesCheckTheTruncatedValue) {
+    Matrix<std::int8_t, 2, 1> a{1, -1};
+    a *= 127.75;
+    EXPECT_EQ(a(0), 127);
+    EXPECT_EQ(a(1), -127);
+    EXPECT_THROW(a *= 2., std::overflow_error);
+    EXPECT_THROW(a /= .5, std::overflow_error);
+    EXPECT_THROW(a /= 0., std::domain_error);
+    Matrix<std::int64_t, 1, 1> b{1};
+    EXPECT_THROW(b *= 0x1p63, std::overflow_error);
+    b *= -0x1p63;
+    EXPECT_EQ(b(0), std::numeric_limits<std::int64_t>::min());
+}
+
 TEST(Util, MixedPrecisionScalesRemainWideUntilTheResult) {
     std::array a{0x1p-126f};
     EXPECT_EQ((a / 0x1p-150)[0], 0x1p24);
