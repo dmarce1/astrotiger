@@ -49,6 +49,8 @@ public:
     // Logical outgoing peer payloads for the last solve, excluding reductions.
     std::size_t bytes() const;
     std::size_t packets() const;
+    // True only if this locality ran a device multiplier on the last solve.
+    bool usedGpu() const;
 
 private:
     struct Impl;

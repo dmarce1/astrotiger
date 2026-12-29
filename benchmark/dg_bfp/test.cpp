@@ -165,6 +165,11 @@ void checkPair(std::array<Block, N> const& input, unsigned line) {
     fused_dg::optimized::pair<endpoints, N, true>(left, right, x, negative.data(), positive.data());
     require(left.exponent == a.exponent && left.mantissa == a.mantissa, "guarded negative", line);
     require(right.exponent == b.exponent && right.mantissa == b.mantissa, "guarded positive", line);
+    left = right = uniform(-1, 123);
+    fused_dg::optimized::pair<endpoints, N, false, true>(
+        left, right, x, negative.data(), positive.data());
+    require(left.exponent == a.exponent && left.mantissa == a.mantissa, "fixed negative", line);
+    require(right.exponent == b.exponent && right.mantissa == b.mantissa, "fixed positive", line);
 }
 
 void pairedExamples() {
@@ -222,6 +227,79 @@ void mirroredExamples() {
     check(std::array{a, b, c, a}, weights);
     check(std::array{a, b, b, c}, weights);
     check(std::array{a, c, b, c}, std::array{w, Weight{-kHalf, 1}, w, Weight{kHalf, 1}});
+}
+
+template <bool derivative, bool odd>
+void checkFixed(std::array<Block, 4> const& input, unsigned line) {
+    using namespace fused_dg;
+    constexpr auto c = optimized::weights<derivative, odd>;
+    constexpr std::array w{Weight{odd ? -c[0].m : c[0].m, c[0].e},
+        Weight{odd ? -c[1].m : c[1].m, c[1].e}, c[1], c[0]};
+    std::array<Block const*, 4> const x{&input[0], &input[1], &input[2], &input[3]};
+    std::optional<Block> ref;
+    try {
+        ref = exact(x, w.data());
+    } catch (std::overflow_error const&) {
+    }
+    auto out = uniform(7, 99);
+    try {
+        optimized::projectFixed<derivative, odd>(out, x, w.data());
+        require(ref && ref->exponent == out.exponent && ref->mantissa == out.mantissa,
+            "fixed projection", line);
+    } catch (std::overflow_error const&) {
+        require(!ref, "unexpected fixed projection overflow", line);
+    }
+}
+
+void fixedExamples(std::mt19937& rng) {
+    auto const checkRows = [](std::array<Block, 4> const& x, unsigned line) {
+        checkFixed<false, false>(x, line);
+        checkFixed<false, true>(x, line);
+        checkFixed<true, false>(x, line);
+        checkFixed<true, true>(x, line);
+    };
+    for (int e : {INT16_MIN, 0, INT16_MAX}) {
+        auto const a = uniform(INT32_MAX, std::int16_t(e));
+        auto const b = uniform(-INT32_MAX, std::int16_t(e));
+        checkRows({a, a, a, a}, __LINE__);
+        checkRows({b, b, b, b}, __LINE__);
+        checkRows({b, b, a, a}, __LINE__);
+        checkRows({a, b, a, b}, __LINE__);
+    }
+    checkRows({}, __LINE__);
+    // Exercise the residual just above an even tie and the correction to
+    // a negative peak just below a carry. S and T are widened pair sums.
+    auto const pairs = [](std::int64_t s, std::int64_t t) {
+        return std::array{uniform(std::int32_t(s / 2), 0), uniform(std::int32_t(t / 2), 0),
+            uniform(std::int32_t(t - t / 2), 0), uniform(std::int32_t(s - s / 2), 0)};
+    };
+    for (int sign : {-1, 1}) {
+        checkRows(pairs(sign * 2863311532ll, sign * 715827883ll), __LINE__);
+        checkRows(pairs(sign * 2863311527ll, sign * 715827884ll), __LINE__);
+        checkRows(pairs(sign * 715827879ll, -sign * 1431655764ll), __LINE__);
+        checkRows(pairs(sign * 715827884ll, -sign * 1431655765ll), __LINE__);
+        checkRows(pairs(sign, 0), __LINE__);
+    }
+    for (int trial = 0; trial < 320; ++trial) {
+        std::array<Block, 4> x{};
+        for (auto& b : x) {
+            b.exponent = -30;
+            for (auto& m : b.mantissa) {
+                auto const v = std::int32_t(rng() & INT32_MAX);
+                m = rng() & 1 ? v : -v;
+            }
+        }
+        if (trial % 4 == 0) {
+            x[trial / 4 % 4].exponent -= trial % 8 ? 1 : 42;
+        } else if (trial % 4 != 1) {
+            // Odd analysis uses shifts 25 and 26 for these differences.
+            x[2] = x[1];
+            x[3] = x[0];
+            x[0].mantissa[19] = kHalf;
+            x[3].mantissa[19] = kHalf + (1 << (trial % 4 == 2 ? 27 : 28));
+        }
+        checkRows(x, __LINE__);
+    }
 }
 
 void checkSquare(Block input) {
@@ -324,10 +402,14 @@ int main() {
     randomDots<4>(rng);
     mirroredExamples();
     squareExamples(rng);
+    fixedExamples(rng);
 #if defined(__AVX512F__)
+    shiftBoundaries<25>();
+    shiftBoundaries<26>();
     shiftBoundaries<29>();
     shiftBoundaries<30>();
+    shiftBoundaries<32>();
 #endif
-    std::puts("Fused and guarded DG tests passed, including 1280 seeded mirrored pairs, "
-              "320 seeded projections and 512 seeded squares");
+    std::puts("Fused, guarded and specialized DG tests passed, including 1280 mirrored pairs, "
+              "320 general and 1280 specialized seeded projections and 512 seeded squares");
 }

@@ -6,11 +6,16 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <memory>
 #include <numbers>
 #include <span>
 #include <stdexcept>
 #include <vector>
 
+#if defined(OCTOII_CUDA) && defined(OCTOII_GRAVITY_FFTW)
+#include "cuda_backend.hpp"
+#include "cuda_p3m_pairs.hpp"
+#endif
 #include "dark_matter.hpp"
 #include "gravity_p3m.hpp"
 
@@ -106,12 +111,53 @@ inline void addPairs(std::size_t count, int n, double length, double constant,
     // A tiny transverse component can underflow before mass weighting
     // even when A and the radial force are both normal.
     double const small = wide ? 0 : low / std::min(A, 65536.);
-    std::vector<std::size_t> head(std::size_t(bins) * bins * bins, count), next(count);
+    auto const binCount = std::size_t(bins) * bins * bins;
     auto const index = [bins](int i, int j, int k) {
         return (std::size_t(i) * bins + j) * bins + k;
     };
     double const scale = bins / length;
     double const reach = double(radius) * bins / n;
+#if defined(OCTOII_CUDA) && defined(OCTOII_GRAVITY_FFTW)
+    if (!wide && count <= std::numeric_limits<unsigned>::max() && astro_cuda::enabled(count)) {
+        // Stable counting sort during staging. Replaying the same bins
+        // on download restores ID order without an inverse permutation.
+        using astro_cuda::p3m::PairGrid;
+        using astro_cuda::p3m::PairRow;
+        auto const bin = [&](Vector const &x) {
+            auto const cell = [&](double u) { return std::min(bins - 1, int(u * scale)); };
+            return index(cell(x[0]), cell(x[1]), cell(x[2]));
+        };
+        std::vector<unsigned> starts(binCount + 1);
+        for (std::size_t i = 0; i < count; ++i)
+            ++starts[bin(point(i).position)];
+        for (std::size_t i = 1; i <= binCount; ++i)
+            starts[i] += starts[i - 1];
+        auto rows = std::make_unique_for_overwrite<PairRow[]>(count);
+        for (std::size_t i = count; i--;) {
+            auto const body = point(i);
+            auto const &x = body.position;
+            rows[--starts[bin(x)]] = {{x[0], x[1], x[2]}, body.force ? body.mass : -body.mass};
+        }
+        constexpr double b = gravity::p3m::refinement;
+        static double const shift = std::erfc(.5 * radius) / radius;
+        PairGrid const grid{bins, length, inverse, scale, reach, G, A, small,
+            double(radius * radius), b, shift, std::numbers::inv_sqrtpi};
+        // No callback or force is updated until every device batch has
+        // passed its range check. A retry therefore starts with the PM field.
+        if (astro_cuda::p3m::gatherPairs(grid, starts.data(), starts.size(), rows.get(), count)) {
+            for (std::size_t i = 0; i < count; ++i) {
+                auto const body = point(i);
+                auto const &result = rows[starts[bin(body.position)]++];
+                if (!body.force) continue;
+                for (int d = 0; d < 3; ++d)
+                    body.force[d] += result.x[d];
+                addPhi(body, result.mass);
+            }
+            return;
+        }
+    }
+#endif
+    std::vector<std::size_t> head(binCount, count), next(count);
     struct Neighbor { int bin; double origin; };
     for (std::size_t i = 0; i < count; ++i) {
         auto const a = point(i);

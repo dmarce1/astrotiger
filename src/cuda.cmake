@@ -7,6 +7,12 @@ add_library(astro_cuda STATIC
   src/cuda_euler_field.cu src/cuda_euler_work.cu src/cuda_euler_remap.cu
   src/cuda_mhd.cu src/cuda_radiation.cu src/cuda_species.cu src/cuda_species_volume.cu
   src/cuda_species_positivity.cu)
+if(TARGET ${OCTOII_LOCAL_FFTW})
+  find_package(CUDAToolkit REQUIRED)
+  target_sources(astro_cuda PRIVATE src/cuda_p3m_mesh.cu src/cuda_p3m_pairs.cu)
+  target_link_libraries(astro_cuda PRIVATE CUDA::cufft)
+  target_link_libraries(dark_matter PUBLIC astro_cuda)
+endif()
 target_include_directories(astro_cuda PUBLIC ${PROJECT_SOURCE_DIR}/include)
 set_target_properties(astro_cuda PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
 target_compile_definitions(astro_cuda INTERFACE OCTOII_CUDA)
@@ -20,6 +26,23 @@ foreach(target gravity amr_mhd amr_parallel)
   target_link_libraries(${target} PRIVATE astro_cuda)
 endforeach()
 if(BUILD_TESTING)
+  if(TARGET ${OCTOII_LOCAL_FFTW})
+    add_executable(cuda_p3m_tests tests/test_cuda_p3m.cpp src/constants.cpp src/random.cpp)
+    target_link_libraries(cuda_p3m_tests PRIVATE astro_cuda gravity dark_matter amr_hydro
+      GTest::gtest_main HPX::hpx grid_io ${OCTOII_STACKTRACE_LIBRARY})
+    gtest_discover_tests(cuda_p3m_tests PROPERTIES ENVIRONMENT "APEX_DISABLE=1" RESOURCE_LOCK gpu)
+    if(OCTOII_AMR_LAUNCHER AND OCTOII_DISTRIBUTED_GRAVITY)
+      add_test(NAME AmrDistributed.CudaP3M COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_dark_matter_distributed.py
+        $<TARGET_FILE:octoII> --launcher "${OCTOII_AMR_LAUNCHER}" --p3m)
+      add_test(NAME AmrDistributed.CudaP3MMixed COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_mixed_p3m.py
+        $<TARGET_FILE:octoII> --compare $<TARGET_FILE:compare_patch_fields> ${dm_check_args})
+      set_tests_properties(AmrDistributed.CudaP3M AmrDistributed.CudaP3MMixed PROPERTIES
+        PROCESSORS 2 TIMEOUT 600 RESOURCE_LOCK gpu ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=1"
+        SKIP_REGULAR_EXPRESSION "OCTOII_CUDA=1 requires an accessible CUDA device")
+    endif()
+  endif()
   add_executable(cuda_euler_work_checks tests/cuda_euler_work.cu)
   # The CUDA link driver can be the host compiler. Keep nvcc-only
   # flags on compilation and let CMake supply the CUDA runtime at link.
