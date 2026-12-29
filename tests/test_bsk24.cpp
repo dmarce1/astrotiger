@@ -1,7 +1,9 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <type_traits>
 
 #include <gtest/gtest.h>
 
@@ -178,6 +180,55 @@ TEST(BSk24, ColdFloorPreservesMomentumMassAndField) {
     EXPECT_NEAR(gas.primitive.pressure, valencia::cold(a.density).pressure, 1e-26);
 }
 
+template <class Model>
+void checkLocality() {
+    typename Model::Parameters p;
+    p.gamma = hybrid.gamma;
+    p.hybrid = true;
+    p.atmosphere = {1e-10, 1e-18};
+    auto const g = fo_ccz4::minkowski();
+    auto state = [&](double rho) {
+        double const pressure = valencia::cold(rho).pressure;
+        if constexpr (std::is_same_v<Model, grmhd::Coupled>) {
+            return typename Model::State{g,
+                grmhd::fromPrimitive(g, {rho, {}, pressure, {0.001, 0, 0}, 0}, hybrid)};
+        } else {
+            return typename Model::State{g, valencia::fromPrimitive(g, {rho, {}, pressure}, hybrid)};
+        }
+    };
+    using Element = std::array<typename Model::State, 3>;
+    std::array<Element, 4> elements;
+    std::array<Element, 6> scratch{};
+    typename Model::template Limiter<1, 3> limiter;
+    for (auto &element : elements) {
+        element = {state(0.0003), state(0.001), state(0.0003)};
+    }
+    limiter.finish(elements, scratch, 4, p, true);
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_FALSE(limiter.limited(i));
+    }
+    elements[1].back() = state(0.0009);
+    limiter.finish(elements, scratch, 4, p, false);
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_EQ(limiter.limited(i), i == 1 || i == 2);
+    }
+    // A negative prediction must not be silently floored.
+    elements[0][0].fluid[0] = 0.0004;
+    elements[0][2].fluid[valencia::mass] = -1e-10;
+    EXPECT_FALSE(limiter.prepare(elements[0], p));
+    std::reverse(elements[0].begin(), elements[0].end());
+    EXPECT_FALSE(limiter.prepare(elements[0], p));
+    for (auto &node : elements[0]) {
+        node.fluid[valencia::mass] = -0.001;
+    }
+    EXPECT_THROW(limiter.finish(elements, scratch, 4, p, false), std::domain_error);
+}
+
+TEST(BSk24, OnlyDiscontinuousFacesTriggerShockCapture) {
+    checkLocality<valencia::Coupled>();
+    checkLocality<grmhd::Coupled>();
+}
+
 TEST(Tov, BSk24Structure) {
     tov::Profile const star(hybrid);
     EXPECT_NEAR(star.mass(), 1.4, 1e-5);
@@ -250,6 +301,12 @@ TEST(Tov, BSk24Evolution) {
         auto const &a = result.initial, &b = result.final;
         EXPECT_GT(result.steps, 0u);
         EXPECT_EQ(result.time, 0.125);
+        // This coarse mesh puts the surface inside an element. Require
+        // both recovery paths and a region that stays high order.
+        EXPECT_GT(result.stats.predictorRescales, 0u);
+        EXPECT_GT(result.stats.predictorFallbacks, 0u);
+        EXPECT_LE(result.stats.predictorFallbacks, result.stats.limitedCells);
+        EXPECT_LT(result.stats.limitedCells, 8 * 8 * 8 * result.steps);
         EXPECT_NEAR(a.centralDensity, valencia::bsk24CentralDensity, 1e-15);
         EXPECT_NEAR(b.centralDensity / a.centralDensity, 1., 0.05);
         EXPECT_NEAR(b.baryonMass - a.baryonMass, result.stats.massChange, 1e-7);

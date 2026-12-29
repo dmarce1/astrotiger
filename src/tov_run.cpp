@@ -209,7 +209,8 @@ void record(std::ofstream &out, Result const &r) {
         << d.baryonMass << ',' << d.maxSpeed << ',' << d.maxAbsK << ',' << d.hamiltonianL2
         << ',' << d.momentumL2 << ',' << d.magneticEnergy << ',' << d.maxField << ','
         << d.divBL2 << ',' << a.massChange << ',' << a.energyChange << ',' << a.limitedCells
-        << ',' << a.rescaledCells << ',' << a.atmosphereResets << '\n';
+        << ',' << a.rescaledCells << ',' << a.atmosphereResets << ',' << a.predictorRescales
+        << ',' << a.predictorFallbacks << '\n';
 }
 
 template <int N, class Model>
@@ -229,7 +230,7 @@ Result runModel(Profile const &star, Settings const &s) {
         *s.history << std::setprecision(17)
             << "step,t,rho_c,alpha_c,baryon_mass,max_speed,max_abs_K,H_l2,M_l2,"
                "em_energy,max_B,div_B_l2,atmosphere_mass_change,atmosphere_energy_change,"
-               "limited_cells,rescaled_cells,atmosphere_resets\n";
+               "limited_cells,rescaled_cells,atmosphere_resets,predictor_rescales,predictor_fallbacks\n";
         record(*s.history, r);
     }
     while (r.time < s.finalTime) {
@@ -326,6 +327,8 @@ void runTov(Run const &run) {
             r.initial.centralDensity, d.centralLapse, d.baryonMass, dm / r.initial.baryonMass,
         r.stats.massChange, (dm - r.stats.massChange) / r.initial.baryonMass, d.maxSpeed,
         d.maxAbsK, d.hamiltonianL2, d.momentumL2, r.stats.limitedCells, r.stats.atmosphereResets);
+    std::printf(" rescaled_cells=%zu predictor_rescales=%zu predictor_fallbacks=%zu",
+        r.stats.rescaledCells, r.stats.predictorRescales, r.stats.predictorFallbacks);
     if (eos.hybrid) {
         std::printf(" eos=bsk24 gamma_th=%.12g", eos.gamma);
     }

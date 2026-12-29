@@ -108,31 +108,79 @@ TEST(ValenciaShock, DetectsThermalJumpHiddenByMagneticEnergy) {
 }
 
 template <class Model>
-void retryPredictor() {
+void retryPredictor(int width) {
     typename Model::Parameters p;
     p.fixedMetric = true;
     p.shockThreshold = 1; // bypass detection even at the sharp density drop
-    fo_ccz4::Dg<1, 3, Model> grid(1, p);
+    fo_ccz4::Dg<1, 3, Model> grid(width, p);
     auto const g = fo_ccz4::minkowski();
-    // The quadratic through these densities has positive derivative at
-    // x=1. The first high-order prediction there has negative mass.
+    // The density increases at the first element's right endpoint.
+    // The first high-order prediction there has negative mass.
     grid.initialize([&](auto const &x) {
         double const rho = x[0] == 0 ? 1 : 1e-5;
         return typename Model::State{g, fluid<Model>(g, p.gamma, rho, 0.1, 0.5, {0.1, 0, 0})};
     });
+    // Only the first element should retry. Check both the single-cell
+    // periodic seam and two shared interfaces with ordinary DG cells.
+    auto totals = [&]() {
+        typename Model::Flux sum{};
+        grid.forEachNode([&](auto const &, auto const &u, double w) {
+            EXPECT_TRUE(valencia::admissible(g, u.fluid, p.gamma));
+            for (std::size_t f = 0; f < sum.size(); ++f) {
+                sum[f] += w * u.fluid[f];
+            }
+        });
+        return sum;
+    };
+    auto const before = totals();
+    double const mean = 1e-5 + (1 - 1e-5) / (6 * width);
+    EXPECT_NEAR(before[mass], mean / std::sqrt(0.75), 1e-14);
     grid.step(grid.stableStep(0.2));
     EXPECT_EQ(grid.statistics().limitedCells, 1u);
-    double total = 0;
-    grid.forEachNode([&](auto const &, auto const &u, double w) {
-        EXPECT_TRUE(valencia::admissible(g, u.fluid, p.gamma));
-        total += w * u.fluid[mass];
-    });
-    EXPECT_NEAR(total, (1 + 5e-5) / (6 * std::sqrt(0.75)), 1e-14);
+    EXPECT_EQ(grid.statistics().predictorFallbacks, 1u);
+    auto const after = totals();
+    for (std::size_t f = 0; f < after.size(); ++f) {
+        EXPECT_NEAR(before[f], after[f], 1e-14) << f;
+    }
 }
 
 TEST(ValenciaShock, RetriesFailedPredictorBeforeCommittingFluxes) {
-    retryPredictor<valencia::Coupled>();
-    retryPredictor<grmhd::Coupled>();
+    for (int width : {1, 4}) {
+        retryPredictor<valencia::Coupled>(width);
+        retryPredictor<grmhd::Coupled>(width);
+    }
+}
+
+template <class Model>
+void checkPrediction() {
+    typename Model::Parameters p;
+    auto const g = fo_ccz4::minkowski();
+    auto const u = fluid<Model>(g, p.gamma, 1, 0.1, 0, {0.1, 0, 0});
+    std::array<typename Model::State, 3> slice;
+    slice.fill({g, u});
+    // Too much momentum at one node, but a recoverable average.
+    slice[0].fluid[0] = 1;
+    ASSERT_FALSE(valencia::admissible(g, slice[0].fluid, p.gamma));
+    typename Model::template Limiter<1, 3> limiter;
+    ASSERT_TRUE(limiter.prepare(slice, p));
+    EXPECT_EQ(limiter.stats.predictorRescales, 1u);
+    for (auto const &node : slice) {
+        EXPECT_TRUE(valencia::admissible(g, node.fluid, p.gamma));
+        EXPECT_EQ(node.geometry, g);
+    }
+    for (std::size_t f = 0; f < u.size(); ++f) {
+        double const mean = (slice[0].fluid[f] + 4 * slice[1].fluid[f] + slice[2].fluid[f]) / 6;
+        EXPECT_NEAR(mean, f == 0 ? 1. / 6 : u[f], 1e-14) << f;
+    }
+    for (auto &node : slice) {
+        node.fluid[0] = 1;
+    }
+    EXPECT_FALSE(limiter.prepare(slice, p));
+}
+
+TEST(ValenciaShock, ContractsPredictorOnlyAboutAnAdmissibleMean) {
+    checkPrediction<valencia::Coupled>();
+    checkPrediction<grmhd::Coupled>();
 }
 
 template <class Model>

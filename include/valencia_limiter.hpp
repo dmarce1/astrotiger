@@ -19,6 +19,7 @@ namespace valencia {
 struct Statistics {
     std::size_t limitedCells = 0, rescaledCells = 0, atmosphereResets = 0;
     double massChange = 0, energyChange = 0; // signed integrals of changes in D and tau
+    std::size_t predictorRescales = 0, predictorFallbacks = 0;
 };
 
 namespace detail {
@@ -89,9 +90,20 @@ class Limiter {
         return false;
     }
 
+    static bool positiveMeanMass(auto const &u) {
+        double mean = 0;
+        for (int p = 0; p < points; ++p) {
+            mean += weights[p] * u[p].fluid[mass];
+        }
+        return mean > 0;
+    }
+
     // Contract every conservative component by the same factor about the
     // quadrature mean. Check recovery in the actual metric of each node.
-    static bool rescale(auto &u, Eos eos) {
+    static bool rescale(auto &u, Eos eos, bool allowColdCorrection) {
+        auto physical = [&](auto const &g, Fields const &v) {
+            return v[mass] > 0 && admissible(g, v, eos, nullptr, allowColdCorrection);
+        };
         Fields mean{};
         for (int p = 0; p < points; ++p) {
             for (std::size_t f = 0; f < mean.size(); ++f) {
@@ -104,23 +116,23 @@ class Limiter {
         auto trial = [&](int p, double theta) {
             Fields value;
             for (std::size_t f = 0; f < mean.size(); ++f) {
-                value[f] = mean[f] + theta * (u[p].fluid[f] - mean[f]);
+                value[f] = std::lerp(mean[f], u[p].fluid[f], theta);
             }
             return value;
         };
         double factor = 1;
         for (int p = 0; p < points; ++p) {
             auto const &g = metric(u[p].geometry);
-            if (!admissible(g, mean, eos)) {
+            if (!physical(g, mean)) {
                 return false;
             }
-            if (admissible(g, trial(p, factor), eos)) {
+            if (physical(g, trial(p, factor))) {
                 continue;
             }
             double lo = 0, hi = factor;
             for (int i = 0; i < 32; ++i) {
                 double const mid = 0.5 * (lo + hi);
-                if (admissible(g, trial(p, mid), eos)) {
+                if (physical(g, trial(p, mid))) {
                     lo = mid;
                 } else {
                     hi = mid;
@@ -129,7 +141,7 @@ class Limiter {
             factor = lo * (1 - 1.e-10);
         }
         for (int p = 0; p < points; ++p) {
-            if (!admissible(metric(u[p].geometry), trial(p, factor), eos)) {
+            if (!physical(metric(u[p].geometry), trial(p, factor))) {
                 factor = 0;
                 break;
             }
@@ -197,7 +209,16 @@ private:
     // Reuse the DG face workspace while there are no live predictors.
     // Only the pressure trace is needed, in the otherwise unused tau slot.
     void detectJumps(auto const &elements, auto &scratch, int cells, std::size_t cell,
-        std::array<double, points> const &pressure, double threshold, fo_ccz4::Box box) {
+        std::array<double, points> const &pressure, double threshold, fo_ccz4::Box box, bool facesOnly) {
+        // A resolved stellar pressure gradient can be large even with
+        // continuous face traces. For BSk24 only flag actual face jumps.
+        auto flag = [&](std::size_t index) {
+            if (facesOnly) {
+                flags_[index] = 1;
+            } else {
+                mark(index, cells, box.periodic);
+            }
+        };
         auto const &u = elements[cell];
         std::size_t step = 1, offset = N + 1;
         int stride = 1;
@@ -207,8 +228,8 @@ private:
             auto *wrap = box.periodic ? &scratch[offset + step + cell % step] : nullptr;
             for (int p = 0; p < points; ++p) {
                 if (p / stride % N != 0) {
-                    if (jump(u[p - stride], u[p], pressure[p - stride], pressure[p], threshold)) {
-                        mark(cell, cells, box.periodic);
+                    if (!facesOnly && jump(u[p - stride], u[p], pressure[p - stride], pressure[p], threshold)) {
+                        flag(cell);
                     }
                     continue;
                 }
@@ -219,8 +240,8 @@ private:
                     }
                 } else if (jump(elements[cell - step][hi], u[p], previous[p].fluid[tau],
                                pressure[p], threshold)) {
-                    mark(cell - step, cells, box.periodic);
-                    mark(cell, cells, box.periodic);
+                    flag(cell - step);
+                    flag(cell);
                 }
                 if (i + 1 < cells) {
                     previous[p].fluid[tau] = pressure[hi];
@@ -228,8 +249,8 @@ private:
                     auto const first = cell - i * step;
                     if (jump(u[hi], elements[first][p], pressure[hi], (*wrap)[p].fluid[tau],
                             threshold)) {
-                        mark(cell, cells, true);
-                        mark(first, cells, true);
+                        flag(cell);
+                        flag(first);
                     }
                 }
             }
@@ -281,10 +302,12 @@ public:
                 // mass and momentum. Check the repaired state strictly.
                 if (recover(eos.hybrid && params.atmosphere.enabled())) {
                     check = false;
-                } else if (rescale(u, eos)) {
+                } else if (rescale(u, eos, eos.hybrid && params.atmosphere.enabled())) {
                     ++stats.rescaledCells;
-                    mark(cell, cells, box.periodic);
-                } else if (!params.atmosphere.enabled()) {
+                    flags_[cell] = 1;
+                } else if (!params.atmosphere.enabled() || !positiveMeanMass(u)) {
+                    // A dilute exterior may need the floor, but never
+                    // replace an entire cell with nonpositive mean mass.
                     throw std::domain_error("Inadmissible Valencia mean, reduce the timestep");
                 }
             }
@@ -304,25 +327,41 @@ public:
                 throw std::domain_error("Inadmissible Valencia state");
             }
             if (detect) {
-                detectJumps(elements, scratch, cells, cell, pressure, params.shockThreshold, box);
+                detectJumps(elements, scratch, cells, cell, pressure, params.shockThreshold, box, eos.hybrid);
             }
         }
     }
 
-    // Space-time predictions are transient. A failed high-order recovery
-    // requests a fresh subcell predictor before a face flux has been used.
-    bool prepare(auto &slice, auto const &params) const {
+    // A space-time slice has not contributed any face flux yet. Test
+    // it before a floor can hide a negative predictor. For positive mass
+    // try a conservative contraction first, then request a local retry.
+    bool prepare(auto &slice, auto const &params) {
         auto const eos = closure(params);
-        for (auto &node : slice) {
-            if (params.atmosphere.enabled()) {
-                try {
-                    applyAtmosphere(metric(node.geometry), node.fluid, eos, params.atmosphere);
-                } catch (std::domain_error const &) {
-                    return false;
-                } catch (std::runtime_error const &) {
+        bool const atmosphere = params.atmosphere.enabled();
+        if (params.limiter) {
+            bool const cold = atmosphere && eos.hybrid;
+            auto valid = [&](auto const &node) {
+                return admissible(metric(node.geometry), node.fluid, eos, nullptr, cold);
+            };
+            if (!std::all_of(slice.begin(), slice.end(), valid)) {
+                // Decide over the entire element, independent of which
+                // inadmissible node was encountered first.
+                auto positive = [](auto const &node) { return node.fluid[mass] > 0; };
+                if (!std::all_of(slice.begin(), slice.end(), positive) || !rescale(slice, eos, cold)) {
                     return false;
                 }
-            } else if (params.limiter && !admissible(metric(node.geometry), node.fluid, eos)) {
+                ++stats.predictorRescales;
+            }
+        }
+        if (!atmosphere) {
+            return true;
+        }
+        for (auto &node : slice) {
+            try {
+                applyAtmosphere(metric(node.geometry), node.fluid, eos, params.atmosphere);
+            } catch (std::domain_error const &) {
+                return false;
+            } catch (std::runtime_error const &) {
                 return false;
             }
         }
