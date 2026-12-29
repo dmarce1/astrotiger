@@ -57,6 +57,8 @@ struct Output {
     double *rhs, *flux, *positive, *negative, *totals;
 };
 
-void launch(Layout layout, Input in, Output out);
+// A resident slice receives the device results directly. Totals always
+// return through the host output for matter and geometry updates.
+void launch(Layout layout, Input in, Output out, Output const *resident = nullptr);
 
 }    // namespace grrad::gpu::moments

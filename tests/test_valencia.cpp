@@ -1,3 +1,4 @@
+#include <array>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -6,6 +7,7 @@
 
 #include "fo_ccz4.hpp"
 #include "valencia.hpp"
+#include "valencia_coupled.hpp"
 
 namespace {
 
@@ -172,6 +174,92 @@ TEST(Valencia, RejectsSuperluminalAndInadmissibleData) {
     Conserved const bad{4, 0, 0, 1, 0.5};
     EXPECT_THROW(Point(g, bad, gasGamma), std::domain_error);
     EXPECT_THROW(Point(g, Conserved{}, 1.0), std::invalid_argument);
+}
+
+TEST(Valencia, ExtremeFaceBoostedGas) {
+    // rho=t/8, p=9t/16, v=3/5, W=5/4. Both the advective momentum
+    // flux and the pressure term overflow before they cancel.
+    constexpr double t = 0x1p1023;
+    auto g = fo_ccz4::minkowski();
+    g[fo_ccz4::logAlpha] = std::log(4.);
+    g[fo_ccz4::beta] = 4.25;
+    Conserved const u{(75. / 64) * t, 0, 0, (10. / 64) * t, (79. / 64) * t};
+    Point const gas(g, u, 2.);
+    auto f = gas.flux(g, u, 0);
+    for (double &x : f) {
+        x /= t;
+    }
+    checkFields(f, {21. / 256, 0, 0, -74. / 256, -239. / 256});
+}
+
+TEST(Valencia, ExtremeFaceHllAndFluctuations) {
+    constexpr double t = 0x1p1023;
+    auto const g = fo_ccz4::minkowski();
+    Conserved const r{(75. / 64) * t, 0, 0, (10. / 64) * t, (79. / 64) * t};
+    auto l = r;
+    l[0] = -r[0];
+    Point const left(g, l, 2.), right(g, r, 2.);
+    double const s = (0.6 + std::sqrt(0.9)) / (1 + 0.6 * std::sqrt(0.9));
+    auto f = hll(g, l, left, g, r, right, 0);
+    for (double &x : f) {
+        x /= t;
+    }
+    checkFields(f, {(81 - 75 * s) / 64, 0, 0, 0, 0});
+
+    // Reverse the traces. The common momentum flux (81+75s)t/64
+    // no longer fits, but the two strong-form corrections do.
+    Parameters const p{.gamma = 2., .fixedMetric = true};
+    auto const jump = Coupled::fluctuations({g, r}, {g, l}, 0, p);
+    EXPECT_NEAR(jump.left.fluid[0] / t, 75 * s / 64, 2e-12);
+    EXPECT_NEAR(jump.right.fluid[0] / t, -75 * s / 64, 2e-12);
+    for (auto const &side : {jump.left.fluid, jump.right.fluid}) {
+        EXPECT_NEAR(side[tau] / t, -69. / 64, 2e-12);
+    }
+
+    std::array<State, 2> const nodes{{{g, r}, {g, l}}};
+    std::array<State, 2> rate{};
+    std::array<std::array<Conserved, 1>, 2> flux{};
+    Coupled::Limiter<1, 2>::subcells<Coupled>(nodes, rate, flux, p, 0.5,
+        [](int) { return fo_ccz4::Gradient{}; });
+    EXPECT_NEAR(rate[0].fluid[0] / t, -75 * s / 64, 2e-12);
+    EXPECT_NEAR(rate[1].fluid[0] / t, 75 * s / 64, 2e-12);
+}
+
+TEST(Valencia, ExtremeFaceEqualTraces) {
+    // alpha p exceeds double. The equal-state DG correction is exactly zero.
+    auto g = fo_ccz4::minkowski();
+    g[fo_ccz4::logAlpha] = std::log(4.);
+    State const u{g, {0, 0, 0, 0x1p1020, 0x1p1023}};
+    Parameters const p{.gamma = 2., .fixedMetric = true};
+    auto const jump = Coupled::fluctuations(u, u, 0, p);
+    EXPECT_EQ(jump.left.fluid, Conserved{});
+    EXPECT_EQ(jump.right.fluid, Conserved{});
+}
+
+TEST(Valencia, ExtremeFaceFanWidthAndAsymmetry) {
+    constexpr double t = 0x1p1023;
+    Conserved const l{0.75}, r{0.25}, zero{};
+    EXPECT_DOUBLE_EQ(hll(l, r, zero, zero, -t, t)[0], t / 4);
+    // Expanding about the left flux with a weight rounded to one
+    // would lose the finite contribution from the left-going jump.
+    Conserved const f{t / 4};
+    EXPECT_DOUBLE_EQ(hll(l, r, f, zero, -t, 1.)[0], 0.75);
+    EXPECT_DOUBLE_EQ(hll(l, r, zero, f, -1., t)[0], 0.75);
+}
+
+TEST(Valencia, ExtremeFaceCoordinateSoundSpeed) {
+    auto g = fo_ccz4::minkowski();
+    g[fo_ccz4::metric(0, 0)] = 0x1p-900;
+    g[fo_ccz4::metric(1, 1)] = g[fo_ccz4::metric(2, 2)] = 0x1p450;
+    g[fo_ccz4::logPhi] = std::log(0x1p100);
+    // gamma^xx overflows, while the coordinate speed is finite.
+    double const c = std::exp(g[fo_ccz4::logPhi]) * 0x1p450;
+    auto const u = fromPrimitive(g, {2, {}, 1}, 2.);
+    Point const gas(g, u, 2.);
+    auto const a = Coupled::bounds(g, gas, 0);
+    EXPECT_NEAR(a.lower / c, -std::sqrt(0.5), 2e-12);
+    EXPECT_NEAR(a.upper / c, std::sqrt(0.5), 2e-12);
+    EXPECT_NEAR(Point(g, {}, 2.).maxSpeed(g, 0) / c, 1., 2e-12);
 }
 
 } // namespace

@@ -1,0 +1,19 @@
+\begin{table}[!ht]
+\centering
+\caption{Warm Poisson Solve Times on a $256^3$ Mesh}\label{tab:slabs}
+\begin{tabular}{lrrrrrr}
+\hline\hline
+Source & Original & Halo & Prefix & FMG & FFT4 & MG saving \\
+ & (ms) & (ms) & (ms) & (ms) & (ms) & (\%) \\
+\hline
+Periodic wave & 89.70 & 81.51 & 71.88 & 62.11 & 13.96 & 30.8 \\
+Isolated sphere & 131.20 & 131.28 & 102.93 & 91.30 & 47.30 & 30.4 \\
+\hline
+\end{tabular}
+\par\raggedright\tablecomments{Four Queen Bee 4 nodes ran 64 HPX localities with four CPU workers each.
+The multigrid columns successively change halo packing and replay, add the partial residual test and enable FMG.
+The saving compares FMG with the original multigrid solve. FFT4 uses fourth-order centered forces.
+Each time averages two medians of three warm calls. Each call records the slowest locality.
+The second pass reversed the order of the binaries and the sequence of candidate methods.
+Times exclude construction and acceleration readout.}
+\end{table}

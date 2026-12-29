@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "amr_dust_order.hpp"
 #include "dust_material.hpp"
 #include "planck.hpp"
 
@@ -23,6 +24,7 @@ public:
 
 private:
     struct Opacity { double absorption, pressure; };
+    grain_order::Materials order_;
     std::vector<Grain> sizes_;
     std::vector<double> cv_, upper_;
     std::vector<HeatCapacity> laws_;
@@ -96,6 +98,7 @@ public:
             laws_.emplace_back(cv[k]);
             add(k, optics.subspan(k * groups(), groups()));
         }
+        order_.bind(sizes, [&](auto k) { return optics.subspan(k * groups(), groups()); }, laws_);
     }
 
     ThermalModel(std::span<Grain const> sizes, std::span<double const> upper,
@@ -107,8 +110,10 @@ public:
             laws_.emplace_back(tables[k].temperature, tables[k].cv);
             add(k, tables[k].optics);
         }
+        order_.bind(sizes, [&](auto k) { return std::span(tables[k].optics); }, laws_);
     }
 
+    grain_order::Materials const &order() const { return order_; }
     std::span<Grain const> grains() const { return sizes_; }
     std::span<HeatCapacity const> laws() const { return laws_; }
     std::span<double const> capacities() const {
@@ -193,7 +198,13 @@ public:
     std::vector<RadiationPressure::Light> light;
     std::vector<Overlap> overlaps;
 
-    explicit ThermalSystem(ThermalModel const &model) : m_(model) {}
+    // Local drivers use native slots. Owner scratch and HPX packets
+    // share a canonical order, with no copy of the material tables.
+    enum class Layout { native, canonical };
+    explicit ThermalSystem(ThermalModel const &model, Layout layout = Layout::native)
+      : m_(model) {
+        if (layout == Layout::canonical) slots_ = model.order().slots();
+    }
     void clear() {
         dust.clear();
         light.clear();
@@ -207,6 +218,8 @@ private:
         long double budget = 0, balance = 0, scale = 0, response = 0;
     };
     ThermalModel const &m_;
+    std::span<std::size_t const> slots_;
+    std::size_t material(std::size_t k) const { return slots_.empty() ? k : slots_[k]; }
     // Reuse workspace between local blocks and HPX donors.
     std::array<std::vector<long double>, 9> fields_;
     std::array<std::vector<long double>, 4> krylov_;
@@ -221,7 +234,7 @@ private:
 
     ThermalModel::Band opacity(std::size_t i, std::size_t g) const {
         if (!opacity_.empty()) return opacity_[i * m_.groups() + g];
-        return m_.band(i % m_.bins(), g, m_.varyingOpacity() ? temperature_[i] : 0);
+        return m_.band(material(i % m_.bins()), g, m_.varyingOpacity() ? temperature_[i] : 0);
     }
     void pressure(double dt);
     void heat(double dt);

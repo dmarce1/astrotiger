@@ -230,16 +230,11 @@ class Dg {
                     int const lo = dgLobattoFaceIndex<D, N - 1>(dg::toFace(d, -1), a);
                     auto const &l = elements_[c][hi], &r = elements_[next][lo];
                     auto const gl = Metric{}(l.geometry), gr = Metric{}(r.geometry);
-                    valencia::Point const left(gl, l.fluid, params_.gamma);
-                    valencia::Point const right(gr, r.fluid, params_.gamma);
-                    auto const fl = left.flux(gl, l.fluid, d), fr = right.flux(gr, r.fluid, d);
-                    auto const sl = valencia::Coupled::bounds(gl, left, d);
-                    auto const sr = valencia::Coupled::bounds(gr, right, d);
-                    auto const f = valencia::hll(l.fluid, r.fluid, fl, fr,
-                        std::min(sl.lower, sr.lower), std::max(sl.upper, sr.upper));
-                    for (std::size_t k = 0; k < f.size(); ++k) {
-                        work_[c][hi].fluid[k] -= scale * (f[k] - fl[k]);
-                        work_[next][lo].fluid[k] -= scale * (fr[k] - f[k]);
+                    valencia::Conserved dl, dr;
+                    valencia::hllCorrections(gl, l.fluid, gr, r.fluid, params_.gamma, d, dl, dr);
+                    for (std::size_t k = 0; k < dl.size(); ++k) {
+                        work_[c][hi].fluid[k] -= scale * dl[k];
+                        work_[next][lo].fluid[k] -= scale * dr[k];
                     }
                 }
             }

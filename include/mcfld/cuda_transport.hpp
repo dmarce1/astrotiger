@@ -32,6 +32,8 @@ struct CudaTransportResult {
     std::size_t interfaceAnalogTailConversions = 0;
 };
 
+void reconstructDiffusionRegionsCuda(Grid &grid, Config const &config);
+
 // Compact survivors in original census order only after a successful replay.
 CudaTransportResult transportCuda(Grid const& grid, Config const& config,
     std::vector<Packet>& packets, std::vector<double> const& fleck,

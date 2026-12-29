@@ -40,8 +40,12 @@ public:
         std::vector<unsigned char> const &borderAxes, Controls controls);
     ~Engine();
 
+    // Only a caller that votes on construction and upload together may
+    // request local error reporting. All other loads vote internally.
+    enum class LoadCheck { collective, local };
     void load(double const *values, std::size_t groups, bool interleaved,
-        double const *spatial = nullptr, MaterialBand const *bands = nullptr, MaterialUnits units = {});
+        double const *spatial = nullptr, MaterialBand const *bands = nullptr, MaterialUnits units = {},
+        LoadCheck checkMode = LoadCheck::collective);
     Stats step(double const *extinction, double travel);
     void store(double *values);
     Stats transport(double *values, double const *extinction, double travel);

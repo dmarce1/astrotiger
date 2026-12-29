@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -29,22 +28,15 @@ using Light = RadiationPressure::Light;
 using Moments = RadiationPressure::Moments;
 
 // The two extrema of each 32-bit half fit exactly in the existing HPX
-// reduction. Check the ordered opacity list, including on empty owners,
+// reduction. Check the canonical grain and optics table, including on empty owners,
 // without exchanging one value per bin on every light substep.
 inline void agree(RadiationPressure const &pressure, Stamp s, Stamp r) {
-    std::uint64_t hash = 14695981039346656037ull;
-    auto const add = [&](std::uint64_t word) {
-        for (unsigned i = 0; i != 64; i += 8)
-            hash = (hash ^ ((word >> i) & 255u)) * 1099511628211ull;
-    };
-    add(s.id);
-    add(s.revision);
-    add(r.id);
-    add(r.revision);
-    add(pressure.bins());
-    add(std::bit_cast<std::uint64_t>(pressure.ratio()));
-    for (std::size_t k = 0; k < pressure.bins(); ++k)
-        add(std::bit_cast<std::uint64_t>(pressure.opacity(k)));
+    auto signature = pressure.signature();
+    signature.add(s.id);
+    signature.add(s.revision);
+    signature.add(r.id);
+    signature.add(r.revision);
+    auto const hash = signature.value;
     double const a = std::uint32_t(hash);
     // Include the shortcut decision explicitly, independent of the fingerprint.
     double const b = (hash >> 32) + (std::uint64_t(pressure.active()) << 32);
