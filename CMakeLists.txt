@@ -353,8 +353,11 @@ if(BUILD_TESTING)
   find_package(Python3 QUIET COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)
     add_test(NAME AmrDistributed.Catalog COMMAND ${Python3_EXECUTABLE} -B
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_amr_catalog.py $<TARGET_FILE:octoII>)
-    set_tests_properties(AmrDistributed.Catalog PROPERTIES TIMEOUT 180)
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_amr_catalog.py $<TARGET_FILE:octoII> --core)
+    add_test(NAME AmrDistributed.CatalogVolumeMoments COMMAND ${Python3_EXECUTABLE} -B
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_amr_catalog.py $<TARGET_FILE:octoII> --volume-moments)
+    set_tests_properties(AmrDistributed.Catalog AmrDistributed.CatalogVolumeMoments
+      PROPERTIES TIMEOUT 180)
     add_test(NAME AmrDistributed.CoverageChecks COMMAND ${Python3_EXECUTABLE} -B
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_amr_coverage.py)
     add_test(NAME AmrDistributed.CatalogCoverage COMMAND ${Python3_EXECUTABLE} -B
