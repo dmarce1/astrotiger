@@ -215,6 +215,143 @@ __global__ void predictPartials(Mixture mix, Basis<D> const *basis, SpaceTime<D>
     }
 }
 
+// Share a cell's velocity, but give each warp its own species and workspace.
+// In 3D the four workspaces and the velocity table fit in 32 KiB.
+constexpr int predictorWarps = 4;
+
+struct PartialSweep3D {
+    using A = SpaceTime<3>;
+    using B = Basis<3>;
+    static constexpr int directions = 3, derivatives = directions + 2;
+    static constexpr int times = A::nodes / B::nodes;
+    // Stagger directions across shared banks when lanes read the same node.
+    double samples[directions][A::nodes + 1];
+    double base[B::modes], q[A::modes], rhs[directions][derivatives];
+
+    // Each lane reduces an independent (direction, mode) row. Keep node
+    // order inside the dot product, then add the directions in x,y,z order.
+    __device__ void correct(SpaceTime<3> const &a, int lane, double scale) {
+        if (lane < directions * derivatives) {
+            int const d = lane / derivatives, k = lane % derivatives;
+            auto const &row = a.strong[d][k];
+            double value = row[0] * samples[d][0];
+#pragma unroll 4
+            for (int n = 1; n < A::nodes; ++n)
+                value += row[n] * samples[d][n];
+            rhs[d][k] = value;
+        }
+        __syncwarp();
+        // The directional sums are dead once their own lane has read them.
+        auto &delta = rhs[0];
+        if (lane < derivatives) {
+            double sum = 0;
+            for (int d = 0; d < directions; ++d)
+                sum += rhs[d][lane];
+            delta[lane] = sum * (-0.5 * scale / (2 * a.map[lane].power + 1));
+        }
+        __syncwarp();
+        if (lane < A::modes) {
+            auto const map = a.map[lane];
+            double value = map.power ? delta[map.below] : base[map.spatial];
+            if (!map.power && lane < derivatives) value += delta[lane];
+            if (map.above >= 0 && map.above < derivatives) value -= delta[map.above];
+            q[lane] = value;
+        }
+        __syncwarp();
+    }
+
+    // Interleave four independent time slices. Each spatial coefficient
+    // feeds all four sums, with the same accumulation order as average().
+    __device__ void project(B const &b, A const &a, int lane) {
+        if (lane < directions * B::lower) {
+            int const d = lane / B::lower, j = lane % B::lower;
+            double moment[times]{};
+#pragma unroll 2
+            for (int n = 0; n < B::nodes; ++n) {
+                double const weight = b.derivative[d][j][n];
+#pragma unroll
+                for (int t = 0; t < times; ++t)
+                    moment[t] += weight * samples[d][t * B::nodes + n];
+            }
+            double value = 0;
+#pragma unroll
+            for (int t = 0; t < times; ++t)
+                value += a.weight[t] * moment[t];
+            rhs[d][j] = value;
+        }
+        __syncwarp();
+    }
+};
+
+__global__ void predictPartials3D(Mixture mix, Basis<3> const *basis, SpaceTime<3> const *table,
+    Cell<3> const *cells, Parameters params, Modes<3, false> const *gas, Predictor<3> const *poly,
+    amr::RotationProfile<3> const *rotation) {
+    using A = SpaceTime<3>;
+    using B = Basis<3>;
+    constexpr int D = PartialSweep3D::directions;
+    int const i = blockIdx.x, lane = threadIdx.x % 32, warp = threadIdx.x / 32;
+    auto const &b = *basis;
+    auto const &a = *table;
+    auto const &cell = cells[i];
+    auto const *rho = mix.baseRho + std::size_t(i) * B::modes;
+    __shared__ double velocity[D][A::nodes];
+    __shared__ PartialSweep3D scratch[predictorWarps];
+    static_assert(sizeof(velocity) + sizeof(scratch) <= 32 * 1024);
+    for (int n = threadIdx.x; n < A::nodes; n += 32 * predictorWarps) {
+        int const node = n % B::nodes, time = n / B::nodes;
+        auto const state = evaluate(b, a, poly[i], node, time);
+        double const factor = rotation ? rotation[cell.rotationSlot].factor[time] : 1.;
+        double const inverse = 1 / state.u[D];
+        for (int d = 0; d < D; ++d) {
+            double const w = factor * speed(params, b, cell, d, node);
+            velocity[d][n] = (state.u[d] - w * state.u[D]) * inverse;
+        }
+    }
+    __syncthreads();
+
+    // No more block barriers. Warps can finish different numbers of species.
+    auto &work = scratch[warp];
+    for (std::size_t s = warp; s < std::size_t(mix.count); s += predictorWarps) {
+        auto const index = std::size_t(i) * mix.count + s;
+        auto const *input = mix.initial + index * B::modes;
+        double const fraction = __shfl_sync(0xffffffffu, lane == 0 ? input[0] / rho[0] : 0., 0);
+        if (lane < A::modes) {
+            auto const map = a.map[lane];
+            int const m = map.spatial;
+            work.q[lane] = map.power ? 0. : (work.base[m] = input[m] - fraction * rho[m]);
+        }
+        __syncwarp();
+        for (int sweep = 0; sweep < 3; ++sweep) {
+#pragma unroll 1
+            for (int n = lane; n < A::nodes; n += 32) {
+                int const node = n % B::nodes, time = n / B::nodes;
+                double partial = 0;
+#pragma unroll 3
+                for (int m = 0; m < A::modes; ++m) {
+                    auto const map = a.map[m];
+                    partial += b.evaluate[map.spatial][node] * a.time[map.power][time] * work.q[m];
+                }
+                for (int d = 0; d < D; ++d)
+                    work.samples[d][n] = partial * velocity[d][n];
+            }
+            __syncwarp();
+            if (sweep != 2) work.correct(a, lane, cell.metric->scale);
+        }
+        work.project(b, a, lane);
+        if (lane < B::modes) {
+            double update = work.base[lane];
+            for (int d = 0; d < D; ++d)
+                for (int j = 0; j < B::lower; ++j)
+                    if (b.target[d][j] == lane)
+                        update += cell.metric->scale * work.rhs[d][j];
+            mix.out[index * B::modes + lane] = update + fraction * gas[i].value[D][lane];
+        }
+        if (lane < A::modes)
+            mix.state[index * A::modes + lane] = work.q[lane] + fraction * poly[i].value[D][lane];
+        __syncwarp();
+    }
+}
+
 template <int D>
 __global__ void finishPartials(Mixture mix) {
     auto const size = std::size_t(mix.count) * Basis<D>::modes;
@@ -243,7 +380,10 @@ template <int D>
 void mixturePredict(Mixture mix, Basis<D> const *b, SpaceTime<D> const *a, Cell<D> const *cells,
     Parameters params, Modes<D, false> const *gas, Predictor<D> const *q,
     amr::RotationProfile<3> const *rotation, int count) {
-    predictPartials<<<count, SpaceTime<D>::nodes>>>(mix, b, a, cells, params, gas, q, rotation);
+    if constexpr (D == 3)
+        predictPartials3D<<<count, 32 * predictorWarps>>>(mix, b, a, cells, params, gas, q, rotation);
+    else
+        predictPartials<<<count, SpaceTime<D>::nodes>>>(mix, b, a, cells, params, gas, q, rotation);
     check(cudaGetLastError(), "CUDA species ADER predictor and volume");
 }
 
