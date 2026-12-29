@@ -89,7 +89,7 @@ def reconcile(total, summary):
 
 
 def measure(path, expected, *, extended=False, start=171):
-    require(start in (171, 201), "unknown paired continuation start")
+    require(start in (171, 201, 237), "unknown paired continuation start")
     # A trial ends on V or stage 3. A call ends on stage 3 or the twelfth
     # rollback. An interval can contain multiple exhausted solver calls.
     trial, call, pending = Counter(), Counter(), Counter()
@@ -161,7 +161,7 @@ def measure(path, expected, *, extended=False, start=171):
                 error = list(map(max, error, row.errors))
             if event == "E":
                 calls += 1
-                require(calls <= (5 if start == 201 else 4) and not call and not trial,
+                require(calls <= (5 if start >= 201 else 4) and not call and not trial,
                         "unexpected solver call")
                 for site in (0, 1):
                     share = next(lines, "")
@@ -207,7 +207,8 @@ def measure(path, expected, *, extended=False, start=171):
             int(label["cf"]) == 1024, "wrong checkpoint or mesh")
     time = row.time if negative else row.time + row.dt
     require(float(label["t"]) == float(f"{time:.10g}"), "incorrect final time")
-    require(negative or time >= .1 or steps == (224 if extended and start == 171 else 320), "early exit")
+    cap = 448 if start == 237 else 224 if extended and start == 171 else 320
+    require(negative or time >= .1 or steps == cap, "early exit")
     require(negative == bool(pending) == ("Terminal veto " in summary), "missing terminal veto")
     if negative:
         require(row.event == "R" and row.attempt == 11, "incomplete terminal rollback")
@@ -220,7 +221,7 @@ def measure(path, expected, *, extended=False, start=171):
         require(failed[k] == int(retry["veto_" + k]), "wrong exhausted call traffic")
     sheet = summary["Sheet coarse_"]
     scans = steps + 1 + int(negative)
-    if start == 201:
+    if start > 171:
         scans += 1 - start  # Initial profile and the loaded sheet are both audited.
     require(int(sheet["native_nodes"]) == scans * 2304 * 64 and
             int(sheet["trace_nodes"]) == scans * 1024 * 16 and

@@ -83,15 +83,20 @@ struct Correction {
         return opt;
     }
 
-    bool patch(Grid const &grid, size_t p, Report &attempt, bool transfer) {
+    struct Patch {
+        std::array<double, 8> shift{}, capacity{};
+        std::array<bool, 8> fitted{};
+    };
+
+    bool prepare(Grid const &grid, size_t p, Report &attempt, bool transfer, Patch &state) {
         auto const &box = grid.region(p).box;
         for (int d = 0; d < 3; ++d)
             require(box.span(d) == 2, "unexpected sheet patch width");
         double const slope = State::adiabaticIndex() - 1;
         // Positive shift is energy needed by a receiver. Negative shift
         // accumulates donor debits. Never draw from another receiver.
-        std::array<double, 8> shift{}, capacity{};
-        std::array<bool, 8> fitted{};
+        auto &[shift, capacity, fitted] = state;
+
         for (int c = 0; c < 8; ++c) {
             Fluid u;
             auto const mean = extract(grid, p, c, u);
@@ -157,6 +162,16 @@ struct Correction {
             attempt.minBefore = std::min(attempt.minBefore, old.minimum);
             attempt.minAfter = std::min(attempt.minAfter, next.minimum);
         }
+        return true;
+    }
+
+    bool patch(Grid const &grid, size_t p, Report &attempt, bool transfer) {
+        Patch state;
+        if (!prepare(grid, p, attempt, transfer, state))
+            return false;
+        auto &[shift, capacity, fitted] = state;
+        auto const &box = grid.region(p).box;
+        double const slope = State::adiabaticIndex() - 1;
         for (int c = 0; c < 8; ++c) {
             if (shift[c] <= 0)
                 continue;
@@ -210,6 +225,10 @@ struct Correction {
         return true;
     }
 
+    bool finish(Grid const &) const {
+        return true;
+    }
+
     void check(Grid const &grid, std::array<double, 8> const &start,
         double div, double jump) const {
         auto const totals = grid.totals();
@@ -246,10 +265,11 @@ inline void control() {
         "analytic pressure LP control");
 }
 
+template <class Plan = Correction>
 inline double retry(Grid &grid, Report &report, Report const &failed, bool transfer,
     auto const &step, auto const &rollback) {
     auto attempt = report;
-    Correction proposal;
+    Plan proposal;
     for (size_t p = 0; p < grid.size(); ++p)
         if (grid.region(p).level == grid.maxLevel() &&
                 !proposal.patch(grid, p, attempt, transfer)) {
@@ -257,7 +277,7 @@ inline double retry(Grid &grid, Report &report, Report const &failed, bool trans
                 int(transfer), proposal.receivers, proposal.bound, proposal.gap);
             return 0;
         }
-    if (!proposal.cold)
+    if (!proposal.cold || !proposal.finish(grid))
         return 0;
     sheet_retry::Proposal coarse{proposal.edits, attempt};
     sheet_retry::inspect(grid, &coarse);
