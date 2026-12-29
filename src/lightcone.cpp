@@ -1,11 +1,13 @@
 // Adapted from CosmicTiger src/particles/drift_cpu.cpp.
 // Copyright (C) 2021, 2026 Dominic C. Marcello. Distributed under BSL-1.0.
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -16,7 +18,7 @@
 namespace lightcone {
 namespace {
 
-    double dot(Vector const &a, Vector const &b) {
+    auto dot(auto const &a, auto const &b) {
         return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     }
 
@@ -29,9 +31,11 @@ Shell::Shell(Map &map, double length, double outer, double inner)
         throw std::invalid_argument("Invalid light-cone shell");
 }
 
-void Shell::observe(Vector const &position, Vector const &delta, double mass) const {
-    double const travel = outer_ - inner_;
-    double const a = travel * travel - dot(delta, delta);
+template<class Real>
+static void observeParticle(Map &map, Real length, Real outer, Real inner,
+    std::array<Real, 3> const &position, std::array<Real, 3> const &delta, Real mass) {
+    Real const travel = outer - inner;
+    Real const a = travel * travel - dot(delta, delta);
     if (!(a > 0))
         throw std::domain_error("Light-cone drift must be subluminal");
     // An ordinary wrapped start needs images -1 and 0. At a box crossing
@@ -39,53 +43,72 @@ void Shell::observe(Vector const &position, Vector const &delta, double mass) co
     // KDK bounds each component of the displacement to less than one box.
     std::array<int, 3> lo{}, hi{};
     for (int d = 0; d < 3; ++d) {
-        double const end = position[d] + delta[d];
-        lo[d] = end >= length_ ? -2 : -1;
+        Real const end = position[d] + delta[d];
+        lo[d] = end >= length ? -2 : -1;
         hi[d] = end <= 0 || position[d] == 0 ? 1 : 0;
     }
     for (int i = lo[0]; i <= hi[0]; ++i) {
-        double const x = position[0] + i * length_;
-        if (x * x >= outer_ * outer_)
+        Real const x = position[0] + i * length;
+        if (x * x >= outer * outer)
             continue;
         for (int j = lo[1]; j <= hi[1]; ++j) {
-            double const y = position[1] + j * length_;
-            double const xy = x * x + y * y;
-            if (xy >= outer_ * outer_)
+            Real const y = position[1] + j * length;
+            Real const xy = x * x + y * y;
+            if (xy >= outer * outer)
                 continue;
             for (int k = lo[2]; k <= hi[2]; ++k) {
-                Vector p{x, y, position[2] + k * length_};
+                std::array<Real, 3> p{x, y, position[2] + k * length};
                 // Include only (start,end]. Both radii are nonnegative.
-                double const c = outer_ * outer_ - dot(p, p);
+                Real const c = outer * outer - dot(p, p);
                 if (c <= 0)
                     continue;
-                Vector const end{p[0] + delta[0], p[1] + delta[1], p[2] + delta[2]};
-                double const e = dot(end, end) - inner_ * inner_;
-                if (e < 0 || (inner_ == 0 && e == 0))
+                std::array<Real, 3> const end{p[0] + delta[0], p[1] + delta[1], p[2] + delta[2]};
+                Real const e = dot(end, end) - inner * inner;
+                if (e < 0 || (inner == 0 && e == 0))
                     continue;
                 // |p + f delta| = outer - f travel. Rationalizing the
                 // smaller root avoids cancellation for f close to zero.
-                double const b = outer_ * travel + dot(p, delta);
+                Real const b = outer * travel + dot(p, delta);
                 // Use the equivalent end-point discriminant, a sum of
                 // nonnegative terms even for crossings near the apex.
-                double const h = inner_ * travel + dot(end, delta);
-                double const root = std::sqrt(std::fma(a, e, h * h));
+                Real const h = inner * travel + dot(end, delta);
+                Real const root = std::sqrt(std::fma(a, e, h * h));
                 if (c <= 0.5 * (b + root)) {
-                    double const f = c / (b + root);
+                    Real const f = c / (b + root);
                     for (int d = 0; d < 3; ++d)
                         p[d] = std::fma(f, delta[d], p[d]);
                 } else {
-                    double const back = h < 0 ? (root - h) / a : e / (h + root);
+                    Real const back = h < 0 ? (root - h) / a : e / (h + root);
                     for (int d = 0; d < 3; ++d)
                         p[d] = std::fma(-back, delta[d], end[d]);
                 }
-                double const r2 = dot(p, p);
+                Real const r2 = dot(p, p);
                 // The apex has no direction. The outer aperture is one
                 // comoving box length, as in CosmicTiger.
-                if (r2 > 0 && r2 <= length_ * length_)
-                    map_.add(p, mass / r2);
+                if (r2 > 0 && r2 <= length * length)
+                    map.add({double(p[0]), double(p[1]), double(p[2])}, double(mass / r2));
             }
         }
     }
+}
+
+void Shell::observe(Vector const &position, Vector const &delta, double mass) const {
+    // h*h and a*e have units of length to the fourth power. Reserve headroom
+    // for periodic offsets and for small differences near a shell boundary.
+    if (std::min(length_, outer_) >= 0x1p-200 && std::max(length_, outer_) <= 0x1p250) {
+        observeParticle(map_, length_, outer_, inner_, position, delta, mass);
+        return;
+    }
+    // Widen before forming images or products. On targets with a narrow
+    // long double exponent range, change length units by an exact power
+    // of two. Scaling mass by its square leaves m/r^2 unchanged.
+    int const shift = std::numeric_limits<long double>::max_exponent >= 8192 ?
+        0 : -std::ilogb(outer_);
+    auto const scale = [shift](double x) { return std::scalbn(static_cast<long double>(x), shift); };
+    observeParticle<long double>(map_, scale(length_), scale(outer_), scale(inner_),
+        {scale(position[0]), scale(position[1]), scale(position[2])},
+        {scale(delta[0]), scale(delta[1]), scale(delta[2])},
+        std::scalbn(static_cast<long double>(mass), 2 * shift));
 }
 
 View::View(Parameters const &settings, cosmology::ScaleFactor const &scale, double length,
