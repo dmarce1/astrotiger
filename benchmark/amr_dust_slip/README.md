@@ -718,7 +718,7 @@ ctest --test-dir "$work/build" --no-tests=error --output-on-failure \
 | --- | ---: | --- |
 | BinsWrite | 2 | Write leaf and mean checkpoints, veto and retry dust migration |
 | BinsOne | 1 | Repeat both runs from time zero and compare both checkpoints bitwise |
-| BinsResume | 1 | Map reversed inputs to checkpoint order, finish after the pending regrid and reject an incompatible raw table |
+| BinsResume | 1 | Restore directly into reversed slots, reject a changed radius and finish after the pending regrid |
 | BinsOrder | 2 | Trace the first step, evolve reversed inputs in physical order and compare every coefficient at both checkpoints |
 | BinsRaw | 2 | Keep the reversed caller slots through production drag and compare bitwise after undoing the permutation at steps 12 and 24 |
 
@@ -801,8 +801,8 @@ collectives, diagnostics, rejected work and checkpoint I/O.
 
 The one-owner run reproduced the two-owner fields and clock bitwise
 at both checkpoints. Restarting the pending two-owner checkpoint on
-one owner also reproduced the endpoint. An incompatible grain order
-was rejected on restore. A veto on the last owner during dust
+one owner with the requested grains reversed also reproduced the
+endpoint after matching physical slots. A changed radius was rejected. A veto on the last owner during dust
 migration left the pending state unchanged and the retry succeeded.
 Over the second half, drag heat fell from 3.34277e-11 to 3.24325e-11.
 The diagnostic sums depend on grouping by owner, so bitwise comparisons
@@ -824,8 +824,11 @@ requiring bitwise equality.
 `BinsOrder` also traces the first step with and without a benchmark
 swap. Its full run uses the original decreasing-radius swap as a
 control. The printed `canonical` flag identifies this swap. For
-`BinsResume` the benchmark restores the writer's order before reading,
-then checks that an incompatible table is rejected.
+`BinsResume` the caller keeps the reversed table. The reader moves
+each population into its requested slot before any regrid or step.
+The test compares both the pending and final states with the writer's
+checkpoints after undoing only the output permutation. It also checks
+that a changed radius leaves the live state intact.
 
 In the two-owner MrCharlie run, reversing the caller slots without
 a benchmark swap gave zero differences after the first native drag
