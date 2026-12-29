@@ -28,7 +28,7 @@ ctest --test-dir build -R '^Dg' --output-on-failure
 ```
 
 For optional GPU builds, solver coverage and CPU comparison tests, see
-[CUDA solvers](CUDA.md).
+[CUDA solvers](CUDA.md). See [local and Slurm launches](docs/cuda_localities.md) for HPX placement per GPU.
 
 For gray implicit Monte Carlo coupled to deterministic diffusion, see
 [MCFLD](MCFLD.md) or run `./build/octoII --run.problem=mcfld`.
