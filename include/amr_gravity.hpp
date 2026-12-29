@@ -220,8 +220,9 @@ class PeriodicGravity {
             auto packets = distributed::exchangeGravity(std::move(out), *traffic_);
             auto in = views(packets);
             distributed::SlabParticles::MixedField correction;
+            decltype(in) queries;
             if (mixedP3m()) {
-                auto queries = in;
+                queries = in;
                 prepare([&] {
                     slabs_->skipGas(queries);
                     auto rho = poisson_->scalarSource();
@@ -229,9 +230,10 @@ class PeriodicGravity {
                     return clouds.deposit(queries, rho);
                 });
                 poisson_->solveP3mCorrection(*traffic_);
-                clouds.mixedCorrection(queries, correction, *traffic_, constant_);
             }
             peak_ = prepare([&] {
+                if (mixedP3m())
+                    clouds.mixedCorrection(queries, correction, *traffic_, constant_);
                 auto rho = poisson_->scalarSource();
                 slabs_->deposit(in, rho);
                 double const peak = batch_ ? clouds.deposit(in, rho) : 0.;
