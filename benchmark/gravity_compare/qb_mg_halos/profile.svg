@@ -1,0 +1,131 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1110" height="556" viewBox="0 0 1110 556" role="img" aria-labelledby="title desc">
+<title id="title">Queen Bee 4 · 256³ distributed multigrid</title>
+<desc id="desc">Exclusive mean milliseconds per worker for the baseline solve. Stacks show other solver work, halo preparation, exposed halo wait, transfers and waiting for coarse correction. Compare the changes from 32 to 64 workers.</desc>
+<rect width="1110" height="556" fill="white"/>
+<g font-family="DejaVu Sans, sans-serif" fill="#1e3249" font-size="15">
+<text x="31" y="38" font-size="26" font-weight="bold">Where a 256³ multigrid solve spends time</text>
+<text x="31" y="66" >Queen Bee 4 · Four nodes · Mean milliseconds per HPX locality in the median trace</text>
+<rect x="32" y="86" width="16" height="16" rx="2" fill="#aec9dd"/>
+<text x="55" y="100" >Other solver work</text>
+<rect x="239" y="86" width="16" height="16" rx="2" fill="#1274a3"/>
+<text x="262" y="100" >Halo pack / post / unpack</text>
+<rect x="511" y="86" width="16" height="16" rx="2" fill="#263956"/>
+<text x="534" y="100" >Halo wait</text>
+<rect x="666" y="86" width="16" height="16" rx="2" fill="#e49a25"/>
+<text x="689" y="100" >Interlevel transfers</text>
+<rect x="895" y="86" width="16" height="16" rx="2" fill="#a94a35"/>
+<text x="918" y="100" >Coarse return wait</text>
+<text x="295" y="140" text-anchor="middle" font-size="20" font-weight="bold">Periodic</text>
+<text x="59" y="483" text-anchor="end" fill="#52657a">0</text>
+<path stroke="#d1dbe4" d="M70 478h454"/>
+<text x="59" y="430" text-anchor="end" fill="#52657a">100</text>
+<path stroke="#d1dbe4" d="M70 425h454"/>
+<text x="59" y="377" text-anchor="end" fill="#52657a">200</text>
+<path stroke="#d1dbe4" d="M70 372h454"/>
+<text x="59" y="324" text-anchor="end" fill="#52657a">300</text>
+<path stroke="#d1dbe4" d="M70 319h454"/>
+<text x="59" y="271" text-anchor="end" fill="#52657a">400</text>
+<path stroke="#d1dbe4" d="M70 266h454"/>
+<text x="59" y="218" text-anchor="end" fill="#52657a">500</text>
+<path stroke="#d1dbe4" d="M70 213h454"/>
+<text x="59" y="165" text-anchor="end" fill="#52657a">600</text>
+<path stroke="#d1dbe4" d="M70 160h454"/>
+<rect x="94" y="297.69" width="67" height="180.31" fill="#aec9dd"><title>Other solver work · 340.21 ms</title></rect>
+<text x="127.5" y="392.85" text-anchor="middle" fill="#1e3249">340</text>
+<rect x="94" y="273.20" width="67" height="24.49" fill="#1274a3"><title>Halo pack / post / unpack · 46.21 ms</title></rect>
+<text x="127.5" y="290.44" text-anchor="middle" fill="white">46</text>
+<rect x="94" y="232.21" width="67" height="40.99" fill="#263956"><title>Halo wait · 77.33 ms</title></rect>
+<text x="127.5" y="257.7" text-anchor="middle" fill="white">77</text>
+<rect x="94" y="231.63" width="67" height="0.58" fill="#e49a25"><title>Interlevel transfers · 1.10 ms</title></rect>
+<rect x="94" y="230.08" width="67" height="1.55" fill="#a94a35"><title>Coarse return wait · 2.92 ms</title></rect>
+<text x="127.5" y="222.1" text-anchor="middle" font-weight="bold">467.8</text>
+<text x="127.5" y="500" text-anchor="middle">16</text>
+<rect x="207" y="353.06" width="67" height="124.94" fill="#aec9dd"><title>Other solver work · 235.74 ms</title></rect>
+<text x="240.5" y="420.53" text-anchor="middle" fill="#1e3249">236</text>
+<rect x="207" y="323.64" width="67" height="29.42" fill="#1274a3"><title>Halo pack / post / unpack · 55.51 ms</title></rect>
+<text x="240.5" y="343.35" text-anchor="middle" fill="white">56</text>
+<rect x="207" y="280.20" width="67" height="43.43" fill="#263956"><title>Halo wait · 81.95 ms</title></rect>
+<text x="240.5" y="306.92" text-anchor="middle" fill="white">82</text>
+<rect x="207" y="279.63" width="67" height="0.57" fill="#e49a25"><title>Interlevel transfers · 1.08 ms</title></rect>
+<rect x="207" y="275.33" width="67" height="4.30" fill="#a94a35"><title>Coarse return wait · 8.11 ms</title></rect>
+<text x="240.5" y="267.3" text-anchor="middle" font-weight="bold">382.4</text>
+<text x="240.5" y="500" text-anchor="middle">32</text>
+<rect x="320" y="369.19" width="67" height="108.81" fill="#aec9dd"><title>Other solver work · 205.30 ms</title></rect>
+<text x="353.5" y="428.59" text-anchor="middle" fill="#1e3249">205</text>
+<rect x="320" y="325.12" width="67" height="44.07" fill="#1274a3"><title>Halo pack / post / unpack · 83.15 ms</title></rect>
+<text x="353.5" y="352.15" text-anchor="middle" fill="white">83</text>
+<rect x="320" y="273.86" width="67" height="51.26" fill="#263956"><title>Halo wait · 96.71 ms</title></rect>
+<text x="353.5" y="304.49" text-anchor="middle" fill="white">97</text>
+<rect x="320" y="272.79" width="67" height="1.08" fill="#e49a25"><title>Interlevel transfers · 2.03 ms</title></rect>
+<rect x="320" y="261.38" width="67" height="11.41" fill="#a94a35"><title>Coarse return wait · 21.53 ms</title></rect>
+<text x="353.5" y="253.4" text-anchor="middle" font-weight="bold">408.7</text>
+<text x="353.5" y="500" text-anchor="middle">64</text>
+<rect x="433" y="421.29" width="67" height="56.71" fill="#aec9dd"><title>Other solver work · 107.00 ms</title></rect>
+<text x="466.5" y="454.65" text-anchor="middle" fill="#1e3249">107</text>
+<rect x="433" y="386.87" width="67" height="34.42" fill="#1274a3"><title>Halo pack / post / unpack · 64.95 ms</title></rect>
+<text x="466.5" y="409.08" text-anchor="middle" fill="white">65</text>
+<rect x="433" y="353.20" width="67" height="33.67" fill="#263956"><title>Halo wait · 63.52 ms</title></rect>
+<text x="466.5" y="375.03" text-anchor="middle" fill="white">64</text>
+<rect x="433" y="350.08" width="67" height="3.13" fill="#e49a25"><title>Interlevel transfers · 5.90 ms</title></rect>
+<rect x="433" y="329.64" width="67" height="20.43" fill="#a94a35"><title>Coarse return wait · 38.55 ms</title></rect>
+<text x="466.5" y="344.86" text-anchor="middle" fill="white">39</text>
+<text x="466.5" y="321.6" text-anchor="middle" font-weight="bold">279.9</text>
+<text x="466.5" y="500" text-anchor="middle">128</text>
+<text x="830" y="140" text-anchor="middle" font-size="20" font-weight="bold">Isolated</text>
+<text x="594" y="483" text-anchor="end" fill="#52657a">0</text>
+<path stroke="#d1dbe4" d="M605 478h454"/>
+<text x="594" y="430" text-anchor="end" fill="#52657a">100</text>
+<path stroke="#d1dbe4" d="M605 425h454"/>
+<text x="594" y="377" text-anchor="end" fill="#52657a">200</text>
+<path stroke="#d1dbe4" d="M605 372h454"/>
+<text x="594" y="324" text-anchor="end" fill="#52657a">300</text>
+<path stroke="#d1dbe4" d="M605 319h454"/>
+<text x="594" y="271" text-anchor="end" fill="#52657a">400</text>
+<path stroke="#d1dbe4" d="M605 266h454"/>
+<text x="594" y="218" text-anchor="end" fill="#52657a">500</text>
+<path stroke="#d1dbe4" d="M605 213h454"/>
+<text x="594" y="165" text-anchor="end" fill="#52657a">600</text>
+<path stroke="#d1dbe4" d="M605 160h454"/>
+<rect x="629" y="245.82" width="67" height="232.18" fill="#aec9dd"><title>Other solver work · 438.07 ms</title></rect>
+<text x="662.5" y="366.91" text-anchor="middle" fill="#1e3249">438</text>
+<rect x="629" y="224.31" width="67" height="21.51" fill="#1274a3"><title>Halo pack / post / unpack · 40.59 ms</title></rect>
+<text x="662.5" y="240.07" text-anchor="middle" fill="white">41</text>
+<rect x="629" y="191.62" width="67" height="32.69" fill="#263956"><title>Halo wait · 61.67 ms</title></rect>
+<text x="662.5" y="212.97" text-anchor="middle" fill="white">62</text>
+<rect x="629" y="191.00" width="67" height="0.62" fill="#e49a25"><title>Interlevel transfers · 1.17 ms</title></rect>
+<rect x="629" y="188.95" width="67" height="2.05" fill="#a94a35"><title>Coarse return wait · 3.87 ms</title></rect>
+<text x="662.5" y="181" text-anchor="middle" font-weight="bold">545.4</text>
+<text x="662.5" y="500" text-anchor="middle">16</text>
+<rect x="742" y="322.73" width="67" height="155.27" fill="#aec9dd"><title>Other solver work · 292.97 ms</title></rect>
+<text x="775.5" y="405.36" text-anchor="middle" fill="#1e3249">293</text>
+<rect x="742" y="295.40" width="67" height="27.33" fill="#1274a3"><title>Halo pack / post / unpack · 51.57 ms</title></rect>
+<text x="775.5" y="314.06" text-anchor="middle" fill="white">52</text>
+<rect x="742" y="258.41" width="67" height="36.98" fill="#263956"><title>Halo wait · 69.78 ms</title></rect>
+<text x="775.5" y="281.91" text-anchor="middle" fill="white">70</text>
+<rect x="742" y="257.87" width="67" height="0.54" fill="#e49a25"><title>Interlevel transfers · 1.03 ms</title></rect>
+<rect x="742" y="253.69" width="67" height="4.18" fill="#a94a35"><title>Coarse return wait · 7.88 ms</title></rect>
+<text x="775.5" y="245.7" text-anchor="middle" font-weight="bold">423.2</text>
+<text x="775.5" y="500" text-anchor="middle">32</text>
+<rect x="855" y="344.32" width="67" height="133.68" fill="#aec9dd"><title>Other solver work · 252.23 ms</title></rect>
+<text x="888.5" y="416.16" text-anchor="middle" fill="#1e3249">252</text>
+<rect x="855" y="302.63" width="67" height="41.69" fill="#1274a3"><title>Halo pack / post / unpack · 78.66 ms</title></rect>
+<text x="888.5" y="328.48" text-anchor="middle" fill="white">79</text>
+<rect x="855" y="260.75" width="67" height="41.88" fill="#263956"><title>Halo wait · 79.01 ms</title></rect>
+<text x="888.5" y="286.69" text-anchor="middle" fill="white">79</text>
+<rect x="855" y="259.46" width="67" height="1.30" fill="#e49a25"><title>Interlevel transfers · 2.45 ms</title></rect>
+<rect x="855" y="247.92" width="67" height="11.54" fill="#a94a35"><title>Coarse return wait · 21.77 ms</title></rect>
+<text x="888.5" y="239.9" text-anchor="middle" font-weight="bold">434.1</text>
+<text x="888.5" y="500" text-anchor="middle">64</text>
+<rect x="968" y="406.98" width="67" height="71.02" fill="#aec9dd"><title>Other solver work · 134.00 ms</title></rect>
+<text x="1001.5" y="447.49" text-anchor="middle" fill="#1e3249">134</text>
+<rect x="968" y="370.57" width="67" height="36.41" fill="#1274a3"><title>Halo pack / post / unpack · 68.70 ms</title></rect>
+<text x="1001.5" y="393.78" text-anchor="middle" fill="white">69</text>
+<rect x="968" y="345.35" width="67" height="25.22" fill="#263956"><title>Halo wait · 47.58 ms</title></rect>
+<text x="1001.5" y="362.96" text-anchor="middle" fill="white">48</text>
+<rect x="968" y="342.49" width="67" height="2.86" fill="#e49a25"><title>Interlevel transfers · 5.39 ms</title></rect>
+<rect x="968" y="320.22" width="67" height="22.27" fill="#a94a35"><title>Coarse return wait · 42.03 ms</title></rect>
+<text x="1001.5" y="336.36" text-anchor="middle" fill="white">42</text>
+<text x="1001.5" y="312.2" text-anchor="middle" font-weight="bold">297.7</text>
+<text x="1001.5" y="500" text-anchor="middle">128</text>
+<text x="555" y="535" text-anchor="middle">Workers across four nodes · one per HPX locality</text>
+</g></svg>
