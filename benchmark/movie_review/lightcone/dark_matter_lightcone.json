@@ -1,0 +1,11 @@
+{
+  "id": "dark_matter_lightcone",
+  "title": "Dark matter on the past light cone",
+  "field": "Cosmology",
+  "premiere": true,
+  "detail": "128³ particles · 2LPT · 200 Mpc periodic box · Seed 42",
+  "description": "Which structures overlap when we look across the sky? A 40 Mpc slice moves inward from the distant edge of the box. It then opens outward to reveal the whole past light cone of one observer today. Each particle appears where it crossed the cone, with periodic images included.",
+  "cue": "Follow the mint interval to see which distances contribute. Brighter colors mean more projected mass per Mpc, relative to the full sky. The same color scale holds throughout. Nearby slices look grainier because fewer particles cover each pixel. Distance changes during playback while the observation time stays fixed.",
+  "meshLabel": "HEALPix grid",
+  "meshNote": "Thin lines trace the 49,152 Nside 64 sky pixels. Brighter lines group them into Nside 8 parents and the twelve base faces. This angular grid is separate from the Cartesian gravity mesh. Both views use the same 2.8° spherical Gaussian smoothing."
+}
