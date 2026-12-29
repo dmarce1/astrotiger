@@ -104,26 +104,51 @@ Conserved fromPrimitive(fo_ccz4::State const &g, Primitive const &v, valencia::E
     auto const lower = contract(metric.g, v.velocity, inversePhi2);
     auto const field = contract(metric.g, v.magnetic, inversePhi2);
     double const v2 = dot(v.velocity, lower);
-    double const b2 = dot(v.magnetic, field);
-    double const bv = dot(v.velocity, field);
-    if (!(v.rho > 0 && v.pressure > 0 && v2 >= 0 && v2 < 1 && b2 >= 0
-            && std::isfinite(b2) && volume > 0 && std::isfinite(volume))) {
+    if (!(v.rho > 0 && v.pressure > 0 && v2 >= 0 && v2 < 1 && volume > 0
+            && std::isfinite(volume))) {
         throw std::domain_error("Inadmissible GRMHD primitives or spatial volume");
     }
     double const w = 1 / std::sqrt(1 - v2);
     double const u2 = w * w * v2;
     double const density = v.rho * w;
-    double const excess = valencia::detail::fluidExcess(v.rho, v.pressure, w, u2, eos);
-    double const inertia = density + excess + v.pressure;
-    Conserved u;
-    for (int i = 0; i < 3; ++i) {
-        u[i] = volume * (inertia * lower[i] + (b2 * lower[i] - bv * field[i]));
-        u[magnetic + i] = volume * v.magnetic[i];
+    bool const large = valencia::detail::needsEnergyScaling(density, v.pressure);
+    double const excess = valencia::detail::fluidExcess(v.rho, v.pressure, w, u2, eos, large);
+    double const bv = dot(v.velocity, field);
+
+    // Scale one factor of every magnetic product along with the fluid
+    // inertia. B^2 itself need not fit when the magnetic energy B^2/2 does.
+    auto const assemble = [&](double scale, double restore) {
+        Vector const scaled{scale * field[0], scale * field[1], scale * field[2]};
+        double const b2 = dot(v.magnetic, scaled);
+        if (!(b2 >= 0 && std::isfinite(b2))) {
+            throw std::domain_error("Invalid GRMHD magnetic field");
+        }
+        double const inertia = scale * density + scale * excess + scale * v.pressure;
+        Conserved u;
+        for (int i = 0; i < 3; ++i) {
+            double const momentum = inertia * lower[i] + (b2 * lower[i] - bv * scaled[i]);
+            u[i] = volume * (restore * momentum);
+            u[magnetic + i] = volume * v.magnetic[i];
+        }
+        u[mass] = volume * density;
+        double const electric2 = b2 * v2 - (scale * bv) * bv;
+        u[tau] = volume * (excess + (0.5 * restore) * (b2 + electric2));
+        u[cleaning] = volume * v.cleaning;
+        return u;
+    };
+    // With both field vectors below 2^510 the three products and their
+    // electric contribution fit without scaling.
+    auto const largeField = [](Vector const &b) {
+        return std::max({std::abs(b[0]), std::abs(b[1]), std::abs(b[2])}) >= 0x1p510;
+    };
+    if (large || largeField(v.magnetic) || largeField(field)) [[unlikely]] {
+        auto const u = assemble(0.25, 4.);
+        if (!std::isfinite(u[tau])) {
+            throw std::domain_error("Unrepresentable GRMHD energy");
+        }
+        return u;
     }
-    u[mass] = volume * density;
-    u[tau] = volume * (excess + 0.5 * (b2 + (b2 * v2 - bv * bv)));
-    u[cleaning] = volume * v.cleaning;
-    return u;
+    return assemble(1., 1.);
 }
 
 Point::Point(fo_ccz4::State const &g, Conserved const &u, valencia::Eos eos,
@@ -183,7 +208,14 @@ Point::Point(fo_ccz4::State const &g, Conserved const &u, valencia::Eos eos,
         s[i] = momentum[i] / unit;
         b[i] = primitive.magnetic[i] / fieldUnit;
     }
-    double const s2 = dot(s, raised) / unit;
+    // With comparable D and tau, S^2/unit may overflow even though
+    // S^2/unit^2 is bounded. Scale both factors before the contraction.
+    double s2;
+    if (unit >= 0x1p1022) [[unlikely]] {
+        s2 = dot(s, {raised[0] / unit, raised[1] / unit, raised[2] / unit});
+    } else {
+        s2 = dot(s, raised) / unit;
+    }
     double const b2 = dot(b, lowerMagnetic) / fieldUnit;
     Solution solution;
     if (eos.hybrid) {
@@ -220,15 +252,31 @@ Conserved Point::flux(fo_ccz4::State const &g, Conserved const &u, int axis) con
     double const normal = lapse * u[magnetic + axis];
     double const cleaningFlux = lapse * phi2 * u[cleaning];
     Conserved result;
+    // A magnetic tension term can exceed double before its cancellation
+    // with total pressure, including for a static field along the normal.
+    auto const stressFlux = [&](double scale, double restore) {
+        double const scaledNormal = scale * normal;
+        for (int j = 0; j < 3; ++j) {
+            result[j] = (scale * u[j]) * transport - scaledNormal * lowerTension[j];
+        }
+        result[axis] += scale * pressure;
+        for (int j = 0; j < 3; ++j) {
+            result[j] *= restore;
+        }
+        // Match the Valencia work term exactly at zero magnetic field.
+        double const work = std::fma(scale * pressure, v, (scale * u[tau]) * transport);
+        result[tau] = restore * (work - scaledNormal * magneticVelocity_);
+    };
+    if (energy >= 0x1p1022 && normal != 0) [[unlikely]] {
+        stressFlux(0.25, 4.);
+    } else {
+        stressFlux(1., 1.);
+    }
     for (int j = 0; j < 3; ++j) {
-        result[j] = u[j] * transport - normal * lowerTension[j];
         result[magnetic + j] = u[magnetic + j] * transport - normal * primitive.velocity[j]
             + cleaningFlux * metric.inv[axis][j];
     }
-    result[axis] += pressure;
     result[mass] = u[mass] * transport;
-    // Match the Valencia work term exactly at zero magnetic field.
-    result[tau] = std::fma(pressure, v, u[tau] * transport) - normal * magneticVelocity_;
     result[cleaning] = normal - shift * u[cleaning];
     return result;
 }
