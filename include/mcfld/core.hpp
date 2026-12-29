@@ -114,9 +114,10 @@ struct Grid {
         return mesh ? mesh->leaves[cell].level : 0;
     }
     Position spacing(size_t cell) const {
-        if (!mesh)
+        int const depth = level(cell);
+        if (!depth)
             return h;
-        auto const width = h[0] / double(1u << level(cell));
+        auto const width = h[0] / double(1u << depth);
         return {width, width, width};
     }
     Volume cellVolume(size_t cell) const {
@@ -138,6 +139,10 @@ struct Grid {
     Position center(size_t cell) const;
     // -1 means physical boundary. Periodic neighbors wrap.
     int neighbor(size_t cell, int axis, int side, Boundary boundary) const;
+
+private:
+    friend struct TransportPatch;
+    Grid(Config const& config, std::shared_ptr<LeafMesh const> topology, bool flightOnly);
 };
 
 struct Packet {
@@ -176,6 +181,8 @@ struct Diagnostics {
     size_t hydroLeafSteps = 0;
     size_t diffusionLeafSteps = 0;
     size_t migrations = 0;
+    // Accepted PCG passes only. One ghost read per peer per matrix application.
+    size_t diffusionGhostValues = 0, diffusionGhostReads = 0;
     int radiationRetries = 0;
     size_t stiffRadiationSteps = 0;    // Accepted L-stable retries of stiff centered relaxation.
 };

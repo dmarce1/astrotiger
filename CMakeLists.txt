@@ -112,6 +112,9 @@ set(octoII_src
   src/fld_owner_adapt.cpp
   src/fld_owner_evolve.cpp
   src/fld_checkpoint.cpp
+  src/fld_group_owner.cpp
+  src/fld_group_owner_adapt.cpp
+  src/fld_group_owner_checkpoint.cpp
   src/mcfld/run.cpp
   src/mcfld/distributed.cpp
   src/mcfld/distributed_diffusion.cpp

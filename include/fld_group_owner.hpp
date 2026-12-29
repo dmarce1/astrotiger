@@ -62,6 +62,7 @@ struct GroupAdapt {
     bool changed = false;
 };
 
+using GroupInitial = std::function<void(int, amr::PointD<3> const &, std::span<double>)>;
 class GroupOwner;
 using GroupReview = std::function<bool(GroupOwner const &, GroupAdapt const &)>;
 using GroupTagReview = std::function<bool(std::size_t)>;
@@ -71,8 +72,10 @@ amr::distributed::OwnerSlot<GroupOwner> &groupOwners();
 // Use a fresh next token even after a rejected or unchanged regrid.
 // A review sees the complete local candidate before the collective vote.
 // The optional tag review runs locally before the shared tile exchange.
+// Only at step zero, an initializer can sample the new mesh analytically
+// instead of transferring a field or waiting for the first scheduled tag.
 GroupAdapt adaptGroups(GroupToken key, GroupToken next, GroupReview const &review = {},
-    GroupTagReview const &ready = {});
+    GroupTagReview const &ready = {}, GroupInitial const &initial = {});
 
 struct GroupGoal {
     double finalTime;
@@ -113,7 +116,8 @@ class GroupOwner {
     struct Impl;
     std::unique_ptr<Impl> state_;
 
-    friend GroupAdapt adaptGroups(GroupToken, GroupToken, GroupReview const &, GroupTagReview const &);
+    friend GroupAdapt adaptGroups(GroupToken, GroupToken, GroupReview const &, GroupTagReview const &,
+        GroupInitial const &);
     friend class GroupCheckpoint;
     friend GroupProgress evolveGroups(GroupToken, GroupGoal, GroupReview const &, GroupStepReview const &);
     void interval(double maxDt, int limit, double end, GroupStepReview const &, GroupBatch &, double &lastDt);
@@ -121,16 +125,17 @@ class GroupOwner {
     static std::unique_ptr<GroupOwner> restored(GroupSetup const &, Layout, std::vector<double>,
         double time, std::size_t steps, bool pending);
     bool currentGrid() const;
-    std::unique_ptr<GroupOwner> remap(Layout, std::vector<double>) const;
+    std::unique_ptr<GroupOwner> remap(Layout, std::vector<double>, GroupInitial const &) const;
     bool due() const;
     void finishRegrid();
 
 public:
-    using Initial = std::function<void(int, amr::PointD<3> const &, std::span<double>)>;
+    using Initial = GroupInitial;
     using Review = GroupStepReview;
 
     GroupOwner(Layout const &layout, int width, double length, GroupMedium medium,
         Initial const &initial, Options options = {}, GroupAccuracy accuracy = {});
+    GroupOwner(GroupOwner &&) noexcept;
     ~GroupOwner();
 
     // Stop at the last fully accepted step on failure. A review is local

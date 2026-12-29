@@ -639,7 +639,13 @@ def check_resident_fld():
 
     base = ["--run.problem=fld", *gray]
     invoke("--run.problem=fld", distributed, rejection=locality)
-    invoke(*base, distributed, "--radiation.groupEdges=1", rejection=locality)
+    for wall in ("periodic", "reflecting"):
+        log = invoke(*base, distributed, "--radiation.groupEdges=1", "--run.mode=" + wall)
+        check("fld_backend=resident_multigroup" in log and "radiation_groups=2 " in log and
+              "fld_boundary=" + wall in log and "localities=1 " in log, f"Lost grouped FLD {wall}")
+    invoke(*base, distributed, "--run.mode=reflecting", rejection="Reflecting FLD requires")
+    invoke("--run.problem=fld", "--radiation.groupEdges=1", "--run.mode=reflecting",
+           rejection="Reflecting FLD requires")
     invoke(*base, "--checkpoint.restart=missing", rejection="Adaptive periodic radiation requires FV")
     for key, reason in [
             ("amr.subcycle=true", "FLD solves all occupied levels"),
@@ -707,6 +713,7 @@ def main():
     for name in ("noh", "noh_3d", "implosion", "implosion_3d", "rayleigh_taylor", "rayleigh_taylor_3d",
                  "double_mach", "double_mach_3d", "keplerian_disk", "keplerian_disk_3d"):
         check_fixed_hydro(records, name)
+    check(records["radiation_fld"]["modes"] == ["periodic", "reflecting"], "FLD boundary catalog")
     check_resident_fld()
     for name in ("gaussian_pulse", "gaussian_pulse_m1"):
         check_gaussian(records, name)
@@ -721,6 +728,7 @@ def main():
     for prefix in ("gaussian_pulse", "radiation_front", "radiation", "marshak", "su_olson", "emitting_sphere"):
         for degree in (1, 2, 3):
             check_volume_moment(records, prefix, degree)
+    check_volume_moment(records, "emitting_sphere", 4)
     check_fixed_pn(records, "gaussian_pulse_p1")
     check_fixed_pn(records, "gaussian_pulse_3d_p1")
     for prefix in ("gaussian_pulse", "radiation"):
