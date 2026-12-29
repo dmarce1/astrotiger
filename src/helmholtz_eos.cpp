@@ -77,7 +77,7 @@ namespace {
             auto const mixture = h.localSaha ?
                 SahaMixture(plasma, h.sahaH2, h.sahaDeuterium, h.sahaHydrogenIons,
                     h.sahaDeuteriumIons, h.sahaHeliumHydrides, h.sahaLithiumHydrides,
-                    h.sahaOxygenMolecules) :
+                    h.sahaOxygenMolecules, h.sahaDeuteratedOxygen) :
                 SahaMixture(h);
             if (invertSaha(table, mixture, density, target, variable, t, state)) {
                 gas = {state.pressure.value / pressureUnit, std::sqrt(state.soundSquared) / h.velocityUnit,
@@ -87,14 +87,15 @@ namespace {
                     state.h2dPlusFraction, state.hd2PlusFraction, state.d3PlusFraction,
                     state.hehPlusFraction, state.hedPlusFraction, state.lihFraction, state.lidFraction,
                     state.lihPlusFraction, state.lidPlusFraction, state.coFraction, state.ohFraction,
-                    state.h2oFraction};
+                    state.h2oFraction, state.odFraction, state.hdoFraction, state.d2oFraction};
             }
         } else if (solve(table, density, target, variable, t, result, plasma) &&
             validate(result, Component::total) == Status::success) {
-            gas = {result.total.pressure.value / pressureUnit,
-                result.response.newtonian_sound_speed / h.velocityUnit,
-                result.total.energy.value / energyUnit, t, plasma.molecularWeight(),
-                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+            gas.pressure = result.total.pressure.value / pressureUnit;
+            gas.sound = result.response.newtonian_sound_speed / h.velocityUnit;
+            gas.energy = result.total.energy.value / energyUnit;
+            gas.temperature = t;
+            gas.molecularWeight = plasma.molecularWeight();
         }
         if (!(gas.pressure > 0 && gas.sound > 0 && gas.energy > 0 && std::isfinite(gas.pressure) &&
                 std::isfinite(gas.sound) && std::isfinite(gas.energy))) {
@@ -112,7 +113,7 @@ Thermal fromEnergy(double rho, double energy, chemistry::Plasma<double> plasma) 
     struct Last {
         double rho, energy, abar, zbar, densityUnit, velocityUnit;
         bool sahaH2, sahaDeuterium, sahaHydrogenIons, sahaDeuteriumIons, sahaHeliumHydrides,
-            sahaLithiumHydrides, sahaOxygenMolecules;
+            sahaLithiumHydrides, sahaOxygenMolecules, sahaDeuteratedOxygen;
         Thermal gas;
     };
     thread_local Last last{};
@@ -131,7 +132,8 @@ Thermal fromEnergy(double rho, double energy, chemistry::Plasma<double> plasma) 
         h.sahaHydrogenIons != last.sahaHydrogenIons ||
         h.sahaDeuteriumIons != last.sahaDeuteriumIons ||
         h.sahaHeliumHydrides != last.sahaHeliumHydrides || h.sahaLithiumHydrides != last.sahaLithiumHydrides ||
-        h.sahaOxygenMolecules != last.sahaOxygenMolecules || mixture != h.sahaMixture ||
+        h.sahaOxygenMolecules != last.sahaOxygenMolecules ||
+        h.sahaDeuteratedOxygen != last.sahaDeuteratedOxygen || mixture != h.sahaMixture ||
         !std::ranges::equal(elements, plasma.elements)) {
         if (h.localSaha)
             elements.assign(plasma.elements.begin(), plasma.elements.end());
@@ -142,7 +144,7 @@ Thermal fromEnergy(double rho, double energy, chemistry::Plasma<double> plasma) 
         }
         last = {rho, energy, plasma.abar, plasma.zbar, h.densityUnit, h.velocityUnit, h.sahaH2,
             h.sahaDeuterium, h.sahaHydrogenIons, h.sahaDeuteriumIons, h.sahaHeliumHydrides,
-            h.sahaLithiumHydrides, h.sahaOxygenMolecules,
+            h.sahaLithiumHydrides, h.sahaOxygenMolecules, h.sahaDeuteratedOxygen,
             invert(rho, energy, helmholtz::Variable::energy, plasma)};
     }
     return last.gas;

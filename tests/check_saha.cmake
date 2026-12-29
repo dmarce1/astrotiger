@@ -105,8 +105,11 @@ set(lithium --hydro.sahaLithiumHydrides=true)
 check_run("sahaLithiumHydrides requires" ${molecular} ${lithium})
 set(oxygen --hydro.sahaOxygenMolecules=true)
 check_run("sahaOxygenMolecules requires" ${molecular} ${oxygen})
+set(heavy --hydro.sahaDeuteratedOxygen=true)
+check_run("sahaDeuteratedOxygen requires" ${molecular} ${resolved} ${heavy})
 foreach(molecules IN ITEMS "${hydrides}" "${lithium}" "${hydrides};${lithium}"
-    "${oxygen}" "${hydrides};${lithium};${oxygen}")
+    "${oxygen}" "${hydrides};${lithium};${oxygen}"
+    "${oxygen};${heavy}" "${hydrides};${lithium};${oxygen};${heavy}")
   foreach(mode IN ITEMS resolved hydrogen both)
     set(flags ${molecular} ${resolved} ${molecules})
     if(NOT mode STREQUAL "resolved")
@@ -120,4 +123,6 @@ foreach(molecules IN ITEMS "${hydrides}" "${lithium}" "${hydrides};${lithium}"
     check_run(2 ${flags} ${resume})
   endforeach()
 endforeach()
+# Keep the exact same ions and hydrides but drop just OD/HDO/D2O.
+check_run("Incompatible helmholtz_zbar" ${all_ions} ${hydrides} ${lithium} ${oxygen} ${resume})
 check_run("Incompatible helmholtz_zbar" ${all_ions} ${resume})
