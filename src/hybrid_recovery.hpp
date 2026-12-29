@@ -10,10 +10,17 @@
 
 namespace valencia::detail {
 
+// Allow headroom for both W^2 and 1/(gamma-1) in the forward map.
+inline bool needsEnergyScaling(double density, double pressure) {
+    return std::max(density, pressure) >= 0x1p900;
+}
+
 // E_fluid - D = D (W-1) + rho epsilon + (rho epsilon + p) W^2 v^2.
 // Subtract the rest energy analytically, including in the dilute crust.
-inline double fluidExcess(double rho, double pressure, double w, double u2, Eos eos) {
-    double const kinetic = rho * w * u2 / (w + 1);
+inline double fluidExcess(double rho, double pressure, double w, double u2, Eos eos,
+    bool large) {
+    // Divide before multiplying when the kinetic numerator may overflow.
+    double const kinetic = large ? rho * w * (u2 / (w + 1)) : rho * w * u2 / (w + 1);
     if (!eos.hybrid) {
         double const thermal = pressure / (eos.gamma - 1);
         return kinetic + thermal * (1 + eos.gamma * u2);
@@ -24,6 +31,10 @@ inline double fluidExcess(double rho, double pressure, double w, double u2, Eos 
         throw std::domain_error("Pressure outside the BSk24 hybrid EOS");
     }
     double const internal = rho * c.epsilon + std::max(0., pressure - c.pressure) / (eos.gamma - 1);
+    if (large) [[unlikely]] {
+        // Form the enthalpy in half units before multiplying by u^2.
+        return kinetic + internal + (0.5 * internal + 0.5 * pressure) * (2 * u2);
+    }
     return kinetic + internal + (internal + pressure) * u2;
 }
 

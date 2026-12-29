@@ -57,18 +57,14 @@ Conserved fromPrimitive(fo_ccz4::State const &g, Primitive const &v, Eos eos) {
     double const w = 1 / std::sqrt(1 - v2);
     double const u2 = w * w * v2;
     double const density = v.rho * w;
-    // In a hot boost even rho W (W v)^2 can overflow before division
-    // by W+1. Allow headroom for both W^2 and 1/(gamma-1).
-    if (std::max(density, v.pressure) >= 0x1p900 && !eos.hybrid) [[unlikely]] {
-        double const thermal = v.pressure / (gamma - 1);
-        double const excess = density * (u2 / (w + 1)) + thermal * (1 + gamma * u2);
+    bool const large = detail::needsEnergyScaling(density, v.pressure);
+    double const excess = detail::fluidExcess(v.rho, v.pressure, w, u2, eos, large);
+    if (large) [[unlikely]] {
         // Each densitized term fits separately, but their sum need not.
         double const quarter = volume * (0.25 * density + 0.25 * excess + 0.25 * v.pressure);
         return {quarter * (4 * lower[0]), quarter * (4 * lower[1]), quarter * (4 * lower[2]),
             volume * density, volume * excess};
     }
-    // As in SRHDState, avoid subtracting rest energy in a cold flow.
-    double const excess = detail::fluidExcess(v.rho, v.pressure, w, u2, eos);
     double const inertia = volume * (density + excess + v.pressure);
     return {inertia * lower[0], inertia * lower[1], inertia * lower[2], volume * density,
         volume * excess};
