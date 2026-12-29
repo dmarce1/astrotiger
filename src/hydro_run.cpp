@@ -75,9 +75,10 @@ static void evolveHydro(Run const &run, std::string const &base, auto initialize
     if (run.output) {
         grid.output(base, step, time, !run.restart.empty());
     }
+    auto advance = grid.hydroStepper();
     while (time < run.finalTime) {
         step = checkpoint::nextCycle(step);
-        double const dt = grid.advanceHydro(time, run.finalTime);
+        double const dt = advance(time, run.finalTime);
         if constexpr (requires { grid.lastSourceHeat(); })
             if (getOptions().reacting())
                 sourceHeat += grid.lastSourceHeat();
