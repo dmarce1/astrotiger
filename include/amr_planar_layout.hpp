@@ -12,6 +12,7 @@
 namespace amr::planar {
 
 inline auto layout(int n, std::string_view name) {
+    if (name == "keplerian_disk") return physical::diskLayout<2>(n);
     if (name == "double_mach") return physical::machLayout<2>(n);
     auto const& a = getOptions().amr;
     int const b = a.blockSize;

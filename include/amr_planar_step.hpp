@@ -12,7 +12,7 @@
 
 #include "amr_distribution.hpp"
 #include "amr_partition.hpp"
-#include "amr_planar_mach.hpp"
+#include "amr_planar_disk.hpp"
 #include "literature_hydro_fv.hpp"
 
 namespace amr::physical {
@@ -182,6 +182,7 @@ struct Boundary {
 
 struct GravityBalance {
     double impulse = 0, work = 0, trialImpulse = 0, trialWork = 0;
+    double impulseX = 0, trialX = 0;
 };
 
 // Tubes have physical x boundaries. Squares and cubes can also select
@@ -194,11 +195,11 @@ class Stepper {
     Grid& mesh;
     Domains const& domains;
     int const n, area;
-    bool const gravity;
+    bool const gravity, disk;
     Field next;
     std::vector<int> slot, owned;
     std::vector<State> edges;
-    std::vector<double> energy;
+    std::vector<double> energy, radial;
 
     int stride(int axis) const { return axis == 0 ? area : (axis == D - 1 ? 1 : n); }
     int first(int line, int step) const { return line / step * (n * step) + line % step; }
@@ -324,6 +325,37 @@ class Stepper {
         }
     }
 
+    // Same softened force and explicit work as Grid::advanceStage.
+    // Cache one -omega^2 per owned x,y column, sharing it along z.
+    // A trial always uses old momenta, before the hydrodynamic sweep.
+    void orbit(double dt) {
+        for (int p : owned) {
+            auto const& [level, box] = mesh.layout[p];
+            auto const& d = domains[level];
+            auto& s = sources[slot[p]];
+            s.trialImpulse = s.trialX = s.trialWork = 0;
+            int cell = 0, column = slot[p] * n * n;
+            for (int i = box.lowerBound(0); i < box.upperBound(0); ++i) {
+                for (int j = box.lowerBound(1); j < box.upperBound(1); ++j) {
+                    double const g = dt * radial[column++];
+                    double const gx = g * d.x(i), gy = g * d.y(j);
+                    for (int k = 0; k < (D == 2 ? 1 : n); ++k, ++cell) {
+                        auto const& old = mesh.cells[p][cell];
+                        auto& u = next[p][cell];
+                        double const x = gx * old.getDensity(), y = gy * old.getDensity();
+                        double const work = gx * old[0] + gy * old[1];
+                        u[0] += x;
+                        u[1] += y;
+                        u.setEnergy(u.getEnergy() + work);
+                        s.trialX += x * d.volume();
+                        s.trialImpulse += y * d.volume();
+                        s.trialWork += work * d.volume();
+                    }
+                }
+            }
+        }
+    }
+
     // Synchronize tau against the largest incident neighbor energy. At a
     // refinement transition every fine neighbor participates in the maximum.
     bool synchronize(std::size_t& fallback) {
@@ -375,10 +407,11 @@ public:
 
     Stepper(Grid& m, Domains const& d)
       : mesh(m), domains(d), n(getOptions().amr.blockSize), area(D == 2 ? n : n * n),
-        gravity(PhysicalAxes == D && d[0].name == "rayleigh_taylor"), next(m.field()), slot(m.layout.size(), -1) {
+        gravity(PhysicalAxes == D && d[0].name == "rayleigh_taylor"),
+        disk(PhysicalAxes == D && d[0].name == "keplerian_disk"), next(m.field()), slot(m.layout.size(), -1) {
         if constexpr (PhysicalAxes == D) {
             bool const mach = d[0].name == "double_mach";
-            auto const expected = gravity ? rtTopology<D> : mach ? machTopology<D> : topology<D>;
+            auto const expected = gravity ? rtTopology<D> : (mach || disk) ? machTopology<D> : topology<D>;
             if (m.faces.physical != expected.physical || m.aspect != (mach ? 4 : 1))
                 throw std::invalid_argument("Mismatched FV boundary topology");
             // Complete horizontal layers keep the centres of all lateral
@@ -402,7 +435,18 @@ public:
                 if (box.upperBound(a) == extent(d[level], a)) boundaries.push_back({p, a, 1});
             }
         }
-        if (gravity) sources.resize(owned.size());
+        if (gravity || disk) sources.resize(owned.size());
+        if (disk) {
+            radial.reserve(owned.size() * n * n);
+            for (int p : owned) {
+                auto const& [l, box] = m.layout[p];
+                for (int i = box.lowerBound(0); i < box.upperBound(0); ++i)
+                    for (int j = box.lowerBound(1); j < box.upperBound(1); ++j) {
+                        double const w = ref::omega(d[l].x(i), d[l].y(j));
+                        radial.push_back(-w * w);
+                    }
+            }
+        }
         edges.resize(owned.size() * 2 * area);
         energy.resize(owned.size() * n * area);
     }
@@ -413,6 +457,7 @@ public:
         Field{}.swap(next);
         std::vector<State>{}.swap(edges);
         std::vector<double>{}.swap(energy);
+        std::vector<double>{}.swap(radial);
         std::vector<int>{}.swap(slot);
         std::vector<int>{}.swap(owned);
     }
@@ -437,6 +482,7 @@ public:
         for (int trial = 0; trial < 20 && time + dt > time; ++trial, dt *= 0.5) {
             for (int axis = 0; axis < D; ++axis) sweep(axis, time, dt);
             if (gravity) accelerate(dt);
+            if (disk) orbit(dt);
             std::size_t fallback = 0;
             if (!synchronize(fallback)) {
                 ++retries;
@@ -445,6 +491,7 @@ public:
             mesh.cells.swap(next);
             tauUses += fallback;
             for (auto& source : sources) {
+                source.impulseX += source.trialX;
                 source.impulse += source.trialImpulse;
                 source.work += source.trialWork;
             }
