@@ -378,6 +378,7 @@ void checkMarks(Checks &checks, Config const &c, Grid const &grid, PacketPatch c
 #include "check_mcfld_packet_owners_source.ipp"
 #include "check_mcfld_packet_owners_hydro.ipp"
 #include "check_mcfld_packet_owners_diffusion.ipp"
+#include "check_mcfld_packet_owners_adaptive.ipp"
 
 MigrationReport adaptive(Checks &checks, bool reverse, std::string_view checkpoint = {}) {
     Config c;
@@ -901,9 +902,12 @@ Report checkPacketOwners(std::string const &checkpoint) {
     }
 #endif
     if (checkpoint.starts_with("run_")) {
-        if (checkpoint.starts_with("run_diffusion_")) {
+        if (checkpoint.starts_with("run_diffusion_") || checkpoint.starts_with("run_adaptive_")) {
             try {
-                distributed_diffusion::exercise(checks, checkpoint);
+                if (checkpoint.starts_with("run_adaptive_"))
+                    adaptive_diffusion::exercise(checks, checkpoint);
+                else
+                    distributed_diffusion::exercise(checks, checkpoint);
             } catch (std::exception const &e) {
                 checks.require(false, e.what());
             }
