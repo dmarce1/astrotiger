@@ -278,7 +278,8 @@ struct Options {
         ar & amr.radiationCellsPerAxis & amr.radiationLevels & amr.radiationThreshold;
         ar & amr.regridInterval & amr.subcycle & amr.parallel & amr.distributed & amr.batchCycles;
         ar & amr.partition & amr.regridByFineStep;
-        ar & hydro.reconstruction & hydro.fuShuThreshold;
+        ar & hydro.reconstruction;
+        ar & hydro.fuShuThreshold;
         ar & hydro.integrator & hydro.eos & hydro.abar & hydro.zbar & hydro.densityUnit & hydro.velocityUnit;
         ar & hydro.sahaMixture;
         ar & hydro.gamma & hydro.srhdSolver & hydro.mhdSolver & hydro.mhdCleaning & hydro.species;

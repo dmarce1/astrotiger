@@ -232,9 +232,9 @@ bool processOptions(int argc, char* argv[]) {
     physics.add_options()    //
         ("hydro.reconstruction", withDefault(opts.hydro.reconstruction),
             "spatial reconstruction (modal DG or finite-volume weno)")
+        ("hydro.integrator", withDefault(opts.hydro.integrator), "hydro time integrator (rk or ader)")
         ("hydro.fuShuThreshold", withDefault(opts.hydro.fuShuThreshold),
             "modified Fu-Shu threshold for Newtonian modal DG (0 limits all cells)")
-        ("hydro.integrator", withDefault(opts.hydro.integrator), "hydro time integrator (rk or ader)")
         ("hydro.species", withDefault(opts.hydro.species),
             "number of advected chemical species (0 disables)")
         ("hydro.composition", po::value<std::string>(),
