@@ -55,6 +55,9 @@ struct TransportPatch final : flight::Worker {
     std::vector<VelocityVector> frame;
     std::vector<double> fleck;
     DiffusionFaces faces;
+#ifdef OCTOII_MCFLD_CUDA
+    std::shared_ptr<cuda_detail::Patch> device;
+#endif
 
     static Config settings(flight::Layout const& data) {
         Config c;
@@ -70,6 +73,7 @@ struct TransportPatch final : flight::Worker {
             c.amrLevels = 6;
         }
         c.subcellInterface = data.subcell;
+        c.cuda = data.cuda;
         c.interfaceTailFraction = data.tail;
         if (data.affine)
             c.materialOpacity.model = OpacityModel::kramers;
@@ -161,6 +165,10 @@ struct TransportPatch final : flight::Worker {
                 faces = buildEntryFaces(grid, config, owned);
             }
         }
+#ifdef OCTOII_MCFLD_CUDA
+        if (config.cuda)
+            return flight::runCutCuda(device, job, grid, config, faces, fleck, frame, owned);
+#endif
         std::vector<Packet> packets;
         std::vector<Ticket> tickets;
         packets.reserve(job.rays.size());
@@ -209,7 +217,10 @@ namespace flight {
         if (job.topology.roots) {
             if (job.topology.cuda) {
 #ifdef OCTOII_MCFLD_CUDA
-                patch = makeCudaWorker(job.topology);
+                if (job.topology.subcell)
+                    patch = std::make_shared<TransportPatch>(job.topology);
+                else
+                    patch = makeCudaWorker(job.topology);
 #else
                 throw std::runtime_error("MCFLD CUDA worker unavailable in CPU build");
 #endif

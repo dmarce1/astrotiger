@@ -195,7 +195,7 @@ void Radiation::transport(Grid& grid, std::vector<Packet>& packets, Time dt,
 #ifdef OCTOII_MCFLD_CUDA
     if (config_.cuda) {
         try {
-            commit(transportCuda(grid, config_, packets, fleck, frameVelocity_, dt));
+            commit(transportCuda(grid, config_, packets, fleck, frameVelocity_, dt, &faces_));
         } catch (CudaTransportRetry const& error) {
             throw RetryRadiationStep(error.what());
         }

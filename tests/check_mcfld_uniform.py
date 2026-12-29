@@ -89,8 +89,7 @@ def main():
                 require(int(b["migrations"]) > 0, b)
         for k, (options, reason) in enumerate([
                 (["--mcfld.cuda=true"], "Distributed uniform MCFLD requires CPU"),
-                (["--amr.levels=1", "--mcfld.subcellInterface=true", "--mcfld.cuda=true"],
-                 "requires CPU transport"),
+                (["--mcfld.subcellInterface=true", "--mcfld.cuda=true"], "requires CPU"),
                 (["--amr.subcycle=true"], "amr.subcycle requires"),
                 (["--checkpoint.restart=absent"], "Cannot open MCFLD checkpoint"),
                 (["--amr.batchCycles=2"], "MCFLD synchronizes")]):

@@ -233,6 +233,10 @@ TEST(McfldRegrid, RejectsUnsupportedGeometry) {
     c.subcellInterface = true;
     EXPECT_NO_THROW(validateConfig(c));
     c.cuda = true;
+#ifdef OCTOII_MCFLD_CUDA
+    EXPECT_NO_THROW(validateConfig(c));
+    c.amrLevels = 0;
+#endif
     EXPECT_THROW(validateConfig(c), std::invalid_argument);
     c.cuda = false;
     c.subcellInterface = false;
