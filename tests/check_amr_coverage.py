@@ -367,6 +367,39 @@ class Traffic(unittest.TestCase):
             with self.assertRaises(ValueError):
                 coverage.inspect(name, "rad", 64, log, dict(counts, halo_bytes=192))
 
+    def test_marshak(self):
+        cases, _ = coverage.read_manifest()
+        for name, degree in coverage.MARSHAK.items():
+            self.assertEqual(cases[name], ["rad", 12, .05])
+            flags = coverage.options(name, *cases[name])
+            for flag in ("--grid.order=1", "--run.finalTime=.19", "--amr.blockSize=4"):
+                self.assertIn(flag, flags)
+            log = (f"problem={name} final_time=.19 width=12 order=1 integrator=rk\n"
+                   "amr dimensions=1 layout=octree patches=4 cells=16 finest_level=1 "
+                   "layout_changes=0 stepping=synchronized fine_steps=12 cell_updates=192\n"
+                   f"angular_degree={degree} flux_retries=0\nsteps=12 energy=.100000000002 net_incident=.1 "
+                   "material_left=.4 material_right=1e-12\n")
+            counts = dict(localities=2, halo_bytes=192 * (degree + 1), halo_buffers=24,
+                          transfer_bytes=800, transfer_buffers=2, remote_cells=8, mixed_faces=1,
+                          remote_mixed_faces=1, validation_reductions=13)
+            coverage.inspect(name, "rad", 12, log, counts)
+            for key in ("energy", "net_incident", "material_left", "material_right", "steps"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 12, re.sub(rf"\b{key}=\S+", f"{key}=0", log), counts)
+            with self.assertRaises(ValueError):
+                coverage.inspect(name, "rad", 12, log.replace("flux_retries=0", "flux_retries=1"), counts)
+            for key in ("remote_mixed_faces", "halo_bytes", "remote_cells", "validation_reductions"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 12, log, {**counts, key: 0})
+
+    def test_slab_alignment(self):
+        for i in range(24):
+            for x in ((i + .5) / 24, (i + .5) * (1 / 24)):
+                self.assertEqual(coverage.slab_index(x, 1 / 24, 24), i)
+        for x, n in ((1 / 24, 24), (0.5000000000000001 / 64, 64)):
+            with self.assertRaises(ValueError):
+                coverage.slab_index(x, 1 / n, n)
+
     def test_moving_slab(self):
         cases, _ = coverage.read_manifest()
         for degree, size in enumerate((192, 384, 576, 864), 1):
