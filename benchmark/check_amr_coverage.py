@@ -70,7 +70,8 @@ CUBE_P1 = "gaussian_pulse_3d_p1"
 P1_FAMILIES = {"gaussian_pulse_pN": SLAB_P1, "gaussian_pulse_3d_pN": CUBE_P1}
 AXIAL = {"gaussian_pulse_m2": 2, "gaussian_pulse_m3": 3, "gaussian_pulse_m4": 4}
 GRAY_SLAB = {f"radiation_m{degree}": degree for degree in range(1, 5)}
-SLAB_MOMENTS = (SLAB_P1, *AXIAL, *GRAY_SLAB)
+MARSHAK = {"marshak": 1, "marshak_m2": 2, "marshak_m3": 3, "marshak_m4": 4}
+SLAB_MOMENTS = {SLAB_P1: 1, **AXIAL, **GRAY_SLAB, **MARSHAK}
 PULSES = ("gaussian_pulse", "gaussian_pulse_m1", *AXIAL, *P1_FAMILIES.values())
 STATIONARY = ("gaussian_pulse_p0", "gaussian_pulse_m0", "radiation_p0", "radiation_m0")
 CUBES = ("gaussian_pulse_3d_p0", "gaussian_pulse_3d_m0", "radiation_3d_p0", "radiation_3d_m0")
@@ -83,12 +84,12 @@ DG_VOLUMES = ("gresho_3d", "kelvin_helmholtz_3d", ROTOR, *(name + "_3d" for name
 
 def options(problem, family, width, threshold=0.08):
     # Fix one synchronized step and a static hierarchy for the comparison.
-    block = 4 if problem in ("sedov_3d", "cosmology_3d", "double_mach", SLAB_P1, *AXIAL) else 2
+    block = 4 if problem in ("sedov_3d", "cosmology_3d", "double_mach", SLAB_P1, *AXIAL, *MARSHAK) else 2
     stop = ".0001" if problem == "cosmology_3d" else ".00001"
     if problem in MONOPOLES:
         stop = ".001"
     if problem in SLAB_MOMENTS:
-        stop = ".014" if problem in GRAY_SLAB else ".012"
+        stop = ".19" if problem in MARSHAK else ".014" if problem in GRAY_SLAB else ".012"
     if problem == CUBE_P1:
         stop = ".023"
     if problem in VOLUME_TUBES or problem in PHYSICAL:
@@ -104,7 +105,7 @@ def options(problem, family, width, threshold=0.08):
               f"--run.finalTime={stop}", "--output.enabled=true", "--amr.levels=1",
               "--amr.subcycle=false", f"--amr.regridInterval={interval}",
               "--amr.layout=octree", f"--amr.blockSize={block}", f"--amr.threshold={threshold}"]
-    if problem in AXIAL or problem in GRAY_SLAB:
+    if problem in SLAB_MOMENTS and problem != SLAB_P1:
         result.append("--grid.order=1")
     if problem in VOLUME_MOMENTS:
         result += ["--grid.order=1", "--output.interval=5" if problem in GRAY_VOLUME + WALL_VOLUME else "--output.interval=11"]
@@ -143,8 +144,8 @@ def read_manifest():
     manifest = json.loads(MANIFEST.read_text(), object_pairs_hook=unique)
     cases, pilots = manifest["cases"], manifest["pilots"]
     dedicated = manifest["dedicated"]
-    if (manifest["schema"] != 1 or len(cases) != 40 + len(GRAY_SLAB) + len(PULSES) + len(MONOPOLES) + len(DG_VOLUMES) +
-            len(ADVECTED) + len(VOLUME_TUBES) + len(VOLUME_MOMENTS) + len(PHYSICAL) or
+    if (manifest["schema"] != 1 or len(cases) != 40 + len(MARSHAK) + len(GRAY_SLAB) + len(PULSES) + len(MONOPOLES) +
+            len(DG_VOLUMES) + len(ADVECTED) + len(VOLUME_TUBES) + len(VOLUME_MOMENTS) + len(PHYSICAL) or
             set(cases) & dedicated.keys() or
             (cases.keys() | dedicated.keys()) & pilots.keys()):
         raise ValueError("expected distinct baseline controls, dedicated suites and pilots")
@@ -219,14 +220,14 @@ def inspect(problem, family, width, output, traffic):
     cells = int(mesh["cells"])
     expected = 3 if (problem.endswith("_3d") or family.startswith("gravity") or
                      family in ("rad", "fld")) else 2
-    if (problem == "radiation_front" or problem in STATIONARY or problem in GRAY_SLAB or
+    if (problem == "radiation_front" or problem in STATIONARY or problem in SLAB_MOMENTS or
             (problem in PULSES and problem != CUBE_P1)):
         expected = 1
     stop = .01 if family == "fld" else .0001 if problem == "cosmology_3d" else .00001
     if problem in MONOPOLES:
         stop = .001
     if problem in SLAB_MOMENTS:
-        stop = .014 if problem in GRAY_SLAB else .012
+        stop = .19 if problem in MARSHAK else .014 if problem in GRAY_SLAB else .012
     if problem == CUBE_P1:
         stop = .023
     if (dimensions != expected or setup["problem"] != problem or int(setup["width"]) != width or
@@ -234,7 +235,7 @@ def inspect(problem, family, width, output, traffic):
             setup["integrator"] != ("backward_euler" if family == "fld" else "rk")):
         raise ValueError(f"wrong driver or method {setup}")
     # Pure scattering at degree zero samples static leaves without a source update.
-    steps = 3 if problem in SLAB_MOMENTS else 2 if problem == CUBE_P1 else 1
+    steps = 12 if problem in MARSHAK else 3 if problem in SLAB_MOMENTS else 2 if problem == CUBE_P1 else 1
     updates = 0 if problem in MONOPOLES and problem.startswith("gaussian_") else cells * steps
     if (mesh["layout"] != "octree" or mesh["stepping"] != "synchronized" or
             int(mesh["finest_level"]) != 1 or int(mesh["patches"]) < 2 or
@@ -253,15 +254,28 @@ def inspect(problem, family, width, output, traffic):
                 traffic["transfer_buffers"] < 2):
             raise ValueError("incomplete Gaussian owner exchange")
     if problem in SLAB_MOMENTS:
-        degree = GRAY_SLAB.get(problem, AXIAL.get(problem, 1))
+        degree = SLAB_MOMENTS[problem]
         if fields(output, "angular_degree=")["angular_degree"] != str(degree):
             raise ValueError("invalid slab degree")
         if problem in AXIAL:
             state = fields(output, "steps=")
             if not 0 < float(state["energy"]) < math.inf or not math.isfinite(float(state["flux"])):
                 raise ValueError("invalid axial diagnostics")
-        # Two periodic cuts exchange both traces. The moving gas solver
-        # also carries the independently rounded transverse moments.
+        # The open Marshak slab has one owner cut. Periodic rings have two.
+        cuts = 1 if problem in MARSHAK else 2
+        if problem in MARSHAK:
+            state = fields(output, "steps=")
+            incident = float(state["net_incident"])
+            if (setup["order"] != "1" or int(state["steps"]) != steps or
+                    fields(output, "angular_degree=")["flux_retries"] != "0" or
+                    traffic["validation_reductions"] != steps + 1 or
+                    traffic["remote_mixed_faces"] != 1 or traffic["remote_cells"] != 8 or
+                    int(mesh["patches"]) != 4 or cells != 16 or
+                    not 0 < incident < math.inf or not 0 < float(state["material_right"]) <
+                    float(state["material_left"]) < math.inf or
+                    not math.isclose(float(state["energy"]), 2.e-12 + incident, rel_tol=1.e-10)):
+                raise ValueError("invalid Marshak heating or incident energy")
+        # Moving gas also carries the independently rounded transverse moments.
         components = degree + 1
         if problem in GRAY_SLAB:
             components = (2, 4, 6, 9)[degree - 1]
@@ -274,7 +288,7 @@ def inspect(problem, family, width, output, traffic):
         if (int(mesh["layout_changes"]) != 0 or not 0 < traffic["remote_cells"] < cells or
                 traffic["mixed_faces"] <= 0 or
                 not 0 <= traffic["remote_mixed_faces"] <= traffic["mixed_faces"] or
-                traffic["halo_bytes"] != 4 * components * 8 * steps or traffic["halo_buffers"] != 2 * steps):
+                traffic["halo_bytes"] != 2 * cuts * components * 8 * steps or traffic["halo_buffers"] != 2 * steps):
             raise ValueError("invalid slab ownership or exchange")
     if problem == CUBE_P1:
         if (fields(output, "angular_degree=")["angular_degree"] != "1" or
@@ -421,6 +435,14 @@ def check_cube(rows, problem, width, cells):
         raise ValueError("missing bilateral pulse transport")
 
 
+def slab_index(x, dx, cells):
+    index = round(x / dx - .5)
+    # Both native center formulas are exact on binary grids.
+    if not 0 <= index < cells or x not in ((index + .5) * dx, (index + .5) / cells):
+        raise ValueError("misaligned moment cell")
+    return index
+
+
 def compare_pn(args, root, problem, width, *threshold):
     flags = options(problem, "rad", width, *threshold)
     profiles = []
@@ -447,13 +469,17 @@ def compare_pn(args, root, problem, width, *threshold):
             return dict(report, comparison="exact Cartesian profile", diagnostics=fields(output, "steps="))
         extra = ("gas_energy", "gas_momentum") if problem.startswith("radiation_") else (
             "E_telegraph", "F_telegraph")
-        degree = 1 if problem == SLAB_P1 else max(2, AXIAL.get(problem, GRAY_SLAB.get(problem, 2)))
+        if problem in MARSHAK:
+            extra = ("material",)
+        # Moving M1 outputs closure pressure, unlike Marshak M1.
+        degree = 2 if GRAY_SLAB.get(problem) == 1 else SLAB_MOMENTS.get(problem, 2)
         moments = ["x", "E", "F", "Pxx", "Qxxx", "Rxxxx"][:degree + 2]
         if rows.fieldnames != [*moments, *extra, "level", "dx"]:
             raise ValueError(f"wrong moment fields for {problem}")
         levels, count = set(), 0
         occupied = bytearray(2 * width)
         moving = False
+        left = right = None
         energy = momentum = 0.
         for row in rows:
             level = int(row["level"])
@@ -473,10 +499,17 @@ def compare_pn(args, root, problem, width, *threshold):
                     raise ValueError("nonpositive gas heat")
                 energy += dx * (gas + float(row["E"]))
                 momentum += dx * (px + float(row["F"]))
-            index = float(row["x"]) / dx - .5
-            if not index.is_integer() or not 0 <= index < width << level:
-                raise ValueError("misaligned moment cell")
-            first = int(index) << (1 - level)
+            index = slab_index(float(row["x"]), dx, width << level)
+            if problem in MARSHAK:
+                e, f, material = (float(row[k]) for k in ("E", "F", "material"))
+                if material <= 0 or abs(f) > e or (degree > 1 and not f * f <= e * float(row["Pxx"]) <= e * e):
+                    raise ValueError("invalid Marshak moments or material")
+                energy += dx * (e + material)
+                if index == 0:
+                    left = material
+                if index == (width << level) - 1:
+                    right = material
+            first = index << (1 - level)
             for i in range(first, first + (2 >> level)):
                 if occupied[i]:
                     raise ValueError("overlapping moment cells")
@@ -488,9 +521,15 @@ def compare_pn(args, root, problem, width, *threshold):
     if problem in GRAY_SLAB and (not math.isclose(energy, .01015, rel_tol=1.e-11) or
                                  not math.isclose(momentum, .01, rel_tol=1.e-11)):
         raise ValueError("moving gas profile violates energy or momentum conservation")
+    if problem in MARSHAK:
+        state = fields(output, "steps=")
+        if not all(math.isclose(value, float(state[key]), rel_tol=1.e-12) for value, key in
+                   ((energy, "energy"), (left, "material_left"), (right, "material_right"))):
+            raise ValueError("Marshak profile disagrees with energy or endpoints")
     if problem in SLAB_MOMENTS and not moving:
         raise ValueError(f"stationary fallback for {problem}")
-    label = (f"exact slab {problem[-2:].upper()} profile" if problem in SLAB_MOMENTS
+    label = (f"exact slab M{SLAB_MOMENTS[problem]} profile" if problem in MARSHAK else
+             f"exact slab {problem[-2:].upper()} profile" if problem in SLAB_MOMENTS
              else "exact stationary profile")
     return dict(report, comparison=label, diagnostics=fields(output, "steps="))
 
@@ -1157,7 +1196,7 @@ def rejection(args, root, name, distributed, reason=""):
         if name in TUBES:
             command.append("--hydro.gamma=1.4")
         message = f"{name} AMR requires --amr.subcycle=false"
-    elif name in PULSES or name in GRAY_SLAB or name in MONOPOLES or name in VOLUME_MOMENTS:
+    elif name in PULSES or name in SLAB_MOMENTS or name in MONOPOLES or name in VOLUME_MOMENTS:
         if name in MONOPOLES or name in SLAB_MOMENTS or name == CUBE_P1 or name in VOLUME_MOMENTS:
             command.extend(["--amr.subcycle=false", "--amr.regridInterval=0"])
         command.extend(["--amr.layout=octree", "--amr.blockSize=2", "--grid.order=3"])
@@ -1246,7 +1285,7 @@ def main():
             rejection(args, root, "sod", False)
             for reason, names in (("subcycled", ("noh_wall", "noh_corner", "leblanc", *TUBES, *ACOUSTIC, ROTOR, *VOLUME_TUBES, *PHYSICAL)),
                                   ("hlld", (ROTOR,)),
-                                  ("order-3", (*PULSES, *GRAY_SLAB, *MONOPOLES, *VOLUME_MOMENTS)), ("order-1", (*DG_VOLUMES, *ADVECTED)),
+                                  ("order-3", (*PULSES, *GRAY_SLAB, *MARSHAK, *MONOPOLES, *VOLUME_MOMENTS)), ("order-1", (*DG_VOLUMES, *ADVECTED)),
                                   ("missing-gamma", ADVECTED),
                                   ("order-2", ("radiation_hydro_3d", *VOLUME_TUBES, *PHYSICAL)), ("", pilots)):
                 for name in names:
