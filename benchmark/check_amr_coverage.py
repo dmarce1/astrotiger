@@ -73,7 +73,9 @@ EQUILIBRIUM_VOLUME = tuple(f"equilibrium_sphere_3d_m{n}" for n in (1, 2, 3))
 LINE_VOLUME = tuple(f"line_source_3d_m{n}" for n in (1, 2, 3))
 POINT_VOLUME = tuple(f"point_source_3d_m{n}" for n in (1, 2, 3, 4))
 OPTICAL_VOLUME = POINT_VOLUME + LINE_VOLUME
-HYDRO_VOLUME = tuple(f"{name}_3d_m{degree}" for name in ("advected_pulse", "radiative_acoustic")
+BOUNDARY_GAS = ("pressure_tube", "subcritical_shock", "supercritical_shock")
+BOUNDARY_VOLUME = tuple(f"{name}_3d_m{degree}" for name in BOUNDARY_GAS for degree in (1, 2, 3))
+HYDRO_VOLUME = BOUNDARY_VOLUME + tuple(f"{name}_3d_m{degree}" for name in ("advected_pulse", "radiative_acoustic")
                      for degree in (1, 2, 3))
 VOLUME_MOMENTS = HYDRO_VOLUME + OPTICAL_VOLUME + EQUILIBRIUM_VOLUME + SPHERE_VOLUME + GRAY_VOLUME + WALL_VOLUME + tuple(f"{profile}_3d_m{degree}" for profile in ("radiation_front", "gaussian_pulse")
                        for degree in (1, 2, 3))
@@ -90,7 +92,6 @@ ENSMAN = {f"ensman_{mode}_m{n}": n for mode in ("heating", "cooling") for n in (
 WALL_SLAB = {**MARSHAK, **SU_OLSON, **RADIAL, **EQUILIBRIUM, **ENSMAN}
 PULSE_SLAB = {f"advected_pulse_m{n}": n for n in (1, 2, 3)}
 WAVE_SLAB = {f"radiative_acoustic_m{n}": n for n in (1, 2, 3)}
-BOUNDARY_GAS = ("pressure_tube", "subcritical_shock", "supercritical_shock")
 BOUNDARY_SLAB = {f"{name}_m{n}": n for name in BOUNDARY_GAS for n in (1, 2, 3)}
 SLAB_MOMENTS = {SLAB_P1: 1, **BOUNDARY_SLAB, **PULSE_SLAB, **WAVE_SLAB, **AXIAL, **GRAY_SLAB, **WALL_SLAB}
 PULSES = ("gaussian_pulse", "gaussian_pulse_m1", *AXIAL, *P1_FAMILIES.values())
@@ -136,14 +137,16 @@ def options(problem, family, width, threshold=0.08):
         stop = ".15"
     if problem in OPTICAL_VOLUME:
         stop = ".20"
-    if problem in HYDRO_VOLUME:
+    if problem in BOUNDARY_VOLUME:
+        stop = "1.2e-10" if problem.startswith("pressure_tube") else ".06"
+    elif problem in HYDRO_VOLUME:
         stop = "1e-9" if problem.startswith("advected") else ".026"
     interval = 4 if problem == ROTOR else 0
     result = [f"--run.problem={problem}", f"--grid.cellsPerAxis={width}",
               f"--run.finalTime={stop}", "--output.enabled=true", "--amr.levels=1",
               "--amr.subcycle=false", f"--amr.regridInterval={interval}",
               "--amr.layout=octree", f"--amr.blockSize={block}", f"--amr.threshold={threshold}"]
-    if problem in BOUNDARY_SLAB:
+    if problem in BOUNDARY_SLAB or problem in BOUNDARY_VOLUME:
         result.append("--radiation.clightRsla=1")
     if problem in SLAB_MOMENTS and problem != SLAB_P1:
         result.append("--grid.order=1")
@@ -1438,14 +1441,33 @@ def check_axial_third(row):
             raise ValueError("unrealizable axial third moment")
 
 
-def check_hydro_budget(state, mass, material, radiation):
+def check_hydro_budget(state, mass, material, radiation, *, boundary=None):
     ratio = float(state["c_over_chat"])
     initial = float(state["initial_integral"])
+    initial_mass = float(state["initial_mass"])
+    if not (0 < initial < math.inf and 0 < initial_mass < math.inf):
+        raise ValueError("invalid initial gas mass or total energy")
+    if boundary:
+        values = {key: float(state[key]) for key in
+                  ("gas_left", "gas_right", "radiation_left", "radiation_right", "mass_left", "mass_right")}
+        if not all(map(math.isfinite, values.values())):
+            raise ValueError("invalid signed radiation or material transfer")
+        # Transfers are positive into the domain. The radiation flux already
+        # includes the reduced-speed transport factor, so weight only the state.
+        initial = math.fsum((initial, values["gas_left"], values["gas_right"],
+                             values["radiation_left"], values["radiation_right"]))
+        initial_mass = math.fsum((initial_mass, values["mass_left"], values["mass_right"]))
+        if boundary.startswith("pressure_tube"):
+            if not values["radiation_left"] > 0 > values["radiation_right"]:
+                raise ValueError("missing pressure tube radiation flux")
+        elif (any(values[key] for key in ("gas_left", "radiation_left", "mass_left")) or
+              min(values["gas_right"], values["mass_right"]) <= 0):
+            raise ValueError("invalid shock wall or reservoir flux")
     # Radiation is printed with ten significant digits. Use the unrounded
     # CSV sum for the independent energy balance, including reduced c.
     if (not 1 <= ratio < math.inf or not 0 < min(mass, material, radiation) or
             not all(map(math.isfinite, (mass, material, radiation))) or
-            not math.isclose(mass, float(state["initial_mass"]), rel_tol=1e-10) or
+            not math.isclose(mass, initial_mass, rel_tol=1e-10) or
             not math.isclose(mass, float(state["mass_integral"]), rel_tol=1e-11) or
             not math.isclose(material, float(state["material_integral"]), rel_tol=1e-11) or
             not math.isclose(radiation, float(state["radiation_integral"]), rel_tol=5e-10) or
@@ -1454,7 +1476,12 @@ def check_hydro_budget(state, mass, material, radiation):
 
 
 def check_hydro_profile(rows, name, width, state):
-    length, origin = (1024, -512) if name.startswith("advected") else (1, 0)
+    if name.startswith("pressure_tube"):
+        length, origin = 128, 0
+    elif name in BOUNDARY_VOLUME:
+        length, origin = 7e10, -3.5e10
+    else:
+        length, origin = (1024, -512) if name.startswith("advected") else (1, 0)
     dx = length / width
     count = 0
     # These solutions are planar. Check each transverse copy and integrate
@@ -1465,7 +1492,10 @@ def check_hydro_profile(rows, name, width, state):
             raise ValueError("invalid Cartesian hydro fields")
         i = count % width
         for axis, index in zip("xyz", (i, count // width % width, count // width**2)):
-            if float(row[axis]) != origin + (index + .5) * dx:
+            expected = origin + (index + .5) * dx
+            # Shock positions undergo a round trip through code units.
+            atol = 1e-14 * length if length == 7e10 else 0.
+            if not math.isclose(float(row[axis]), expected, rel_tol=0, abs_tol=atol):
                 raise ValueError("misaligned Cartesian hydro cell")
         data = tuple(value for key, value in row.items() if key not in ("y", "z"))
         if count < width:
@@ -1481,7 +1511,8 @@ def check_hydro_profile(rows, name, width, state):
         count += 1
     if count != width**3 or all(s[1] == strip[0][1] for s in strip):
         raise ValueError("missing Cartesian hydro profile or density variation")
-    check_hydro_budget(state, *(math.fsum(s[k] for s in strip) * dx * length**2 for k in (1, 2, 3)))
+    totals = (math.fsum(s[k] for s in strip) * dx * length**2 for k in (1, 2, 3))
+    check_hydro_budget(state, *totals, boundary=name if name in BOUNDARY_VOLUME else None)
 
 
 def check_moving_cell(row):
@@ -1602,6 +1633,8 @@ def compare_volume_moments(args, root, name, width, *threshold):
         if wall or sphere or optical or hydro:
             prefix = "initial_integral=" if equilibrium or optical or hydro else "source_integral=" if source or sphere else "boundary_left="
             state.update(fields(output, prefix))
+            if name in BOUNDARY_VOLUME:
+                state.update(fields(output, "gas_left="))
         if not distributed:
             # Matching field files cannot distinguish two identical distributed launches.
             if (report["backend"] != "cpu" or int(report["sites"]) != 1 or
@@ -1619,7 +1652,9 @@ def compare_volume_moments(args, root, name, width, *threshold):
     elif wall or sphere:
         check_wall_residuals(serial, state)
     stop = .20 if optical else .15 if name in SPHERE_VOLUME else 11.125 if source else .25 if wall else .06
-    if hydro:
+    if name in BOUNDARY_VOLUME:
+        stop = 1.2e-10 if name.startswith("pressure_tube") else .06
+    elif hydro:
         stop = 1e-9 if name.startswith("advected") else .026
     if (setup["problem"] != name or setup["order"] != "1" or float(setup["final_time"]) != stop or
             reference[0] != setup or (not (wall or sphere) and serial != state) or mesh != (report["cells"], report["fine_cells"], report["corrected"])):
