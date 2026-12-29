@@ -36,22 +36,24 @@ struct Job {
     bool front, tree;
     double threshold, ratio, end;
     int interval = 0;
-    bool movie = false, moving = false, marshak = false;
+    bool movie = false, moving = false, marshak = false, suOlson = false;
 
     void serialize(auto& ar, unsigned) {
-        ar & width & block & front & tree & threshold & ratio & end & interval & movie & moving & marshak;
+        ar & width & block & front & tree & threshold & ratio & end & interval & movie & moving & marshak & suOlson;
     }
 
-    amr::Topology<3> topology() const { return {{marshak, false, false}}; }
+    bool walls() const { return marshak || suOlson; }
+    amr::Topology<3> topology() const { return {{walls(), false, false}}; }
 
     std::string_view name() const {
+        if (suOlson) return "su_olson";
         if (marshak) return "marshak";
         if (moving) return "radiation";
         return front ? "radiation_front" : "gaussian_pulse";
     }
 
     void check() const {
-        if (int(moving) + front + marshak > 1 || width < 4 || width > limit / 2 ||
+        if (int(moving) + front + marshak + suOlson > 1 || width < 4 || width > limit / 2 ||
             block < 2 || block % 2 || width % block || interval < 0 ||
             amr::refinementRatio() != 2 || !(threshold > 0 && std::isfinite(threshold)) ||
             !(ratio >= 1 && std::isfinite(ratio) && end > 0 && std::isfinite(end) && end / ratio > 0))
@@ -60,26 +62,29 @@ struct Job {
 };
 
 // The native profiles are planar. Tag both sides of each jump
-// in the initial energy relative to its peak, across the whole y-z plane.
+// in the initial energy (Su-Olson uses source power), relative to its peak.
 // The standard layout builder buffers and clusters these tiles.
 inline Layout layout(Job const& job, Setup const& base) {
     int const n = job.width, b = job.block;
     std::vector<std::vector<Index>> tags(1);
-    auto const energy = [&](int i) { return base.initial(i, 0, 0).radiation[0]; };
+    auto const indicator = [&](int i) {
+        auto const state = base.initial(i, 0, 0);
+        return job.suOlson ? state.source : state.radiation[0];
+    };
     double peak = 0;
-    for (int i = 0; i < n; ++i) peak = std::max(peak, energy(i));
+    for (int i = 0; i < n; ++i) peak = std::max(peak, indicator(i));
     if (!(peak > 0 && std::isfinite(peak))) throw std::runtime_error("Invalid Cartesian moment peak");
     std::array<bool, limit / 2> marked{};
     // In the initially uniform Marshak case the jump is at the bath.
     // Compare each wall with its own adjacent cell, never across x.
     if (job.marshak) {
         peak = std::max({peak, base.bath(-1), base.bath(1)});
-        marked[0] = std::abs(energy(0) - base.bath(-1)) / peak >= job.threshold;
-        marked[(n - 1) / b] |= std::abs(energy(n - 1) - base.bath(1)) / peak >= job.threshold;
+        marked[0] = std::abs(indicator(0) - base.bath(-1)) / peak >= job.threshold;
+        marked[(n - 1) / b] |= std::abs(indicator(n - 1) - base.bath(1)) / peak >= job.threshold;
     }
-    double prior = energy(job.marshak ? 0 : n - 1);
-    for (int i = job.marshak ? 1 : 0; i < n; ++i) {
-        double const u = energy(i);
+    double prior = indicator(job.walls() ? 0 : n - 1);
+    for (int i = job.walls() ? 1 : 0; i < n; ++i) {
+        double const u = indicator(i);
         if (std::abs(u - prior) / peak >= job.threshold) {
             marked[(i ? i - 1 : n - 1) / b] = true;
             marked[i / b] = true;
@@ -202,15 +207,17 @@ class OwnerGrid {
     std::optional<d::Partition<3>> part_;
     std::vector<std::vector<U>> state_, trial_;
     std::optional<MovingGas<U>> gas_;
-    std::optional<Marshak> wall_;
-    double chi_ = 0, maxStep_ = 0, time_ = 0;
+    std::optional<WallMaterial> wall_;
+    double length_ = 1, chi_ = 0, maxStep_ = 0, time_ = 0;
     long long steps_ = 0;
     Traffic stats_;
 
     void interior(int p, double lambda) {
         auto const& [level, box] = layout_[p];
         auto const stride = box.strides();
-        double const tau = chi_ / (job_.width << level);
+        // Keep the native unit-box divide. Multiplying by a rounded
+        // reciprocal changes the donor correction for the periodic gas.
+        double const tau = (chi_ * length_) / (job_.width << level);
         auto const& data = state_[p];
         auto& next = trial_[p];
         next = data;
@@ -248,11 +255,14 @@ class OwnerGrid {
         auto const& job = job_;
         auto const opacity = base.opacity(job.moving ? 1 : 0);
         auto const expected = job.moving ? Material::exchange :
-            job.marshak ? Material::linear : Material::none;
-        if (base.material != expected || base.radial || base.length != 1 || base.timeUnit != 1 ||
+            job.walls() ? Material::linear : Material::none;
+        if (base.material != expected || base.radial || !(base.length > 0 && std::isfinite(base.length)) || base.timeUnit != 1 ||
             (job.marshak && !opacity.marshak) ||
+            (job.suOlson && (base.boundary(0, -1) != Boundary::reflect ||
+                base.boundary(0, 1) != Boundary::reflect || !std::isfinite(base.sourceEnd))) ||
             (expected == Material::none && (opacity.kappa != 0 || opacity.scattering != opacity.chi)))
             throw std::invalid_argument("Unexpected Cartesian moment material");
+        length_ = base.length;
         chi_ = opacity.chi;
         layout_ = layout(job, base);
         amr::ExchangePlanD<3> plan(layout_, job.width,
@@ -279,7 +289,7 @@ class OwnerGrid {
             trial_[p].resize(box.volume());
         }
         int const n = job.width << finest;
-        maxStep_ = Box({n, n, n}, {1, 1, 1}).step() / (1 / job.ratio);
+        maxStep_ = Box({n, n, n}, {length_, length_, length_}).step() / (1 / job.ratio);
     }
 
 public:
@@ -295,8 +305,8 @@ public:
             fine.emplace(job.name(), order, 2 * job.width);
             units = getUnits().code2cm();
             prepare(*base, distributed);
-            if (job.marshak)
-                wall_.emplace(*base, layout_, [&](int p) { return owns(p); });
+            if (job.walls())
+                wall_.emplace(*base, *fine, layout_, [&](int p) { return owns(p); });
             if (job.moving)
                 gas_.emplace(std::move(*base), layout_, [&](int p) { return owns(p); });
         } catch (...) {
@@ -307,7 +317,7 @@ public:
             // Exact integer keys for shape and output cadence. Vote even
             // when local shape or opacity validation failed before partition.
             double const shape = 16384. * order + 128. * job.width + job.block;
-            double const cadence = 32. * job.interval + 16 * job.marshak +
+            double const cadence = 64. * job.interval + 32 * job.suOlson + 16 * job.marshak +
                 8 * job.moving + 4 * job.movie + 2 * job.tree + job.front;
             std::array<double, 4> const settings{shape, cadence, job.threshold, job.ratio};
             bad |= settings != d::maximum(settings);
@@ -352,6 +362,7 @@ public:
         return wall_->sample(p, layout_[p].box.flatten(x));
     }
 
+    long double sourceEnergy() const { return wall_.value().injected(); }
     auto const& boundaryEnergy() const { return wall_.value().energy(); }
 
     void visit(auto const& fn) const {
@@ -415,8 +426,8 @@ public:
         bool const lateVeto = veto && (gas_ || wall_);
         if (lateVeto) veto = false;
         if (gas_) gas_->begin();
-        if (wall_) wall_->begin();
-        double const h[] = {1. / job_.width, 0.5 / job_.width};
+        if (wall_) wall_->begin(time_, dt);
+        double const h[] = {length_ / job_.width, 0.5 * length_ / job_.width};
         double const lambda[] = {dt / (job_.ratio * h[0]), dt / (job_.ratio * h[1])};
         auto const work = [&] {
             for (int p = 0; p < patches(); ++p)
@@ -480,8 +491,11 @@ public:
                         }
                     }
                     auto const& [level, box] = layout_[p];
-                    if (wall_) wall_->faces(box, job_.width << level, state_[p], trial_[p], dt,
-                        lambda[level], closure_, job_.width * level);
+                    if (wall_) {
+                        wall_->faces(box, job_.width << level, state_[p], trial_[p], dt,
+                            lambda[level], closure_, job_.width * level);
+                        wall_->deposit(box, level, trial_[p], job_.ratio);
+                    }
                     forEach(box, [&](Index const& x) {
                         auto const i = box.flatten(x);
                         auto& u = trial_[p][i];

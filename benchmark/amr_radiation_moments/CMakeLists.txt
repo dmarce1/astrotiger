@@ -71,21 +71,26 @@ target_include_directories(volume_owner_support PUBLIC ${root}/include ${root}/s
 target_link_libraries(volume_owner_support PUBLIC HPX::hpx)
 target_compile_options(volume_owner_support PUBLIC -Wall -fno-fast-math -ffp-contract=off)
 
+function(register_volume_test prefix target)
+  add_test(NAME ${prefix}.OneOwner COMMAND ${target} ${ARGN} --sites=1 ${args})
+  set_tests_properties(${prefix}.OneOwner PROPERTIES TIMEOUT 120)
+  if(OCTOII_AMR_LAUNCHER)
+    add_test(NAME ${prefix}.TwoOwners COMMAND ${launcher} $<TARGET_FILE:${target}>
+      ${ARGN} --sites=2 ${args} --hpx:localities=2 --hpx:ini=hpx.parcel.mpi.enable=1)
+    set_tests_properties(${prefix}.TwoOwners PROPERTIES TIMEOUT 120 PROCESSORS 2)
+    if(OCTOII_AMR_THREE)
+      add_test(NAME ${prefix}.ThreeOwners COMMAND ${three} $<TARGET_FILE:${target}>
+        ${ARGN} --sites=3 ${args} --hpx:localities=3 --hpx:ini=hpx.parcel.mpi.enable=1)
+      set_tests_properties(${prefix}.ThreeOwners PROPERTIES TIMEOUT 120 PROCESSORS 3)
+    endif()
+  endif()
+endfunction()
+
 foreach(kind IN ITEMS m1 m2 m3 material marshak)
   set(target check_amr_volume_${kind})
   string(REGEX REPLACE "^m" "VolumeM" prefix "${kind}")
   add_executable(${target} ${root}/tests/${target}.cpp)
   target_link_libraries(${target} PRIVATE volume_owner_support)
-  add_test(NAME ${prefix}.OneOwner COMMAND ${target} --sites=1 ${args})
-  set_tests_properties(${prefix}.OneOwner PROPERTIES TIMEOUT 120)
-  if(OCTOII_AMR_LAUNCHER)
-    add_test(NAME ${prefix}.TwoOwners COMMAND ${launcher} $<TARGET_FILE:${target}>
-      --sites=2 ${args} --hpx:localities=2 --hpx:ini=hpx.parcel.mpi.enable=1)
-    set_tests_properties(${prefix}.TwoOwners PROPERTIES TIMEOUT 120 PROCESSORS 2)
-    if(OCTOII_AMR_THREE)
-      add_test(NAME ${prefix}.ThreeOwners COMMAND ${three} $<TARGET_FILE:${target}>
-        --sites=3 ${args} --hpx:localities=3 --hpx:ini=hpx.parcel.mpi.enable=1)
-      set_tests_properties(${prefix}.ThreeOwners PROPERTIES TIMEOUT 120 PROCESSORS 3)
-    endif()
-  endif()
+  register_volume_test(${prefix} ${target})
 endforeach()
+register_volume_test(VolumeSuOlson check_amr_volume_marshak --su-olson)

@@ -30,6 +30,7 @@ template <class U>
 struct ProfileRows : RepeatedRows<U> {
     RepeatedRows<std::array<double, 5>> gas;
     std::array<long double, 2> boundary{};
+    long double source = 0;
 };
 
 using Profile = ProfileRows<M1>;
@@ -59,12 +60,17 @@ inline void collect(OwnerGrid<U> const& grid, bool final, Summary& summary, auto
     std::array<bool, capacity> filled{};
     // Only the final CSV and budget require the material state.
     bool const moving = grid.job().moving && final;
-    bool const wall = grid.job().marshak && final;
+    bool const wall = grid.job().walls() && final;
+    bool const sourced = grid.job().suOlson && final;
+    long double source = sourced ? grid.sourceEnergy() : 0;
     std::array<long double, 2> boundary{};
     if (wall) boundary = grid.boundaryEnergy();
     using MaterialRow = std::array<double, 2>;
     std::vector<MaterialRow> material(moving || wall ? 3 * n : 0);
-    bool bad = false;
+    // Reflection has exactly zero energy flux on both walls. Validate
+    // locally and send only the deposited volume energy in this case.
+    bool bad = sourced && (boundary[0] != 0 || boundary[1] != 0 ||
+        !(source >= 0 && std::isfinite(source)));
     auto const record = [&](int key, U const& u, MaterialRow const& g) {
         if (moving || wall) {
             bad |= filled[key] && material[key] != g;
@@ -106,7 +112,8 @@ inline void collect(OwnerGrid<U> const& grid, bool final, Summary& summary, auto
         if (final) {
             buf = {double(t.remote), double(t.mixed), double(t.active),
                 double(t.bytes), double(t.packets), double(t.corrected)};
-            if (wall)
+            if (sourced) buf.push_back(double(source));
+            else if (wall)
                 for (auto v : boundary) buf.push_back(double(v));
         }
         for (int i = 0; i < 3 * n; ++i)
@@ -140,7 +147,8 @@ inline void collect(OwnerGrid<U> const& grid, bool final, Summary& summary, auto
                     addStats(packet.at(0), packet.at(1), packet.at(2),
                         packet.at(3), packet.at(4), packet.at(5));
                     pos = 6;
-                    if (wall)
+                    if (sourced) source += packet.at(pos++);
+                    else if (wall)
                         for (auto& v : boundary) v += packet.at(pos++);
                 }
                 for (int i = 0; i < 3 * n; ++i)
@@ -162,6 +170,7 @@ inline void collect(OwnerGrid<U> const& grid, bool final, Summary& summary, auto
             ProfileRows<U> rows;
             rows.base.resize(n);
             rows.boundary = boundary;
+            rows.source = source;
             if (moving || wall) rows.gas.base.resize(n);
             for (int i = 0; i < n; ++i) {
                 int const j = n + 2 * i;
