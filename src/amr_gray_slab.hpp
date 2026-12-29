@@ -12,6 +12,7 @@
 #include <numbers>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -21,6 +22,9 @@
 #include "amr_pn_zero.hpp"
 #include "amr_workers.hpp"
 #include "constants.hpp"
+#ifdef OCTOII_CUDA
+#include "cuda_radiation_exchange.hpp"
+#endif
 #include "gray_state.hpp"
 #include "m2_transport.hpp"
 #include "m3_transport.hpp"
@@ -61,10 +65,17 @@ template <int n>
 struct Line : moment_pulse::Ring {
     using State = std::array<double, fields[n]>;
     using Traces = moment_pulse::Endpoints<State>;
-    struct Cell {
+    struct HostCell {
         State u{};
         double gas = gasEnergy, mx = velocity;
     };
+#ifdef OCTOII_CUDA
+    struct NoWorkspace {};
+    using Cell = std::conditional_t<n == 1, astro_cuda::SlabCell, HostCell>;
+    [[no_unique_address]] std::conditional_t<n == 1, astro_cuda::SlabWorkspace, NoWorkspace> work;
+#else
+    using Cell = HostCell;
+#endif
     static constexpr int index[]{0, 1, 4, 7, 9, 12, 16, 19, 23};
     std::vector<Cell> cells;
     Constants const constants = getCodeConstants();
@@ -73,7 +84,7 @@ struct Line : moment_pulse::Ring {
         ((gamma - 1) * constants.amu * heat);
 
     void append(double e) {
-        auto& u = cells.emplace_back().u;
+        auto &u = cells.emplace_back(Cell{{}, gasEnergy, velocity}).u;
         u[0] = e;
         if constexpr (n >= 2) u[2] = u[3] = e / 3;
         if constexpr (n == 4) {
@@ -167,6 +178,10 @@ struct Line : moment_pulse::Ring {
         }
         auto const outside = halo(job.active, first, last);
         if (!valid || cells.empty()) return valid;
+        bool batch = false;
+#ifdef OCTOII_CUDA
+        if constexpr (n == 1) batch = astro_cuda::enabled(cells.size());
+#endif
         State low = face(outside.plus, first.minus), plus = first.plus;
         std::size_t j = 0;
         for (auto const& [level, box] : owned) {
@@ -184,11 +199,20 @@ struct Line : moment_pulse::Ring {
                     else
                         cell.u[f] -= scale * (.5 * high[f] - .5 * low[f]);
                 }
-                if (!exchange(cell, dt)) return false;
+                if (!batch && !exchange(cell, dt)) return false;
                 low = high;
                 plus = right.plus;
             }
         }
+#ifdef OCTOII_CUDA
+        if constexpr (n == 1) {
+            if (batch && !work.exchange(cells, {constants.c, constants.amu, constants.kB,
+                    constants.aR, mu, gamma, ratio, dt, opacity})) {
+                for (auto &cell : cells)
+                    if (!exchange(cell, dt)) return false;
+            }
+        }
+#endif
         return true;
     }
 };
