@@ -580,7 +580,7 @@ void adaptiveMoments(Run const& run, std::string_view name) {
     adaptive_m1::Job const job{n, a.blockSize, name == "radiation_front", a.layout == "octree",
         a.threshold, ratio, run.finalTime, run.output ? run.outputEvery : 0, run.output && run.movieSlice,
         name == "radiation", name == "marshak", name == "su_olson",
-        name == "advected_pulse", name == "radiative_acoustic"};
+        name == "advected_pulse", name == "radiative_acoustic", adaptive_m1::flowFor(name)};
     job.check();
     constexpr int rank = adaptive_m1::momentOrder<U>;
     Setup const setup(name, rank, n);
@@ -616,11 +616,26 @@ void adaptiveMoments(Run const& run, std::string_view name) {
                     material += g[4];
                     mass += g[3];
                 }
-                if (!(std::abs(mass - initialMass) < 1.e-10 * initialMass))
+                // Per-area transfers become sums of coarse cell averages
+                // after dividing by the base cell width. Radiation carries
+                // R in the total, cancelling the 1/R in its transport.
+                auto const& [lo, hi] = rows.transfers;
+                long double const dx = length / n;
+                auto const net = [&](int k) { return (static_cast<long double>(lo[k]) + hi[k]) / dx; };
+                if (!(std::abs(mass - initialMass - net(2)) < 1.e-10L * std::max(mass, initialMass)))
                     throw std::runtime_error("Cartesian gas mass budget failed");
                 double const x = setup.origin;
-                finish(run, box, rows, step, initial * n * n, 0., ratio, {x, x, x}, &setup, rows.gas);
-                double const volume = length * length * length / n;
+                finish(run, box, rows, step, initial * n * n, (net(0) + net(1)) * n * n,
+                    ratio, {x, x, x}, &setup, rows.gas);
+                double const side = length / setup.lengthUnit;
+                double const volume = side * side * side / n;
+                if (job.physicalGas()) {
+                    auto const energy = [&](double v) { return double(v / dx * volume / setup.energyUnit); };
+                    auto const matter = [&](double v) { return double(v / dx * volume / setup.densityUnit); };
+                    std::printf("gas_left=%.17g gas_right=%.17g radiation_left=%.17g radiation_right=%.17g "
+                                "mass_left=%.17g mass_right=%.17g\n",
+                        energy(lo[0]), energy(hi[0]), energy(lo[1]), energy(hi[1]), matter(lo[2]), matter(hi[2]));
+                }
                 std::printf("initial_integral=%.17g material_integral=%.17g initial_mass=%.17g mass_integral=%.17g\n",
                     double(initial * volume / setup.energyUnit), double(material * volume / setup.energyUnit),
                     double(initialMass * volume / setup.densityUnit), double(mass * volume / setup.densityUnit));
@@ -664,17 +679,20 @@ void runVolumeRadiation(Run const& run) {
         if (run.name == "radiation_3d_m1" || run.name == "radiation_front_3d_m1" ||
             run.name == "gaussian_pulse_3d_m1" || run.name == "marshak_3d_m1" ||
             run.name == "su_olson_3d_m1" || run.name == "advected_pulse_3d_m1" ||
-            run.name == "radiative_acoustic_3d_m1")
+            run.name == "radiative_acoustic_3d_m1" || run.name == "pressure_tube_3d_m1" ||
+            run.name == "subcritical_shock_3d_m1" || run.name == "supercritical_shock_3d_m1")
             return volume::adaptiveMoments<volume::M1>(run, name);
         if (run.name == "radiation_3d_m2" || run.name == "radiation_front_3d_m2" ||
             run.name == "gaussian_pulse_3d_m2" || run.name == "marshak_3d_m2" ||
             run.name == "su_olson_3d_m2" || run.name == "advected_pulse_3d_m2" ||
-            run.name == "radiative_acoustic_3d_m2")
+            run.name == "radiative_acoustic_3d_m2" || run.name == "pressure_tube_3d_m2" ||
+            run.name == "subcritical_shock_3d_m2" || run.name == "supercritical_shock_3d_m2")
             return volume::adaptiveMoments<volume::M2>(run, name);
         if (run.name == "radiation_3d_m3" || run.name == "radiation_front_3d_m3" ||
             run.name == "gaussian_pulse_3d_m3" || run.name == "marshak_3d_m3" ||
             run.name == "su_olson_3d_m3" || run.name == "advected_pulse_3d_m3" ||
-            run.name == "radiative_acoustic_3d_m3")
+            run.name == "radiative_acoustic_3d_m3" || run.name == "pressure_tube_3d_m3" ||
+            run.name == "subcritical_shock_3d_m3" || run.name == "supercritical_shock_3d_m3")
             return volume::adaptiveMoments<volume::M3>(run, name);
     }
     auto const solve = [&]<class U>(int rank) {
