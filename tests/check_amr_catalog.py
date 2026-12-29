@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+import amr_catalog_radial
 import amr_catalog_walls
 
 
@@ -241,7 +242,7 @@ def check_equilibrium_sphere(records):
             check(f"problem={name} " in log and f"amr dimensions=1 layout={layout} " in log
                   and f"angular_degree={degree}" in log and float(fields["deposited"]) > 0
                   and abs(float(fields["energy_residual"])) < 1e-10, f"Wrong source budget for {alias}")
-    for prefix in ("radiating_blast", "ensman_heating_3d", "ensman_cooling_3d"):
+    for prefix in ("ensman_heating_3d", "ensman_cooling_3d"):
         check(not records[prefix + "_m1"]["distributed_amr"], f"Unexpected AMR route for {prefix}")
     base = ["--run.problem=equilibrium-sphere", "--amr.levels=1", "--amr.regridInterval=0"]
     invoke(*base, "--amr.subcycle=true", rejection="--amr.subcycle=false")
@@ -913,6 +914,7 @@ def main():
     check_advected_pulse(records)
     check_radiative_acoustic(records)
     amr_catalog_walls.check_slab(records, invoke, check)
+    amr_catalog_radial.check_blast(records, invoke, check)
     for prefix in ("ensman_heating", "ensman_cooling"):
         check_ensman(records, prefix)
     for degree in (1, 2, 3, 4):
