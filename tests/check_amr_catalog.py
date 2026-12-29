@@ -224,9 +224,10 @@ def check_volume_moment(records, prefix, degree):
     name = f"{prefix}_3d_m{degree}"
     row = records[name]
     exchange = prefix == "radiation"
-    width = 8 if exchange else 12 if prefix == "marshak" else 16
+    sphere = prefix == "emitting_sphere"
+    width = 8 if exchange or sphere else 12 if prefix == "marshak" else 16
     check(row["driver"] == "runVolumeRadiation" and row["default_order"] == 1
-          and row["default_width"] == width and not row["modes"]
+          and row["default_width"] == width and row["modes"] == (["opaque"] if sphere else [])
           and row["distributed_amr_layouts"] == ["patch", "octree"], f"Wrong capabilities for {name}")
     aliases = {f"{prefix}_m{degree}_3d"}
     if degree == 1:
@@ -249,13 +250,22 @@ def check_volume_moment(records, prefix, degree):
         args = {"run.problem": alias.replace("_", "-")}
         if i:
             args.update({"amr.layout": "octree", "amr.blockSize": 2, "radiation.clightRsla": 2, "run.finalTime": 0.12})
+        if sphere:
+            args["grid.cellsPerAxis"] = 12
+            if i:
+                args["run.mode"] = "opaque"
         log = run(**args)
-        check(f"problem={name} " in log and "width=24 order=1 " in log and f"volume_m{degree} " in log
+        check(f"problem={name} " in log and f"width={12 if sphere else 24} order=1 " in log and f"volume_m{degree} " in log
               and "backend=cpu" in log and "radiation_integral=" in log, f"Wrong AMR route for {alias}")
         if prefix == "marshak":
             fields = dict(word.split("=", 1) for word in log.split() if "=" in word)
             check(float(fields["boundary_left"]) > 0 and float(fields["material_integral"]) > 1e-12,
                   f"Missing physical wall heating for {name}")
+        if sphere:
+            fields = dict(word.split("=", 1) for word in log.split() if "=" in word)
+            total = args.get("radiation.clightRsla", 1) * float(fields["radiation_integral"])
+            check(total > 0 and abs(total + float(fields["escape_integral"]) -
+                                    float(fields["source_integral"])) < 1e-8, f"Wrong source budget for {name}")
         if prefix == "su_olson":
             fields = dict(word.split("=", 1) for word in log.split() if "=" in word)
             expected = 450 * args.get("run.finalTime", flags["run.finalTime"])
@@ -699,7 +709,7 @@ def main():
         check_marshak(records, degree)
     for degree in (2, 3, 4):
         check_axial_gaussian(records, degree)
-    for prefix in ("gaussian_pulse", "radiation_front", "radiation", "marshak", "su_olson"):
+    for prefix in ("gaussian_pulse", "radiation_front", "radiation", "marshak", "su_olson", "emitting_sphere"):
         for degree in (1, 2, 3):
             check_volume_moment(records, prefix, degree)
     check_fixed_pn(records, "gaussian_pulse_p1")
