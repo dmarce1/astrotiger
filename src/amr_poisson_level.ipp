@@ -135,8 +135,8 @@ struct Level {
 
     // One pass serves both restriction and the final residual check.
     // The sum may continue a preceding slab's serial floating-point fold.
-    template <bool isolated>
-    double residual(Write coarse = {}, double sum = 0.) const {
+    template <bool isolated, bool sourceOnly = false>
+    double residual(Write coarse = {}, double sum = 0., double limit = 0.) const {
         int const n = slabs.n;
         auto const restrictRows = [&](int pair, int begin, int end) {
             int const i = 2 * pair;
@@ -148,11 +148,14 @@ struct Level {
                         for (int b = j; b < j + 2; ++b) {
                             for (int c = k; c < k + 2; ++c) {
                                 auto const p = at(a, b, c);
-                                double const defect = stencil<isolated>(a, b, c, p) - 6 * phi[p];
-                                if (coarse.empty()) {
-                                    sum += defect * defect;
+                                if constexpr (sourceOnly) {
+                                    block += rhs[p - plane];
                                 } else {
-                                    block += defect;
+                                    double const defect = stencil<isolated>(a, b, c, p) - 6 * phi[p];
+                                    if (coarse.empty())
+                                        sum += defect * defect;
+                                    else
+                                        block += defect;
                                 }
                             }
                         }
@@ -165,15 +168,26 @@ struct Level {
         };
         if (coarse.empty()) {
             // The norm is an ordered scalar fold, even with multiple workers.
-            for (int i = 0; i < x.size(); i += 2)
-                restrictRows(i / 2, 0, n);
+            for (int i = 0; i < x.size(); i += 2) {
+                if (!limit) {
+                    restrictRows(i / 2, 0, n);
+                    continue;
+                }
+                // A prefix can prove failure only. Finish every candidate
+                // success in order and keep the original sqrt comparison.
+                for (int j = 0; j < n; j += 8) {
+                    restrictRows(i / 2, j, std::min(j + 8, n));
+                    if (std::sqrt(sum) > limit)
+                        return sum;
+                }
+            }
         } else {
             rows<2>(x.size() / 2, restrictRows);
         }
         return sum;
     }
 
-    template <bool isolated>
+    template <bool isolated, bool physical = false>
     void prolong(Read v, double factor) {
         int const n = slabs.n, m = n / 2;
         // The coarse slice includes one ghost on either side. Correct
@@ -194,6 +208,19 @@ struct Level {
                 auto const xy = [&](int k) {
                     auto const get = [&](int u, int w) {
                         if constexpr (isolated) {
+                            if constexpr (physical) {
+                                // Extrapolate the full field tangentially
+                                // without requesting additional face data.
+                                auto const line = [&](int y) {
+                                    auto const row = v.data() + (size_t(u) * m + y) * m;
+                                    if (k < 0) return 2 * row[0] - row[1];
+                                    if (k >= m) return 2 * row[m - 1] - row[m - 2];
+                                    return row[k];
+                                };
+                                if (w < 0) return 2 * line(0) - line(1);
+                                if (w >= m) return 2 * line(m - 1) - line(m - 2);
+                                return line(w);
+                            }
                             auto value = v[(size_t(u) * m + std::clamp(w, 0, m - 1)) * m +
                                 std::clamp(k, 0, m - 1)];
                             if (w < 0 || w >= m)
