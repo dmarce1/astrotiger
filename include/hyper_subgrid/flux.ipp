@@ -138,7 +138,7 @@
             projectFlux(left, right, dim, leftCell, shocks.template face<V>(leftCell, dim));
         } else if constexpr (kMHD) {
             projectFlux(left, right, dim, leftCell, cleaningSpeed_);
-        } else if constexpr (useMomentLimiter) {
+        } else if constexpr (patchFlux) {
             projectEulerFlux<kDimensionCount - 1>(left, right, dim, leftCell);
         } else {
             projectFlux(left, right, dim, leftCell, faceData...);

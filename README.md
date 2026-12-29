@@ -917,6 +917,29 @@ The default spatial discretization is modal DG. Select [nodal DG with cubic
 density bounds](#nodal-euler) with `--hydro.reconstruction=nodal` or
 [finite-volume WENO](WENO.md) with `--hydro.reconstruction=weno`.
 
+Newtonian modal DG uses the same hierarchical moment limiter with ideal gas
+and Helmholtz, on uniform grids and AMR patches. Each cell freezes the
+[primitive jump transform](include/primitive_jumps.hpp) at its mean velocity
+`v`. It limits density, `dm - v dρ`, `dE - v·dm + |v|² dρ/2` and, when
+present, the dual-energy tracer. This uses the thermal energy jump even
+when the tracer supplies the pressure. The transform needs no EOS inversion.
+The sweep starts at the highest total degree and descends for each primitive
+component only when that component changed above roundoff at the previous
+degree. A flagged cell can retain higher modes. Only nonconstant modes
+receive corrections.
+
+By default `--hydro.fuShuThreshold=0` runs the sweep in every cell.
+A positive value enables the modified Fu–Shu detector
+([Kochi & Ramakrishna, Eqs. 9–11](https://arxiv.org/html/2309.11973v2)).
+For density and total energy separately, extrapolate the cell polynomial
+into each face neighbor and sum the absolute differences from the neighbor
+means. Run the sweep if either sum exceeds the threshold times the largest
+absolute mean of that field across the cell and its face neighbors. For
+example, `--hydro.fuShuThreshold=0.03` tests a dimensionless threshold of
+0.03. The [paired benchmark](benchmark/dg_limiters/README.md) describes
+the limitations of this choice. Positivity, EOS recovery and applicable
+moment conservation corrections still run with the detector enabled.
+
 The default Newtonian mode uses the HLLC Euler solver with γ = 5/3. Sod places the
 two jumps at x = 1/4 and 3/4. The cylindrical Sedov blast follows
 [Bauer §6.6.3](https://www.imprs-hd.mpg.de/66114/thesis_bauer.pdf#page=140).
@@ -1044,9 +1067,10 @@ upwind flux. If the contact falls outside the two waves or its pressure is
 nonpositive or nonfinite, that face point falls back to HLL.
 
 Each DG derivative shares pressure and sound
-speed across volume and face fluxes at each Lobatto point. The component
-limiter drops nonconstant modes in cells with invalid flux nodes. An invalid
-stage mean triggers a smaller step. This checks the sampled nodes only.
+speed across volume and face fluxes at each Lobatto point. After the
+primitive jump limiter, cells with invalid flux nodes drop their nonconstant
+modes. An invalid stage mean triggers a smaller step. This checks the
+sampled nodes only.
 
 Snapshots and checkpoints use the prefix `helmholtz_<problem>`. Restart
 with the same EOS, composition and unit scales. The HDF5 reader verifies
@@ -3019,9 +3043,8 @@ The predictor check adapts the quadrature-based scaling in
 [Felton et al., Algorithm 1](https://arxiv.org/pdf/1806.06756#page=17) to
 the dual-energy positivity conditions.
 
-The patch solver and the uniform ADER driver use a hierarchical primitive
-moment limiter. Uniform RK retains the characteristic limiter. The smooth
-hydro MMS study runs without spatial limiting for both integrators.
+RK and ADER use the same [Newtonian moment limiter](#hydrodynamics).
+The smooth hydro MMS study runs without spatial limiting for both integrators.
 Standalone `mms_convergence` uses `--integrator=ader` for ADER, supports
 widths through 64 and requires distinct minimum and maximum widths for `--check`.
 See the [hydro benchmarks](benchmark/hydro_comparison.md) for the historical
@@ -4318,7 +4341,7 @@ The two existing switches control separate decisions.
 
 * `--hydro.dualEnergy.pressureSwitch=0.001` selects `p = (gamma - 1) tau^gamma`
   when `r <= hydro.dualEnergy.pressureSwitch * eg`. Otherwise the pressure is
-  `(gamma - 1) r`. Fluxes, signal speeds and characteristic limiting use
+  `(gamma - 1) r`. Fluxes and signal speeds use
   this same choice independently at each state.
 * `--hydro.dualEnergy.updateSwitch=0.1` replaces the advected tracer with
   `r^(1/gamma)` where `r > hydro.dualEnergy.updateSwitch * Emax` at the end of
@@ -4335,7 +4358,7 @@ recovered pressure at a point. The energy branch uses a positive residual
 and the tracer branch uses the positive quantity `tau^gamma`. Requiring
 `r > 0` everywhere would interfere with the tracer in cold, fast flow.
 
-After characteristic limiting, compute the [minimum Bernstein coefficient](#minimum-only-bernstein-kernels)
+After the spatial limiter, compute the [minimum Bernstein coefficient](#minimum-only-bernstein-kernels)
 of each of these three scalar polynomials. For DG order `N` the
 Bernstein degree is `N-1` per axis, giving `N^D` controls in
 `D` dimensions. The basis is nonnegative and sums to one, so each polynomial
@@ -4364,14 +4387,14 @@ They use a finite-volume reference state for density and pressure.
 Here the reference is the cell mean and only density gets the larger margin.
 The same scaling applies after coarsening and to interpolated RK traces
 during subcycling. If a density control falls below the original roundoff
-margin, the patch limiter still keeps only the cell means.
+margin, the Newtonian DG limiter keeps only the cell means.
 
 The hydro driver calls `applyLimiter()` after initialization and
 `advanceHydro(time, finalTime)` for each step. The latter returns the
 accepted step size. An invalid initial mean is an error. If an RK stage
 or the final combination produces a nonpositive mean, restart from the
 saved state with half the time step. This also covers order 1. The smooth
-manufactured solution bypasses characteristic limiting and keeps the M1 checks.
+manufactured solution bypasses spatial limiting and keeps the M1 checks.
 
 ### Whole-cell M1 realizability
 

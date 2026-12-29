@@ -243,6 +243,40 @@ TEST(Helmholtz, LimiterPreservesMeansAndGoodNeighbors) {
     EXPECT_THROW(grid.enforceRealizability(), std::runtime_error);
 }
 
+TEST(Helmholtz, LimitsPrimitiveJumpsAndChecksRecoveryInSmoothCells) {
+    using State = HelmholtzState<double, 1>;
+    auto const mean = State::fromPrimitive(1., {1.}, 1.);
+    double const saved = getOptions().hydro.fuShuThreshold;
+    for (double threshold : {0., .03}) {
+        globalOptions.hydro.fuShuThreshold = threshold;
+        HyperSubgrid<double, 1, 9, 2, Rk2Stage2<double>, HelmholtzState> grid;
+        auto &u = grid.prepareStage(0);
+        for (int f = 0; f < State::fieldCount(); ++f) u[f][0] = mean[f];
+        // At v=1 only the velocity jump is supported. Conserved minmod
+        // would retain the original momentum and total energy slopes.
+        for (int s : {-1, 1}) {
+            u[0][0][2 + s] += s / 8.;
+            u[2][0][2 + s] += s / 8.;
+        }
+        u[0][1][2] = 3. / 32;
+        u[1][1][2] = 1. / 16;
+        u[2][1][2] = 5. / 64;
+        // Momentum alone does not flag a density or total energy jump.
+        // The small perturbation is physical but the large one fails the EOS.
+        u[0][1][5] = 1. / 32;
+        u[0][1][7] = 10.;
+        grid.applyLimiter();
+        EXPECT_EQ(u[0][1][2], 1. / 32);
+        EXPECT_EQ(u[1][1][2], 0.);
+        EXPECT_EQ(u[2][1][2], 1. / 32);
+        EXPECT_EQ(u[0][1][5], threshold > 0 ? 1. / 32 : 0.);
+        EXPECT_EQ(u[0][1][7], 0.);
+        for (int f = 0; f < State::fieldCount(); ++f)
+            for (int i : {2, 5, 7}) EXPECT_EQ(u[f][0][i], mean[f]);
+    }
+    globalOptions.hydro.fuShuThreshold = saved;
+}
+
 // Check every component of a two-dimensional update against a scalar face
 // calculation. Include both periodic seams and a partial SIMD pack.
 void checkFluxes() {
