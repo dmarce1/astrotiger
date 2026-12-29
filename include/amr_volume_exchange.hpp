@@ -54,19 +54,19 @@ void exchange(U& u, Gas& g, Setup const& p, Opacities opacity, double dt, double
 
 namespace adaptive_m1 {
 
-// No gas fluxes in Material::exchange. Keep both material buffers local
-// and co-locate each gas solve with the transported radiation state.
+// Each owner co-locates gas and radiation. Only Material::hydro
+// exchanges gas across faces, in the same packets as the moments.
 template <class U>
 class MovingGas {
     struct Entry {
         U input;
-        Gas const* prior = nullptr;
+        Gas inputGas;
         U const* solved;
-        Gas const* result;
+        Gas const* result = nullptr;
     };
     std::vector<Entry> columns_;
     std::vector<std::size_t> offset_;
-    std::vector<Gas> state_, trial_;
+    std::vector<Gas> state_, trial_, ghosts_;
 
     static bool same(auto const& a, auto const& b) {
         return std::memcmp(a.data(), b.data(), sizeof(double) * a.size()) == 0;
@@ -75,15 +75,17 @@ class MovingGas {
 public:
     Setup const setup;
 
-    explicit MovingGas(Setup&& base, auto const& mesh, auto const& local)
+    explicit MovingGas(Setup&& base, auto const& mesh, auto const& local, auto const& imports)
       : columns_(3 * base.width)
       , offset_(mesh.size())
       , setup(std::move(base)) {
-        std::size_t count = 0;
+        std::size_t count = 0, remote = 0;
         for (int p = 0; p < int(mesh.size()); ++p) {
-            offset_[p] = count;
+            offset_[p] = local(p) ? count : remote;
             if (local(p)) count += mesh[p].box.volume();
+            else if (setup.material == Material::hydro) remote += imports(p);
         }
+        ghosts_.resize(remote);
         state_.resize(count);
         trial_.resize(count);
     }
@@ -97,13 +99,68 @@ public:
 
     Gas const& at(int p, std::size_t i) const { return state_[offset_[p] + i]; }
 
+    bool valid(Gas const& g) const {
+        if (setup.material != Material::hydro) return physical(g);
+        return g[3] > 0 && g[5] > 0 && std::ranges::all_of(g, [](double x) { return std::isfinite(x); }) &&
+            g.energyResidual(1 / g[3]) > 0 && g.getPressure() > 0;
+    }
+
+    // Join the existing trial vote for CFL and halo selection. Do
+    // not publish either decision until all owners accept the step.
+    double speed(bool& transverse) const {
+        double result = 0;
+        for (auto const& g : trial_) {
+            transverse |= g[1] != 0 || g[2] != 0 || std::signbit(g[1]) || std::signbit(g[2]);
+            double const v = std::max({std::abs(g[0]), std::abs(g[1]), std::abs(g[2])}) / g[3];
+            result = std::max(result, v + std::sqrt(setup.gamma * g.getPressure() / g[3]));
+        }
+        return result;
+    }
+
+    void halo(int p, int i, bool owned, bool compact, auto const& transfer) {
+        auto& g = (owned ? state_ : ghosts_)[offset_[p] + i];
+        if (!compact) {
+            for (auto& v : g) transfer(v);
+        } else {
+            if (!owned) g[1] = g[2] = 0;
+            for (int f : {0, 3, 4, 5}) transfer(g[f]);
+        }
+    }
+
+    bool validGhosts() const {
+        return std::ranges::all_of(ghosts_, [&](auto const& g) { return valid(g); });
+    }
+
+    // Both owners use the same oriented Riemann problem. Subtracting
+    // each side's own flux cancels over its closed surface, and leaves
+    // a constant state unchanged even at a split face.
+    double face(int p, int i, int q, int j, int axis, double left, double right, double spacing) {
+        auto const& a = (left ? state_ : ghosts_)[offset_[p] + i];
+        auto const& b = (right ? state_ : ghosts_)[offset_[q] + j];
+        if (a != b) {
+            auto const flux = solveRiemannProblem(a, b, axis);
+            if (left) {
+                auto const f = a.flux(axis);
+                auto& u = trial_[offset_[p] + i];
+                for (int k = 0; k < Gas::kFields; ++k) u[k] -= left * (flux[k] - f[k]);
+            }
+            if (right) {
+                auto const f = b.flux(axis);
+                auto& u = trial_[offset_[q] + j];
+                for (int k = 0; k < Gas::kFields; ++k) u[k] += right * (flux[k] - f[k]);
+            }
+        }
+        return spacing * std::min(setup.opacity(a[3]).chi, setup.opacity(b[3]).chi);
+    }
+
     bool initialize(int p, std::size_t i, Gas const& g) {
         trial_[offset_[p] + i] = g;
-        return physical(g);
+        return valid(g);
     }
 
     void begin() {
-        for (auto& entry : columns_) entry.prior = nullptr;
+        if (setup.material == Material::hydro) trial_ = state_;
+        for (auto& entry : columns_) entry.result = nullptr;
     }
 
     // The native uniform update reuses equal transverse solves. Here a
@@ -111,18 +168,18 @@ public:
     // The first solved cell remains in the trial buffers until the vote.
     void apply(int p, std::size_t i, int key, U& u, double dt, double ratio) {
         auto& entry = columns_[key];
-        auto const& prior = at(p, i);
         auto& g = trial_[offset_[p] + i];
-        if (entry.prior && same(*entry.prior, prior) && same(entry.input, u)) {
+        if (setup.material != Material::hydro) g = at(p, i);
+        if (entry.result && same(entry.inputGas, g) && same(entry.input, u)) {
             g = *entry.result;
             u = *entry.solved;
             return;
         }
         entry.input = u;
-        g = prior;
+        if (!valid(g)) throw std::domain_error("Invalid transported gas");
+        entry.inputGas = g;
         exchange(u, g, setup, setup.opacity(g[3]), dt, ratio);
-        if (!physical(g)) throw std::domain_error("Invalid gas after Cartesian radiation exchange");
-        entry.prior = &prior;
+        if (!valid(g)) throw std::domain_error("Invalid gas after Cartesian radiation exchange");
         entry.result = &g;
         entry.solved = &u;
     }
