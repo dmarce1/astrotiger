@@ -326,6 +326,12 @@ void writeCornerSeed(int id) {
 }
 
 void chainTests(std::string const &mode) {
+    if (mode == "damage" && d::sites() == 1) {
+        auto const *source = std::getenv("OCTOII_GROUP_SOURCE");
+        require(source && std::filesystem::copy_file(source, "copy.h5"), "missing checkpoint copy");
+        corrupt("copy.h5", Damage::heat);
+        return;
+    }
     for (int id : {1, wallCase}) {
         if (mode == "cli" && d::sites() == 1) writeCornerSeed(id);
         else if (mode == "seed" && d::sites() == 1) chainCase(id, 0, 3);
