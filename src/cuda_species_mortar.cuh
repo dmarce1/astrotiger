@@ -33,10 +33,12 @@ __device__ double mixtureMass(Basis<D> const &b, double const *mass, int t) {
     return value;
 }
 
-// Cap per-block shared storage at 12 KiB. Check before multiplying so
-// the scratch calculation is safe even for very large compositions.
+// The 64-node 3D ADER faces can use up to 48 KiB per block (96 species).
+// Keep the 12 KiB cap for smaller faces. Divide before multiplying by
+// the species count so very large compositions safely fall back to streaming.
 __host__ __device__ constexpr bool cacheMixture(int nodes, int count) {
-    return count <= 1536 / nodes;
+    int const kib = nodes == Basis<3>::nodes ? 48 : 12;
+    return count <= kib * 1024 / int(sizeof(double)) / nodes;
 }
 
 constexpr std::size_t mixtureScratch(int nodes, int count) {
