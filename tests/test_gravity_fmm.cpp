@@ -2,12 +2,14 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <numbers>
 #include <stdexcept>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include "../src/gravity_fmm_isolated.hpp"
 #include "gravity.hpp"
 #include "gravity_problem.hpp"
 
@@ -134,6 +136,48 @@ void checkPair(int dimensions, Boundary boundary, int n, FmmOptions fmm = {}) {
     EXPECT_EQ(potential(solver, c), 0);
     EXPECT_EQ(potential(solver, cell(-2, 1, 0)), 0);
 }
+
+#if defined(__AVX512F__) || defined(__AVX2__)
+TEST(GravityFmm, IsolatedPacketPreservesSignsCutsAndRepeatedTargets) {
+    using namespace gravity::detail::fmm_kernel;
+    constexpr int count = 50;    // Degree six, including the two-coefficient tail.
+    using Tensor = std::array<double, count + 1>;
+    using Signs = std::array<std::int8_t, count + 1>;
+    struct Pair {
+        Tensor const* input;
+        Signs const* sign;
+        Tensor* output;
+    };
+    struct {
+        Lane source[count], part[count];
+    } work{};
+    Pair pairs[lanes];
+    Signs sign[lanes]{};
+    Tensor input[lanes]{}, actual[2]{}, expected[2]{};
+    for (int k = 0; k < lanes; ++k) {
+        int const target = k < 3 ? 0 : 1;
+        pairs[k] = {&input[k], &sign[k], &actual[target]};
+        for (int i = 0; i < count; ++i) {
+            input[k][i] = 100 * k + i + 1;
+            sign[k][i] = ((i / (k + 1)) & 1) ? -1 : 1;
+        }
+        // The first three contributions to coefficient zero must add in order.
+        if (k < 3)
+            input[k][count - 1] = sign[k][count - 1] * (k == 1 ? 1. : (k == 0 ? 0x1p54 : -0x1p54));
+        for (int i = 0; i < count; ++i) {
+            int const j = count - 1 - i;
+            expected[target][i] += sign[k][i] * (sign[k][j] * input[k][j]);
+        }
+    }
+    actual[0][count] = expected[0][count] = 27;
+    isolatedPacket(count, pairs, work, [&] {
+        for (int i = 0; i < count; ++i)
+            work.part[i] += work.source[count - 1 - i];
+    });
+    EXPECT_EQ(actual[0], expected[0]);
+    EXPECT_EQ(actual[1], expected[1]);
+}
+#endif
 
 TEST(GravityFmm, IsolatedSignedPairAndGhosts) {
     for (int dimensions : {2, 3})

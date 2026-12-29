@@ -15,6 +15,7 @@
 
 #include "gravity_boundary.hpp"
 #include "gravity_fmm_kernels.hpp"
+#include "gravity_fmm_isolated.hpp"
 
 namespace gravity::detail {
 namespace {
@@ -784,7 +785,10 @@ namespace {
 
         // Compact active pairs from all reflections sharing one Green tensor.
         // A signed box with vanishing monopole can still have higher moments.
-        void sparseM2L(Level const& level, Index const* target, unsigned valid, Tensor* field) const
+        // On a full isolated level only the physical boundary clips sources.
+        // Preserve reflection order, packet boundaries and the scalar tail.
+        template <bool denseIsolated>
+        void pairM2L(Level const& level, Index const* target, unsigned valid, Tensor* field) const
             requires(D == 3)
         {
             for (std::size_t k = 0; k < table.reflections.size(); ++k) {
@@ -797,11 +801,16 @@ namespace {
                         int const mask = std::countr_zero(m) ^ c;
                         auto const delta = Geometry::reflect(distance, mask);
                         auto const s = sourceBox(level, target[c] - delta);
-                        if (s == level.active.size() || !level.active[s])
+                        if (s == level.active.size() || (!denseIsolated && !level.active[s]))
                             continue;
                         pairs[live++] = {&level.moments[s], &table.signs[mask], field + c};
                         if (live == lanes) {
-                            flush(orders[k], table.green[k], pairs, live);
+                            if constexpr (denseIsolated) {
+                                int const q = orders[k];
+                                fmm_kernel::isolatedPacket(Basis::count(q), pairs, *work,
+                                    [&] { packet(q, table.green[k], *work); });
+                            } else
+                                flush(orders[k], table.green[k], pairs, live);
                             live = 0;
                         }
                     }
@@ -847,8 +856,10 @@ namespace {
                     });
                     if (periodic && level.dense)
                         denseM2L(level, folded, target, field);
+                    else if (level.dense)
+                        pairM2L<true>(level, target, valid, field);
                     else
-                        sparseM2L(level, target, valid, field);
+                        pairM2L<false>(level, target, valid, field);
                     for (unsigned bits = valid; bits; bits &= bits - 1) {
                         int const c = std::countr_zero(bits);
                         downward(mesh, rho, depth + 1, target[c], field[c]);
