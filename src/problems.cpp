@@ -441,7 +441,8 @@ namespace {
         // Drivers without an explicit mode or distributed AMR entry point.
 #define LOCAL_DRIVER(fn) if (p.solve == fn) return {#fn}
         LOCAL_DRIVER(runDiffusion);
-        LOCAL_DRIVER(runEnsman);
+        if (p.solve == runEnsman)
+            return {"runEnsman", {}, detail::equilibriumFV(name) ? Route::radiationFV : Route::none};
         LOCAL_DRIVER(runFoCcz4);
         LOCAL_DRIVER(runGrhdPoisson);
         LOCAL_DRIVER(runKerrSchild);
@@ -753,7 +754,8 @@ void run(Options const& options) {
     } else if (adaptive && radiation) {
         detail::checkRadiationMode(options, residentFld, radiationFV ? problem->name : "");
         if (radiationFV) {
-            if (problem->solve == runVolumeRadiation || problem->solve == runLiteratureRadiation)
+            if (problem->solve == runVolumeRadiation || problem->solve == runLiteratureRadiation ||
+                problem->solve == runEnsman)
                 name = problem->name;
             detail::checkRadiationFV(name, options, problem->solve == runPn);
         }

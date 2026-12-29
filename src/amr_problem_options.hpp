@@ -73,7 +73,13 @@ inline bool marshakSlab(std::string_view name) {
     return name == "marshak" || name == "marshak_m2" || name == "marshak_m3" || name == "marshak_m4";
 }
 
+inline bool equilibriumFV(std::string_view name) {
+    return name == "equilibrium_sphere_m1" || name == "equilibrium_sphere_m2" || name == "equilibrium_sphere_m3";
+}
+
 inline bool literatureFV(std::string_view name) {
+    if (equilibriumFV(name))
+        return true;
     if (name == "emitting_sphere_m1" || name == "emitting_sphere_m2" || name == "emitting_sphere_m3")
         return true;
     return name == "su_olson_m1" || name == "su_olson_m2" || name == "su_olson_m3";

@@ -220,6 +220,33 @@ def check_sphere(records):
     invoke(*base, "--amr.subcycle=false", "--run.mode=thick", rejection="requires FV")
 
 
+def check_equilibrium_sphere(records):
+    for degree in (1, 2, 3):
+        name = f"equilibrium_sphere_m{degree}"
+        row = records[name]
+        check(row["driver"] == "runEnsman" and row["default_width"] == 64
+              and row["default_order"] == 1 and not row["modes"]
+              and row["distributed_amr_layouts"] == ["patch", "octree"], f"Wrong capabilities for {name}")
+        uniform = invoke("--run.problem=" + name, "--run.finalTime=0.001")
+        check("width=64 order=1 " in uniform and "diffusion_mean_abs_E=" in uniform
+              and "amr dimensions=" not in uniform, f"Lost uniform {name}")
+        for layout in ("patch", "octree"):
+            alias = "equilibrium-sphere" if degree == 1 and layout == "octree" else name.replace("_", "-")
+            log = invoke("--run.problem=" + alias, "--run.finalTime=0.055", "--grid.cellsPerAxis=12",
+                         "--amr.layout=" + layout, "--amr.levels=1", "--amr.threshold=0.2",
+                         "--amr.regridInterval=0", "--amr.subcycle=false")
+            fields = dict(word.split("=", 1) for word in log.split() if "=" in word)
+            check(f"problem={name} " in log and f"amr dimensions=1 layout={layout} " in log
+                  and f"angular_degree={degree}" in log and float(fields["deposited"]) > 0
+                  and abs(float(fields["energy_residual"])) < 1e-10, f"Wrong source budget for {alias}")
+    for prefix in ("ensman_heating", "ensman_cooling", "equilibrium_sphere_3d"):
+        check(not records[prefix + "_m1"]["distributed_amr"], f"Unexpected AMR route for {prefix}")
+    base = ["--run.problem=equilibrium-sphere", "--amr.levels=1", "--amr.regridInterval=0"]
+    invoke(*base, "--amr.subcycle=true", rejection="--amr.subcycle=false")
+    invoke(*base, "--amr.subcycle=false", "--grid.order=2", rejection="AMR requires grid.order=1")
+    invoke(*base, "--amr.subcycle=false", "--run.mode=opaque", rejection="requires FV")
+
+
 def check_volume_moment(records, prefix, degree):
     name = f"{prefix}_3d_m{degree}"
     row = records[name]
@@ -713,6 +740,7 @@ def main():
     check_gaussian_alias(records)
     check_su_olson(records)
     check_sphere(records)
+    check_equilibrium_sphere(records)
     for degree in (1, 2, 3, 4):
         check_exchange_slab(records, degree)
         check_marshak(records, degree)
