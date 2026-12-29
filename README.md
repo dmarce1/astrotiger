@@ -913,19 +913,20 @@ contribution to mean momentum is $\sum_i m_i p_i/L^3$.
 
 ### Hydrodynamics
 
-Use [finite-volume WENO](WENO.md) with `--hydro.reconstruction=weno`.
-The default spatial discretization is modal DG.
+The default spatial discretization is modal DG. Select [nodal DG with cubic
+density bounds](#nodal-euler) with `--hydro.reconstruction=nodal` or
+[finite-volume WENO](WENO.md) with `--hydro.reconstruction=weno`.
 
 The default Newtonian mode uses the HLLC Euler solver with γ = 5/3. Sod places the
 two jumps at x = 1/4 and 3/4. The cylindrical Sedov blast follows
 [Bauer §6.6.3](https://www.imprs-hd.mpg.de/66114/thesis_bauer.pdf#page=140).
 Four central cells share unit excess energy in a gas at rest with density
 1 and pressure 10⁻⁴. The end time keeps the shock away from the periodic
-edges. The [dual-energy limiter](#whole-cell-hydro-positivity) preserves
+edges. The modal [dual-energy limiter](#whole-cell-hydro-positivity) preserves
 cell averages and bounds density, total energy and entropy tracer throughout
 each cell.
 
-The limited ideal-gas DG solvers also [preserve the first mass moment and
+The limited modal ideal-gas DG solvers also [preserve the first mass moment and
 angular momentum](benchmark/euler_moments.md) on uniform grids and across
 AMR levels. The center of mass follows the integrated momentum of the gas.
 Both balances include numerical fluxes across the periodic seams, so neither
@@ -7332,9 +7333,53 @@ C++23 templates and do not measure their performance.
 | Ryzen 9 3900X | Buffer aliasing in [face kernels](benchmark/results/dg_face_restrict_3900x.csv) and [internal sweeps](benchmark/results/dg_internal_restrict_3900x.csv), [coefficient storage](benchmark/results/dg_constants_3900x.csv) |
 | Xeon Gold 5118 | [Bernstein minimum](benchmark/results/bernstein_minimum_mrcharlie.csv), [M1 minimum theta](benchmark/results/m1_theta_mrcharlie.csv) |
 
-## Experimental nodal hydro
+## Nodal Euler
 
-The standalone [subcell flux limiting experiment](benchmark/nodal_sod.md)
-compares collocated Lobatto DG, finite volume and two local blends on periodic
-Sod tubes. Build `nodal_sod` and `nodal_tests` separately. The normal
-`octoII` executable retains its existing limiter.
+Use the [SIMD nodal DG solver](include/nodal_simd.hpp) in the main Euler
+driver on a uniform periodic unit square with one HPX locality. For example,
+run the axis-aligned Sod tube with either integrator.
+
+```sh
+./build/octoII --run.problem=sod --hydro.reconstruction=nodal --output.enabled=false
+./build/octoII --run.problem=sod --hydro.reconstruction=nodal --hydro.integrator=ader
+```
+
+The four supported problems are `sod`, `sedov` (alias `blast`),
+`kelvin_helmholtz` and `gresho`. The default mesh has 64² elements.
+`--grid.cellsPerAxis` must be at least four, divisible by four for Sod
+and even for Sedov. Each element stores a cubic polynomial on 4 × 4
+Legendre–Gauss–Lobatto nodes (`--grid.order=4`, selected automatically).
+At an aligned jump each element starts with its own one-sided trace.
+This path uses a Newtonian ideal gas with γ = 5/3, without species,
+reactions, gravity or AMR.
+
+HLLC supplies shared element fluxes. The low-order update uses local
+Lax–Friedrichs fluxes inside each element. [Cubic density bounds](benchmark/nodal_bounds.md)
+limit conservative flux corrections using curvature along each nodal line.
+The solver checks positive nodal density, raw thermal pressure and entropy
+tracer. Positivity between nodes is not guaranteed. The tracer is advected
+conservatively, so the modal tracer reset (`hydro.dualEnergy.updateSwitch`)
+does not apply. Leave that setting at its default. The pressure recovery
+fraction `hydro.dualEnergy.pressureSwitch` must be in [0,1].
+The driver reports the limited and total internal face
+counts, positivity rescales, predictor fallbacks, step retries and minima
+over accepted stages.
+
+The default `rk` uses SSPRK(10,4) at full-step CFL 3/7 on the first
+cycle and 6/7 thereafter. `ader` uses a single full-step correction at
+CFL 1/7. Both shorten the last step to the requested end time and retry
+inadmissible updates at half the attempted step, up to 12 times.
+The [tilted Sod comparison](benchmark/nodal_cubic_ader.md) covers other
+CFL schedules and a different orientation of the jumps.
+
+The usual output intervals and filenames apply. Silo variables such as
+`rho_0` hold Lobatto-weighted cell means. HDF5 checkpoints retain all
+nodes, including both traces, in a dataset named for the problem. Resume
+with `--checkpoint.restart=FILE`, the same problem, nodal reconstruction,
+width and pressure switch. Modal and nodal checkpoints have distinct formats.
+
+The [standalone Sod comparison](benchmark/nodal_sod.md) remains available
+as `nodal_sod`. Build `nodal_tests` for the operator tests. With Python 3,
+build `octoII` and `check_nodal_output`, then run
+`ctest --test-dir build -R Problems.NodalEuler --output-on-failure`
+for the Python driver regression.

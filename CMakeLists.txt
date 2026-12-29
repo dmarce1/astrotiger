@@ -93,6 +93,7 @@ set(octoII_src
   src/main.cpp
   src/problems.cpp
   src/hydro_run.cpp
+  src/nodal_run.cpp
   src/amr_gravity.cpp
   src/amr_resident.cpp
   src/amr_gas.cpp
@@ -1680,6 +1681,15 @@ if(BUILD_TESTING)
   problem_test(AmrSubcycleWithoutLevels --run.problem=sod --amr.subcycle=true)
   set_tests_properties(Problems.AmrSubcycleWithoutLevels PROPERTIES WILL_FAIL TRUE)
   problem_test(AmrBlast --run.problem=sedov --amr.levels=2 --grid.cellsPerAxis=32 --run.finalTime=0.0001)
+  if(Python3_Interpreter_FOUND)
+    add_executable(check_nodal_output tests/check_nodal_output.cpp)
+    target_link_libraries(check_nodal_output PRIVATE grid_io)
+    add_test(NAME Problems.NodalEuler COMMAND ${Python3_EXECUTABLE} -B
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_nodal_driver.py
+      $<TARGET_FILE:octoII> $<TARGET_FILE:check_nodal_output>)
+    set_tests_properties(Problems.NodalEuler PROPERTIES TIMEOUT 180
+      ENVIRONMENT "OPENBLAS_NUM_THREADS=1;OMP_NUM_THREADS=1")
+  endif()
   foreach(method rk ader)
     problem_test(WenoCoupled_${method} --run.problem=radiation_hydro_3d --grid.cellsPerAxis=4
       --amr.levels=1 --amr.threshold=0.02 --amr.radiationLevels=0 --run.finalTime=0.001
