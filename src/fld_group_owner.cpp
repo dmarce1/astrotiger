@@ -98,7 +98,7 @@ Grid grid() {
 // the existing 16-bit patch coordinates. Equal extinction alone would miss
 // a difference in absorption, and thus a different material source.
 Description describe(Layout const &layout, int width, double length, GroupMedium const &m,
-    Options const &opts) {
+    Options const &opts, GroupAccuracy accuracy) {
     auto const &a = getOptions().amr;
     if (width < 4 || !std::has_single_bit(unsigned(width)) || a.levels < 0 || a.levels > detail::maxDepth ||
         !amr::fitsHierarchy<3>(width, a.levels) || layout.empty() || a.subcycle ||
@@ -131,6 +131,10 @@ Description describe(Layout const &layout, int width, double length, GroupMedium
     put(m.bands.size());
     for (auto v : {length, m.density, m.molecularWeight, m.gamma, m.lightRatio,
              opts.tolerance, opts.maxDiffusionLength, getUnits().code2cm(), cgs.c, cgs.aR, cgs.kB, cgs.amu}) put(v);
+    if (accuracy.relative) {
+        put(accuracy.relative);
+        put(accuracy.contrast);
+    }
     double lower = 0;
     for (auto const &g : m.bands) {
         if (!(g.upper > lower && energy(g.absorption) && energy(g.scattering) &&
@@ -152,6 +156,39 @@ Description describe(Layout const &layout, int width, double length, GroupMedium
     return data;
 }
 
+// A = V + L, with cell volume V and nonnegative face conductances in
+// the graph Laplacian L. At an extremum |error| <= max_i |r_i|/V_i.
+// The discrete minimum principle bounds the solution below by min(input).
+// The solver reports ||r||_(1/V) / ||input||_V, so multiply by
+// sqrt(sum V / min V) * max(input)/min(input) for a relative estimate.
+// See Barrett et al., Templates §4.2 and Droniou, arXiv:1407.1567.
+// The estimate excludes roundoff in residual evaluation and output scaling.
+struct AccuracyPlan {
+    double factor = 0., tolerance;
+    GroupAccuracy request;
+
+    AccuracyPlan(Layout const &mesh, int width, Options opts, GroupAccuracy control)
+      : tolerance(opts.tolerance), request(control) {
+        if (!control.relative && control.contrast == 1.) return;
+        if (!(positive(control.relative) && control.relative < 1 &&
+                std::isfinite(control.contrast) && control.contrast >= 1 &&
+                tolerance > 0 && tolerance < 1))
+            throw std::invalid_argument("Invalid FLD pointwise controls");
+        int finest = 0;
+        for (auto const &patch : mesh) finest = std::max(finest, patch.level);
+        double const n = double(width) * amr::refinementPower(finest);
+        factor = n * std::sqrt(n);
+        tolerance = std::min(tolerance, control.relative / factor / control.contrast);
+        if (tolerance < std::numeric_limits<double>::epsilon())
+            throw std::invalid_argument("FLD pointwise budget below working precision");
+    }
+
+    Options solver(Options opts) const {
+        opts.tolerance = tolerance;
+        return opts;
+    }
+};
+
 }    // namespace
 
 struct GroupOwner::Impl {
@@ -165,6 +202,7 @@ struct GroupOwner::Impl {
     amr::RegridSchedule const schedule{getOptions().amr, 0};
     bool pending = false;
     std::size_t oldBytes = 0, oldPackets = 0;
+    AccuracyPlan const accuracy;
     Composite rows;
     std::size_t const stride;
     double const density, mu, gamma, ratio, speed;
@@ -182,9 +220,10 @@ struct GroupOwner::Impl {
     std::vector<radiation::FrequencyGroup> scattering;
 
     Impl(Layout mesh, int width, double length, GroupMedium const &m,
-        Initial const *initial, Options opts, std::vector<double> data = {})
+        Initial const *initial, Options opts, GroupAccuracy control, std::vector<double> data = {})
       : layout(std::move(mesh)), width(width), length(length), options(opts),
-        rows(layout, width, length, true, opts), stride(m.bands.size() + 1),
+        accuracy(layout, width, opts, control), rows(layout, width, length, true, accuracy.solver(opts)),
+        stride(m.bands.size() + 1),
         density(m.density), mu(m.molecularWeight), gamma(m.gamma),
         ratio(m.lightRatio), speed(getCodeConstants().c), values(std::move(data)) {
         extinction.reserve(m.bands.size());
@@ -247,12 +286,12 @@ struct GroupOwner::Impl {
 };
 
 GroupOwner::GroupOwner(Layout const &layout, int width, double length, GroupMedium medium,
-    Initial const &initial, Options options) {
+    Initial const &initial, Options options, GroupAccuracy control) {
     Description description;
     std::exception_ptr failure;
     try {
-        description = describe(layout, width, length, medium, options);
-        state_ = std::make_unique<Impl>(layout, width, length, medium, &initial, options);
+        description = describe(layout, width, length, medium, options, control);
+        state_ = std::make_unique<Impl>(layout, width, length, medium, &initial, options, control);
         if (d::sites() > 1) state_->setupBytes = description.size() * sizeof(description.front());
     } catch (...) {
         failure = std::current_exception();
@@ -287,11 +326,13 @@ int GroupOwner::untilRegrid() const {
 
 void GroupOwner::finishRegrid() { state_->pending = false; }
 
+double GroupOwner::solverTolerance() const { return state_->accuracy.tolerance; }
+
 GroupSetup GroupOwner::setup() const {
     auto const &s = *state_;
     GroupMedium const medium{s.exchange ? s.exchange->groups() :
         std::span<radiation::FrequencyGroup const>(s.scattering), s.density, s.mu, s.gamma, s.ratio};
-    return {s.width, s.length, medium, s.options};
+    return {s.width, s.length, medium, s.options, s.accuracy.request};
 }
 
 // Local construction only. Both loading and regridding retain a fully
@@ -299,7 +340,7 @@ GroupSetup GroupOwner::setup() const {
 std::unique_ptr<GroupOwner> GroupOwner::restored(GroupSetup const &s, Layout layout,
     std::vector<double> data, double time, std::size_t steps, bool pending) {
     auto candidate = std::make_unique<Impl>(std::move(layout), s.width, s.length, s.medium,
-        nullptr, s.options, std::move(data));
+        nullptr, s.options, s.accuracy, std::move(data));
     candidate->steps = steps;
     candidate->time = time;
     candidate->pending = pending;
@@ -346,7 +387,10 @@ GroupBatch GroupOwner::advance(double dt, int count, Review const &review) {
     // step must remain writable, including a direct fixed-step batch.
     if (currentGrid() && positive(dt) && count > 0 && count <= untilRegrid() &&
         std::size_t(count) < std::numeric_limits<std::size_t>::max() - s.steps)
-        request = {std::bit_cast<std::uint64_t>(dt), 2u * unsigned(count) + bool(review),
+        // Reject a mix of checked and unchecked calls before either can
+        // reach the extra scatter-only vote. count uses at most 31 bits.
+        request = {std::bit_cast<std::uint64_t>(dt),
+            (std::uint64_t(s.accuracy.request.relative > 0) << 32) | (2u * unsigned(count) + bool(review)),
             s.steps, std::bit_cast<std::uint64_t>(s.time)};
     if (!agree(request)) throw std::invalid_argument("Invalid multigroup FLD interval");
 
@@ -370,9 +414,21 @@ void GroupOwner::interval(double maxDt, int limit, double end, GroupStepReview c
         if (!(std::isfinite(next) && next > s.time)) throw std::runtime_error("FLD clock stalled");
         // Composite may finish one group before a later group fails.
         // Retain the old state even in the pure scattering case.
-        std::copy(s.values.begin(), s.values.end(), s.trial.begin());
+        bool const check = s.accuracy.request.relative > 0;
+        double hi = 0., lo = std::numeric_limits<double>::max();
+        if (check) {
+            for (std::size_t j = 0; j < s.values.size(); j += s.stride) {
+                for (std::size_t g = j; g < j + s.stride - 1; ++g) {
+                    double const x = s.values[g];
+                    hi = std::max(hi, x);
+                    lo = std::min(lo, x);
+                    s.trial[g] = x;
+                }
+                s.trial[j + s.stride - 1] = s.values[j + s.stride - 1];
+            }
+        } else std::copy(s.values.begin(), s.values.end(), s.trial.begin());
         auto const result = s.rows.advance(s.trial, s.extinction, travel);
-        if (s.exchange || review) {
+        if (s.exchange || review || check) {
             std::exception_ptr failure;
             bool accepted = true;
             try {
@@ -381,9 +437,21 @@ void GroupOwner::interval(double maxDt, int limit, double end, GroupStepReview c
             } catch (...) {
                 failure = std::current_exception();
             }
-            if (d::maximum({double(failure || !accepted), 0., 0., 0.})[0]) {
+            // Reuse the material vote. Only a purely scattering run
+            // without a review needs an additional reduction.
+            auto const vote = d::maximum({double(failure || !accepted), hi, check ? -lo : 0., 0.});
+            if (vote[0]) {
                 if (failure) std::rethrow_exception(failure);
                 throw std::runtime_error("Multigroup FLD step rejected");
+            }
+            if (check) {
+                if (!(vote[2] < 0.))
+                    throw std::runtime_error("FLD pointwise check requires positive input");
+                long double const estimate = static_cast<long double>(result.relativeResidual) *
+                    s.accuracy.factor * vote[1] / -vote[2];
+                if (!(estimate <= s.accuracy.request.relative))
+                    throw std::runtime_error("FLD pointwise budget exceeded");
+                batch.pointwiseEstimate = std::max(batch.pointwiseEstimate, double(estimate));
             }
         }
         s.trial.swap(s.values);
