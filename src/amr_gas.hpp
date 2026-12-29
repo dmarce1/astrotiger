@@ -91,7 +91,10 @@ public:
     using Totals = std::array<double, dimensions + 2>;
     Totals totals() const;
     double densityError(double time) const;
-    Result advance(double time, double end, int cycles, double length, double constant, bool binding);
+    Result advance(double time, double end, int cycles, double length, double constant, bool binding,
+        Layout *shadowLayout = nullptr);
+    bool applyTaggedLayout(Layout const &next, Result *refresh = nullptr, double time = 0,
+        double length = 0, double constant = 0);
     bool adapt(double threshold, Result *refresh = nullptr, double time = 0,
         double length = 0, double constant = 0);
     void report() const;

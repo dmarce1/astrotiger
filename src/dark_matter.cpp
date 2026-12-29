@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <span>
 #include <stdexcept>
 
@@ -75,7 +76,8 @@ double Particles::stepLimit(double constant, double a) const {
     return detail::stepLimit(constant, a, width_, length_, peak_, maxSpeed_, maxForce_);
 }
 
-void Particles::kickDrift(gravity::Solver const &field, double kick, double drift) {
+void Particles::kickDrift(gravity::Solver const &field, double kick, double drift,
+    lightcone::Shell const *shell) {
     if (!std::isfinite(kick) || !std::isfinite(drift)) {
         throw std::invalid_argument("Nonfinite dark matter kick or drift");
     }
@@ -84,7 +86,7 @@ void Particles::kickDrift(gravity::Solver const &field, double kick, double drif
     for (auto particle : rows()) {
         auto const g = correction_.apply(
             particle.position, cloud.acceleration(field, particle.position));
-        detail::kickDrift(particle, g, kick, drift, length_);
+        detail::kickDrift(particle, g, kick, drift, length_, shell);
     }
 }
 
@@ -127,7 +129,8 @@ void Evolution::solve(double kick) {
 }
 
 double Evolution::advance(
-    cosmology::ScaleFactor const &scale, cosmology::State &state, double remaining) {
+    cosmology::ScaleFactor const &scale, cosmology::State &state, double remaining,
+    lightcone::View *view) {
     if (!(remaining > 0 && std::isfinite(remaining))) {
         throw std::invalid_argument("Expected a finite positive dark matter time interval");
     }
@@ -138,7 +141,8 @@ double Evolution::advance(
     // Split at the physical midpoint. In an evolving background the two
     // conformal kick integrals generally differ.
     double const first = scale.advance(state, 0.5 * step.physical).conformal;
-    particles_.kickDrift(field_, first, step.supercomoving);
+    auto const shell = view ? view->begin(step) : std::nullopt;
+    particles_.kickDrift(field_, first, step.supercomoving, shell ? &*shell : nullptr);
     solve(step.conformal - first);
     state = step.end;
     return step.physical;

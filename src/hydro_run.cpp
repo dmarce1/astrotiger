@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "ader.hpp"
@@ -16,6 +17,7 @@
 #include "amr_io.hpp"
 #include "amr_launch.hpp"
 #include "amr_regrid.hpp"
+#include "amr_shadow.hpp"
 #include "checkpoint.hpp"
 #include "euler_state.hpp"
 #ifdef OCTOII_HELMHOLTZ
@@ -159,7 +161,8 @@ static void evolveGas(Run const &run, std::string const &base) {
         } else {
             initializePatchGas(grid, run.name);
         }
-        while (changes < grid.maxLevel() && grid.adapt(options.threshold)) {
+        // A new shadow run starts on the base mesh. No jump-based pre-refinement.
+        while (!options.shadow && changes < grid.maxLevel() && grid.adapt(options.threshold)) {
             ++changes;
         }
     } else {
@@ -178,10 +181,12 @@ static void evolveGas(Run const &run, std::string const &base) {
         amr::output(grid, base, step, time, !run.restart.empty(), length);
     }
     amr::distributed::Result traffic;
-    auto const advance = [&] {
+    auto const advance = [&](typename Mesh::Layout &candidate) {
         if constexpr (owned) {
             int const count = amr::distributed::batchLimit(step, options, run, regrid);
-            auto const result = grid.advance(clock, stop, count, 0., 0., false);
+            bool const sample = options.shadow && count == regrid.until(step);
+            auto const result = grid.advance(clock, stop, count, 0., 0., false,
+                sample ? &candidate : nullptr);
             clock = result.time;
             step += result.cycles;
             fineSteps += result.fineSteps;
@@ -193,7 +198,19 @@ static void evolveGas(Run const &run, std::string const &base) {
             traffic.transferPackets += result.transferPackets;
         } else {
             step = checkpoint::nextCycle(step);
-            double const dt = grid.advance(clock, stop, stepping);
+            double const dt = [&] {
+                if constexpr (Mesh::hasTracer) {
+                    if (options.shadow && regrid.due(step)) {
+                        auto const sample = amr::shadow::advance(grid, clock, stop, stepping,
+                            blockSize, options.threshold);
+                        std::vector<std::vector<amr::PointD<D>>> marks(options.levels);
+                        amr::appendTiles<D>(marks, blockSize, sample.tiles);
+                        candidate = amr::layoutFromTiles(grid, std::move(marks));
+                        return sample.dt;
+                    }
+                }
+                return grid.advance(clock, stop, stepping);
+            }();
             if constexpr (requires { grid.lastSourceHeat(); })
                 if (getOptions().reacting())
                     sourceHeat += grid.lastSourceHeat();
@@ -203,10 +220,12 @@ static void evolveGas(Run const &run, std::string const &base) {
         }
     };
     while (time < run.finalTime) {
-        advance();
+        typename Mesh::Layout candidate;
+        advance(candidate);
         if (profile) profile->tau = clock;
         time = clock == stop ? run.finalTime : length * clock;
-        if (regrid.due(step) && grid.adapt(options.threshold)) {
+        if (regrid.due(step) && (options.shadow ? grid.applyTaggedLayout(std::move(candidate)) :
+                                                   grid.adapt(options.threshold))) {
             ++changes;
             regrid = {options, grid, std::size_t(step)};
         }
@@ -255,6 +274,7 @@ static void evolveGas(Run const &run, std::string const &base) {
             amr::distributed::sites(), traffic.bytes, traffic.packets,
             traffic.transferBytes, traffic.transferPackets);
     }
+    if (options.shadow) std::printf("amr.shadow=true\n");
     std::printf("amr dimensions=%d layout=%s patches=%zu cells=%zu finest_level=%d layout_changes=%d "
                 "stepping=%s fine_steps=%zu cell_updates=%zu\n",
         D, options.layout.c_str(), grid.size(), grid.cells(), finest, changes,

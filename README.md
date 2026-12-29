@@ -766,6 +766,17 @@ The [checkpoint](include/dark_matter_io.hpp) supplies all masses and phase
 coordinates, the cycle, physical time and signed expansion state. A restart
 rebuilds the field. `output.enabled=false` suppresses both file types.
 
+For [past light-cone views](LIGHTCONE.md), add `--lightcone.enabled=true`.
+Local and distributed drifts project particle mass onto CosmicTiger-compatible
+HEALPix maps for a comoving observer at the box origin. Set
+`--lightcone.observerTime` to the eventual observation time when restarting
+a run with a later endpoint.
+
+Add `--rockstar.enabled=true` to `dark_matter` or `cosmology_3d` to write
+[ROCKSTAR halo catalogues](ROCKSTAR.md) at each particle snapshot. The
+finder reports bound halos, subhalos, exclusive particle IDs and descendant
+overlaps, using equal-mass dark matter and the current expansion epoch.
+
 ### Standalone dark matter on HPX localities
 
 Add `--amr.distributed=true` to the standalone `dark_matter` problem with
@@ -2615,12 +2626,16 @@ one local timestep, including all its stages.
   Sod requires a multiple of four in either layout to align the two
   discontinuities with cell boundaries. The finest width must be at most
   32768. The padded patch volume must fit in a signed 32-bit index.
-- The initial solution is projected on the base grid and then refined. This
+- By default the initial solution is projected on the base grid and then refined. This
   preserves the deposited Sedov energy and its original physical footprint.
 - At each cell interface, take the larger of the relative density and total
   energy jumps, with each jump divided by the larger adjacent mean.
   A jump at least `--amr.threshold` (default 0.08) tags both sides. A jump
   at least half this value retains existing refinement.
+- Set [`--amr.shadow=true`](docs/amr_shadow.md) to replace jump tagging for
+  periodic modal Euler runs. Start on the base mesh and compare the evolved
+  density and energy with a coarsened solution at each regrid. Set
+  `--amr.threshold` for this relative discrepancy.
 - The [default regrid schedule](#temporal-subcycling) targets four fine
   steps between checks and always uses whole synchronized cycles. An explicit
   `--amr.regridInterval` counts synchronized cycles. Zero freezes the

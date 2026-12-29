@@ -169,6 +169,24 @@ TEST_F(AmrIO, CheckpointProtectsRefinementRatioAndReadsLegacyDyadicMeshes) {
     }
 }
 
+TEST_F(AmrIO, ShadowTaggingIsPartOfRestartPolicy) {
+    struct Restore {
+        bool old = globalOptions.amr.shadow;
+        ~Restore() { globalOptions.amr.shadow = old; }
+    } restore;
+    amr::Hydro restored(16, 1);
+    globalOptions.amr.shadow = false;
+    amr::writeCheckpoint(mesh, filename, 7, .125);
+    EXPECT_FALSE(H5::H5File(filename, H5F_ACC_RDONLY).attrExists("amr_shadow"));
+    globalOptions.amr.shadow = true;
+    EXPECT_THROW(amr::readCheckpoint(restored, filename), std::runtime_error);
+    amr::writeCheckpoint(mesh, filename, 7, .125);
+    EXPECT_EQ(amr::readCheckpoint(restored, filename).cycle, 7);
+    checkFields(mesh, restored);
+    globalOptions.amr.shadow = false;
+    EXPECT_THROW(amr::readCheckpoint(restored, filename), std::runtime_error);
+}
+
 TEST_F(AmrIO, RestoresAutomaticRegridPhase) {
     struct Restore {
         Options::Amr old = globalOptions.amr;
