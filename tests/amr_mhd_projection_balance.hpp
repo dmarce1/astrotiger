@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <exception>
 #include <limits>
 #include <stdexcept>
 #include <utility>
@@ -279,8 +280,12 @@ inline double retry(Grid &grid, Report &report, Report const &failed, bool trans
         }
     if (!proposal.cold || !proposal.finish(grid))
         return 0;
-    sheet_retry::Proposal coarse{proposal.edits, attempt};
-    sheet_retry::inspect(grid, &coarse);
+    if constexpr (requires { proposal.collect(attempt); }) {
+        proposal.collect(attempt);
+    } else {
+        sheet_retry::Proposal coarse{proposal.edits, attempt};
+        sheet_retry::inspect(grid, &coarse);
+    }
     attempt.coarseRetries += attempt.coarseCells != report.coarseCells;
     attempt.bytes += failed.bytes;
     attempt.buffers += failed.buffers;
@@ -300,14 +305,23 @@ inline double retry(Grid &grid, Report &report, Report const &failed, bool trans
     // Exercise the real abort path before running the extra solver call.
     // Restoring the serial proposal is checked against its untouched peer.
     auto const apply = [&](auto const &advance) {
+        if constexpr (requires { proposal.stage(); })
+            proposal.stage();
         proposal.swap(grid);
+        std::exception_ptr error;
+        double dt = 0;
         try {
             proposal.check(grid, totals, div, jump);
-            return advance();
+            dt = advance();
         } catch (...) {
+            error = std::current_exception();
             proposal.swap(grid);
-            throw;
         }
+        if constexpr (requires { proposal.resolve(!error); })
+            proposal.resolve(!error);
+        if (error)
+            std::rethrow_exception(error);
+        return dt;
     };
     struct Abort {};
     bool aborted = false;

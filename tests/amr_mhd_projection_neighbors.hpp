@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <type_traits>
 #include <vector>
 
 #include "amr_mhd_projection_balance.hpp"
@@ -119,7 +120,9 @@ struct Adjacent : Correction {
     // First try the same three neighbors as the original local proposal,
     // then the opposite same-level faces, then the one coarse face (if
     // present). A shared coarse donor spends from a single volume budget.
-    bool supply(Grid const &grid, Cell receiver, std::vector<size_t> const &cut) {
+    template <class Send = std::nullptr_t>
+    bool supply(Grid const &grid, Cell receiver, auto const &cut,
+        Send send = nullptr) {
         auto const [p, c, fitted, amount, capacity] = receiver;
         require(fitted && capacity == 0, "invalid sheet receiver");
         auto const &box = grid.region(p).box;
@@ -153,9 +156,6 @@ struct Adjacent : Correction {
                 cell = grid.region(patch).box.flatten(y);
             }
             double const volume = face == 6 ? 8. : 1.;
-            auto *s = donor(grid, patch, cell, need / volume);
-            if (!s)
-                continue;
             auto const z = coordinate(grid, patch, cell);
             int distance = 0;
             for (int i = 0; i < 3; ++i) {
@@ -164,11 +164,27 @@ struct Adjacent : Correction {
                 distance += std::min(delta, 16 / scale - delta);
             }
             require(distance == 1 && (p != patch) == (face >= 3) &&
-                grid.region(patch).level == int(face != 6) && s->shift <= 0, "nonlocal debit");
-            double const taken = std::min(need, volume * s->capacity);
+                grid.region(patch).level == int(face != 6), "nonlocal debit");
+            // With the private level cut the last face is a request.
+            // The donor's locality alone computes and spends its budget.
+            bool queued = false;
+            if constexpr (!std::is_same_v<Send, std::nullptr_t>) {
+                if (face == 6) {
+                    send(x, patch, cell, need);
+                    queued = true;
+                }
+            }
+            double taken = need;
+            if (!queued) {
+                auto *s = donor(grid, patch, cell, need / volume);
+                if (!s)
+                    continue;
+                require(s->shift <= 0, "receiver offered a debit");
+                taken = std::min(need, volume * s->capacity);
+                s->capacity -= taken / volume;
+                s->shift -= taken / volume;
+            }
             need -= taken;
-            s->capacity -= taken / volume;
-            s->shift -= taken / volume;
             if (face == 6) {
                 coarseEnergy += taken;
                 ++mortar;
