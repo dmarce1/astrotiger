@@ -410,24 +410,21 @@ namespace {
             return {"runPeriodicRadiation", {}, Route::patches};
         if (p.solve == runFront)
             return {"runFront", {}, Route::patches};
-        if (p.solve == runGaussian)
-            return {"runGaussian", {}, Route::radiationFV};
-        if (p.solve == runGaussianM1)
-            return {"runGaussianM1", {}, Route::radiationFV};
-        if (p.solve == runGaussianM2)
-            return {"runGaussianM2", {}, Route::radiationFV};
-        if (p.solve == runGaussianM3)
-            return {"runGaussianM3", {}, Route::radiationFV};
-        if (p.solve == runGaussianM4)
-            return {"runGaussianM4", {}, Route::radiationFV};
-        if (p.solve == runRadiationM1)
-            return {"runRadiationM1", {}, Route::radiationFV};
-        if (p.solve == runRadiationM2)
-            return {"runRadiationM2", {}, Route::radiationFV};
-        if (p.solve == runRadiationM3)
-            return {"runRadiationM3", {}, Route::radiationFV};
-        if (p.solve == runRadiationM4)
-            return {"runRadiationM4", {}, Route::radiationFV};
+#define RADIATION_FV_DRIVER(fn) if (p.solve == fn) return {#fn, {}, Route::radiationFV}
+        RADIATION_FV_DRIVER(runGaussian);
+        RADIATION_FV_DRIVER(runGaussianM1);
+        RADIATION_FV_DRIVER(runGaussianM2);
+        RADIATION_FV_DRIVER(runGaussianM3);
+        RADIATION_FV_DRIVER(runGaussianM4);
+        RADIATION_FV_DRIVER(runRadiationM1);
+        RADIATION_FV_DRIVER(runRadiationM2);
+        RADIATION_FV_DRIVER(runRadiationM3);
+        RADIATION_FV_DRIVER(runRadiationM4);
+        RADIATION_FV_DRIVER(runMarshak);
+        RADIATION_FV_DRIVER(runMarshakM2);
+        RADIATION_FV_DRIVER(runMarshakM3);
+        RADIATION_FV_DRIVER(runMarshakM4);
+#undef RADIATION_FV_DRIVER
         if (p.solve == runPn)
             return {"runPn", {}, detail::fixedPn(name, requested) ? Route::radiationFV : Route::none};
         if (p.solve == runMcfld)
@@ -449,10 +446,6 @@ namespace {
         LOCAL_DRIVER(runKerrSchild);
         LOCAL_DRIVER(runLinearGr);
         LOCAL_DRIVER(runLinearGrHydro);
-        LOCAL_DRIVER(runMarshak);
-        LOCAL_DRIVER(runMarshakM2);
-        LOCAL_DRIVER(runMarshakM3);
-        LOCAL_DRIVER(runMarshakM4);
         LOCAL_DRIVER(runSchwarzschildPuncture);
         LOCAL_DRIVER(runTov);
         LOCAL_DRIVER(runValencia);
