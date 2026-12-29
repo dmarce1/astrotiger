@@ -55,7 +55,7 @@ auto initialRun(Mode const &mode, dust::DustParameters cfg) {
 }
 
 double budgets(Links const &links, Run const &run, Ledger const &l, Mode const &mode,
-    double first) {
+    double first, bool frozen = false) {
     auto const &v = l.start;
     auto const &u = l.current;
     enum Column {
@@ -101,19 +101,23 @@ double budgets(Links const &links, Run const &run, Ledger const &l, Mode const &
             heatError);
         require(std::abs(x[GasMass]) < 1.e-12 && std::abs(x[DustMass]) < 1.e-12 &&
             dp < 1.e-12 && std::abs(balance) < 1.e-13 && std::abs(x[Residual]) < 1.e-13 &&
-            x[Fv] > 0 && x[Remap] > 0 && x[Heat] > 0,
+            x[Fv] > 0 && (frozen ? x[Remap] == 0 : x[Remap] > 0) && x[Heat] > 0,
             "Unbalanced DUSTYWAVE trajectory");
-        require(run.gasChanges() == 1 && run.changes() == 1, "Expected two adaptive fields");
+        require(run.gasChanges() == std::size_t(!frozen) && run.changes() == std::size_t(!frozen),
+            "Incorrect wave adaptation counts");
         if (links.sites == 1) {
             for (int i = GasMoved; i < Count; ++i)
                 require(x[i] == 0, "Unexpected serial wave traffic");
         } else {
             require(x[GasFine] + x[DustFine] > 0 && x[Subfaces] > 0 &&
-                x[GasMoved] + x[DustMoved] > 0, "Missing remote wave work");
+                (frozen ? x[GasMoved] + x[DustMoved] == 0 : x[GasMoved] + x[DustMoved] > 0),
+                "Incorrect remote wave work");
             if (first == 0)
                 require(x[GasFine] > 0 && x[DustFine] > 0, "Missing overlap direction");
-            for (int i = GasBytes; i < Count; ++i)
-                require(x[i] > 0, "Missing wave payload");
+            for (int i = GasBytes; i < Count; ++i) {
+                bool const idle = frozen && (i == GridBytes || i == GridPackets);
+                require(idle ? x[i] == 0 : x[i] > 0, "Incorrect wave payload");
+            }
         }
     });
     return heatError;

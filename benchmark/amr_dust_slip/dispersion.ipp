@@ -2,15 +2,19 @@
 // and the volume-weighted leaf fit are shared with the K=1 test.
 namespace dispersion {
 
+#include "split.ipp"
+
 constexpr double duration = 1. / 16.;
 
 struct Sample {
     double speed = 0, damping = 0, relative = 0;
 };
 
-Sample measureWave(Links const &links, Run const &run, wave::Mode const &mode) {
+Sample measureWave(Links const &links, Run const &run, wave::Mode const &mode,
+    wave::Fields *endpoint = nullptr) {
     wave::Fields fit{};
     auto const error = wave::measure(links, run, mode, &fit);
+    if (endpoint) *endpoint = fit;
     Sample value;
     Links::checked([&] {
         if (links.me) return;
@@ -44,7 +48,8 @@ struct Result {
     double heat = 0;
 };
 
-Result evolve(Links const &links, wave::Mode const &mode, int width, int count, bool restart) {
+Result evolve(Links const &links, wave::Mode const &mode, int width, int count, bool restart,
+    split::Audit *audit = nullptr, bool frozen = false) {
     bool const write = links.sites == 2;
     auto cfg = wave::parameters(width);
     cfg.grain.radius /= mode.K;
@@ -54,7 +59,8 @@ Result evolve(Links const &links, wave::Mode const &mode, int width, int count, 
     // The same physical adaptation times for all space and time controls.
     cfg.interval = count / 2;
     cfg.gasInterval = 2 * count / 3;
-    auto const prefix = "dispersion_" + std::to_string(int(mode.K)) + "_" +
+    if (frozen) cfg.interval = cfg.gasInterval = count + 1;
+    auto const prefix = std::string(frozen ? "fixed_" : audit ? "split_" : "dispersion_") + std::to_string(int(mode.K)) + "_" +
         std::to_string(width) + "_" + std::to_string(count);
     auto const pending = prefix + "_pending.h5", last = prefix + "_end.h5";
     std::unique_ptr<Run> run;
@@ -72,6 +78,7 @@ Result evolve(Links const &links, wave::Mode const &mode, int width, int count, 
     }
     double const start = run->time();
     ledger.start = ledger.current = totals(*run);
+    if (audit) audit->begin(*run, mode);
     Result result;
     while (run->steps() < std::size_t(count)) {
         if (run->pending()) {
@@ -83,6 +90,7 @@ Result evolve(Links const &links, wave::Mode const &mode, int width, int count, 
             }
             auto const change = run->regrid(links);
             ledger.record(*run, change);
+            if (audit) audit->regrid(*run);
             if (!links.me)
                 std::printf("dispersion adapt K=%g n=%d step=%zu gas=%d dust=%d patches=%zu/%zu\n",
                     mode.K, width, run->steps(), int(change.gas.changed), int(change.dust.changed),
@@ -91,15 +99,39 @@ Result evolve(Links const &links, wave::Mode const &mode, int width, int count, 
                 "Expected independent dust and gas regrids");
         }
         double const next = duration * (run->steps() + 1) / count;
-        ledger.advance<true>(links, *run, next);
+        double const dt = ledger.advance<true>(links, *run, next, [&] {
+            if (audit) audit->advected = split::project(*run);
+        });
+        if (audit) audit->advance(*run, dt);
         same(run->time(), next);
     }
-    require(run->time() == duration && run->pending(), "Incomplete dispersion trajectory");
-    result.end = measureWave(links, *run, mode);
+    require(run->time() == duration && run->pending() != frozen, "Incomplete dispersion trajectory");
+    wave::Fields endpoint{};
+    result.end = measureWave(links, *run, mode, &endpoint);
+    if (audit) audit->finish(links, *run, mode, endpoint, start, frozen);
     if (write) ledger.record(IO::save(links, *run, last));
     else compare(links, *run, last.c_str());
-    result.heat = wave::budgets(links, *run, ledger, mode, start);
+    result.heat = wave::budgets(links, *run, ledger, mode, start, frozen);
     return result;
+}
+
+void splitCases(Links const &links, std::string const &name) {
+    bool const fine = name.starts_with("SplitFine");
+    bool const restart = name.ends_with("Resume");
+    require((links.sites == 2 && name.ends_with("Write")) ||
+        (links.sites == 1 && (restart || name.ends_with("One"))), "Invalid split control");
+    wave::Mode const mode(128.);
+    auto const test = [&](int width, int count, bool frozen = false) {
+        split::Audit audit;
+        return evolve(links, mode, width, count, restart, &audit, frozen);
+    };
+    if (fine) {
+        test(18, 36);
+    } else {
+        test(12, 24);
+        test(12, 36);
+        if (!restart) test(12, 36, true);
+    }
 }
 
 void exercise(Links const &links, std::string const &name) {
