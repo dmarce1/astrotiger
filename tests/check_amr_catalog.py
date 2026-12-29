@@ -269,8 +269,7 @@ def check_advected_pulse(records):
                   and float(fields["max_Tgas"]) > 0 and abs(float(fields["energy_residual"])) < 1e-10
                   and abs(float(fields["mass"]) / float(fields["initial_mass"]) - 1) < 1e-12,
                   f"Wrong advected pulse budget for {alias} on {layout}")
-    for prefix in ("advected_pulse_3d", "pressure_tube", "radiative_acoustic_3d"):
-        check(not records[prefix + "_m1"]["distributed_amr"], f"Unexpected AMR route for {prefix}")
+    check(not records["pressure_tube_m1"]["distributed_amr"], "Unexpected AMR route for pressure_tube")
     invoke(*fixed, "--grid.order=3", rejection="AMR requires grid.order=1")
     invoke(*fixed, "--checkpoint.interval=1", rejection="does not support periodic checkpoints")
     invoke(*fixed, "--run.mode=opaque", rejection="Unsupported --run.mode=")
@@ -792,7 +791,42 @@ def check_resident_fld():
         invoke(*base, distributed, "--" + key, rejection=reason)
 
 
+def check_volume_radiation_hydro(records, prefix, modes, time):
+    for degree in (1, 2, 3):
+        name = f"{prefix}_3d_m{degree}"
+        row = records[name]
+        aliases = [f"{prefix}_m{degree}_3d"]
+        if degree == 1:
+            aliases.append(prefix + "_3d")
+        check(row["driver"] == "runVolumeRadiation" and row["default_order"] == 1
+              and row["default_width"] == 8 and row["modes"] == modes and set(row["aliases"]) == set(aliases)
+              and row["distributed_amr_layouts"] == ["patch", "octree"], f"Wrong capabilities for {name}")
+        uniform = invoke("--run.problem=" + name, f"--run.finalTime={time / 10}")
+        check("width=8 order=1 " in uniform and "radiation_integral=" in uniform
+              and f"volume_m{degree} " not in uniform, f"Lost uniform {name}")
+        fixed = [f"--run.finalTime={time}", "--grid.cellsPerAxis=12", "--amr.threshold=0.98",
+                 "--amr.levels=1", "--amr.subcycle=false", "--amr.regridInterval=0"]
+        for i, alias in enumerate([name, *aliases]):
+            layout = ["--amr.layout=octree", "--amr.blockSize=2"] if i else ["--amr.layout=patch"]
+            log = invoke("--run.problem=" + alias.replace("_", "-"), *fixed, *layout)
+            fields = dict(word.split("=", 1) for word in log.split() if "=" in word)
+            total = float(fields["material_integral"]) + float(fields["radiation_integral"])
+            check(f"problem={name} " in log and f"volume_m{degree} " in log and "backend=cpu" in log
+                  and int(fields["steps"]) > 0 and abs(float(fields["energy_residual"])) < 1e-8
+                  and abs(total / float(fields["initial_integral"]) - 1) < 1e-8
+                  and abs(float(fields["mass_integral"]) / float(fields["initial_mass"]) - 1) < 1e-10,
+                  f"Wrong coupled volume budget for {alias}")
+        problem = "--run.problem=" + name
+        invoke(problem, *fixed, "--run.mode=" + modes[0], rejection="Adaptive periodic radiation requires FV")
+        invoke(problem, *fixed, "--amr.ratio=3", rejection="amr.ratio=2")
+        subcycled = ["--amr.subcycle=true" if arg == "--amr.subcycle=false" else arg for arg in fixed]
+        invoke(problem, *subcycled, rejection="--amr.subcycle=false")
+        invoke(problem, *fixed, "--checkpoint.interval=1", rejection="does not support periodic checkpoints")
+
+
 def check_volume_moments(records):
+    check_volume_radiation_hydro(records, "advected_pulse", ["dynamic", "rest", "dynamic_rest"], 1e-9)
+    check_volume_radiation_hydro(records, "radiative_acoustic", ["thick"], 0.026)
     for prefix in ("gaussian_pulse", "radiation_front", "radiation", "marshak", "su_olson", "emitting_sphere",
                    "equilibrium_sphere", "line_source", "point_source"):
         for degree in (1, 2, 3):
