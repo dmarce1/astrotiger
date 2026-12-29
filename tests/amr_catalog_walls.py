@@ -37,4 +37,4 @@ def check_slab(records, invoke, check):
                           f"Wrong {key} budget for {name} on {layout}")
         invoke(*fixed, "--grid.order=3", rejection="AMR requires grid.order=1")
         invoke(*fixed, "--checkpoint.interval=1", rejection="does not support periodic checkpoints")
-        invoke(*fixed, "--run.mode=dynamic", rejection="Unsupported --run.mode=")
+        invoke(*fixed, "--run.mode=dynamic", rejection="Adaptive periodic radiation requires FV without checkpoints")
