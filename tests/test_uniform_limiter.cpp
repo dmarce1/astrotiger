@@ -62,7 +62,7 @@ void checkUniformLimiter(Domain domain) {
             for (int px = 0; px < order; ++px) {
                 int const py = power - px;
                 if (py < 0 || py >= order) continue;
-                auto const index = [](int a, int b) {
+                auto const index = [=](int a, int b) {
                     if constexpr (degree == Degree::tensor) return a * order + b;
                     return dg_detail::gradedIndex(std::array{a, b});
                 };

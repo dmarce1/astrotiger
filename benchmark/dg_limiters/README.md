@@ -36,7 +36,8 @@ cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release \
   -DOCTOII_BUILD_MMS=OFF -DOCTOII_JAMES=OFF -DOCTOII_CUDA=OFF \
   -DOCTOII_HELMHOLTZ=ON -DDG_LIMITER_HELMHOLTZ=ON -DDG_LIMITER_WIDTH=32
 cmake --build "$build" --target dg_limiter_compare -j2
-APEX_DISABLE=1 OMP_NUM_THREADS=1 "$build/dg_limiter_compare" 4 0.035 0.03 > results.csv
+APEX_DISABLE=1 OMP_NUM_THREADS=1 "$build/dg_limiter_compare" 6 0.035 0.03 > results.csv
+python3 benchmark/dg_limiters/summarize.py results.csv
 ```
 
 Arguments give the number of measured pairs, stop time and positive threshold.
