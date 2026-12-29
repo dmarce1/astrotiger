@@ -214,6 +214,34 @@ class Coverage(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 coverage.check_marshak_volume({**state, key: 0}, .1, .19)
 
+    def test_boundary_slab(self):
+        for name, degree in coverage.BOUNDARY_SLAB.items():
+            tube = name.startswith("pressure_tube")
+            self.assertEqual(self.cases[name], ["rad", 24, .75])
+            flags = coverage.options(name, *self.cases[name])
+            end = "1.1e-10" if tube else ".09"
+            for flag in ("--radiation.clightRsla=1", "--amr.blockSize=4", "--grid.order=1", "--run.finalTime=" + end):
+                self.assertIn(flag, flags)
+            log = (f"problem={name} final_time={end} width=24 order=1 integrator=rk\n"
+                   "amr dimensions=1 layout=octree patches=8 cells=32 finest_level=1 "
+                   "layout_changes=0 stepping=synchronized fine_steps=3 cell_updates=96\n"
+                   f"angular_degree={degree}\nsteps=3 energy_residual=1e-15 c_over_chat=1 "
+                   "initial_mass=5 mass=6 boundary_mass=1 initial_energy=10 energy=12 boundary_energy=2 "
+                   "initial_momentum=-4 momentum=-5 boundary_momentum=-1 max_Tgas=80 "
+                   "rho_left=8e-10 max_pressure_drift=.0001 max_delta_v=3\n")
+            counts = dict(localities=2, halo_buffers=6, halo_bytes=48 * (degree + 5) + (16 if tube else 0),
+                          transfer_bytes=182 + 128 * (degree + 5), transfer_buffers=2, remote_cells=16,
+                          mixed_faces=1, remote_mixed_faces=1, remote_active_mixed_faces=1, validation_reductions=4)
+            coverage.inspect(name, "rad", 24, log, counts)
+            for key in ("halo_bytes", "transfer_bytes", "remote_cells", "remote_active_mixed_faces", "validation_reductions"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 24, log, {**counts, key: counts[key] - 1})
+            for key in ("boundary_mass", "boundary_momentum", "boundary_energy", "energy_residual", "max_Tgas"):
+                with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                    coverage.inspect(name, "rad", 24, re.sub(rf"\b{key}=\S+", f"{key}=nan", log), counts)
+            with self.assertRaises(ValueError):
+                coverage.inspect(name, "rad", 24, log.replace("boundary_energy=2", "boundary_energy=-2"), counts)
+
     def test_volume_moments(self):
         for name in coverage.VOLUME_MOMENTS:
             expected = ["rad", 24, .0515] if name in coverage.GRAY_VOLUME else ["rad", 24]
