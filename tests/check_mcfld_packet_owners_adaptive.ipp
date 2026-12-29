@@ -19,8 +19,8 @@ class Probe : public Distribution {
 public:
     Traffic work;
     bool exhaust = false;
-    explicit Probe(Checks &checks, Partition partition)
-      : checks(checks), backend(makeDistribution(partition, false)) {}
+    explicit Probe(Checks &checks, Partition partition, bool device = false)
+      : checks(checks), backend(makeDistribution(partition, device)) {}
 
     unsigned sites() const override { return backend->sites(); }
     unsigned cudaPacketSites() const override { return backend->cudaPacketSites(); }
@@ -106,11 +106,12 @@ void fill(Grid &grid) {
 }
 
 void compare(Checks &checks, Grid const &a, Grid const &b, Radiation const &serial,
-    Radiation const &parallel, Diagnostics const &s, Diagnostics const &p, Energy initial) {
+    Radiation const &parallel, Diagnostics const &s, Diagnostics const &p, Energy initial,
+    bool device = false) {
     checks.require(a.mesh->leaves == b.mesh->leaves && a.diffusion == b.diffusion &&
         a.kappaScattering == b.kappaScattering && a.kappaAbsorption == b.kappaAbsorption,
         "native leaf order, opacity and representation");
-    distributed_diffusion::comparePackets(checks, parallel.packets(), serial.packets());
+    distributed_diffusion::comparePackets(checks, parallel.packets(), serial.packets(), device);
     auto sameValue = [&](auto u, auto v) {
         checks.require(std::abs(u.value() - v.value()) <= 2.e-11 * std::max(1., std::abs(v.value())),
             "adaptive field or tally differs from native");

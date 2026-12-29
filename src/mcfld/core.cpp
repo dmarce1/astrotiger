@@ -87,7 +87,7 @@ void validateConfig(Config const& c) {
     if (c.distribution && c.cuda && !c.amrLevels) {
         throw std::invalid_argument("Distributed uniform MCFLD requires CPU transport");
     }
-    if (c.subcellInterface && c.cuda) {
+    if (c.subcellInterface && c.cuda && !c.amrLevels) {
         throw std::invalid_argument("MCFLD cut-cell reconstruction requires CPU transport");
     }
 #ifndef OCTOII_MCFLD_CUDA
