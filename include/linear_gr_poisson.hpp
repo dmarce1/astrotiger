@@ -3,6 +3,7 @@
 #pragma once
 
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -72,10 +73,22 @@ struct Matter {
     double energy;
     valencia::Vector momentum, velocity;
 
+    Matter scaled(double factor) const {
+        return {factor * energy,
+            {factor * momentum[0], factor * momentum[1], factor * momentum[2]}, velocity};
+    }
+
     double stress(int i, int j) const {
         return momentum[i] * velocity[j];
     }
 };
+
+// The mean and the unnormalized forward FFT sum up to count samples.
+// Leave another eight bits for differences, projections and 16 pi. Scaling
+// by powers of two preserves the reduction order and normal significands.
+inline double sourceUnit(std::size_t count) {
+    return 256. * std::bit_ceil(count);
+}
 
 // Multiple right-hand sides share a single local real transform pair.
 // A null transform is sufficient for plane symmetry.
@@ -139,11 +152,12 @@ template <int N>
 void linePsi(int cells, double length, auto const &matter, auto &&field) {
     using Space = typename Integrals<N>::Space;
     static constexpr Integrals<N> integral{};
+    double const unit = sourceUnit(cells), scale = 1 / unit;
     double initial = 0, mean = 0;
     for (int i = 0; i < cells; ++i) {
         std::array<double, N> energy;
         for (int p = 0; p < N; ++p) {
-            energy[p] = matter(i, p).energy;
+            energy[p] = scale * matter(i, p).energy;
         }
         if (i == 0) {
             initial = energy[0];
@@ -189,7 +203,8 @@ void linePsi(int cells, double length, auto const &matter, auto &&field) {
     for (int i = 0; i < cells; ++i) {
         for (int p = 0; p < N; ++p) {
             double const x = (i + 0.5 * (1 + Space::nodes[p])) / cells - 0.5;
-            field(i, p).psi -= offset + x * value;
+            auto &psi = field(i, p).psi;
+            psi = unit * (psi - (offset + x * value));
         }
     }
 }
@@ -201,7 +216,9 @@ void line(int cells, double length, auto const &matter, auto &&field, auto &&der
     static constexpr Integrals<N> integral{};
     using Space = typename Integrals<N>::Space;
     using Triple = std::array<double, 3>;
-    auto source = [](Matter const &m) -> Triple {
+    double const unit = sourceUnit(cells), scale = 1 / unit;
+    auto source = [scale](Matter const &input) -> Triple {
+        auto const m = input.scaled(scale);
         return {m.energy - 2 * m.stress(0, 0) + m.stress(1, 1) + m.stress(2, 2),
             m.energy, -m.momentum[0]};
     };
@@ -260,11 +277,11 @@ void line(int cells, double length, auto const &matter, auto &&field, auto &&der
             double const x = (i + 0.5 * (1 + Space::nodes[p])) / cells - 0.5;
             auto &f = field(i, p);
             auto &g = derivative(i, p);
-            f.phi -= offset.phi + x * value.phi;
-            f.psi -= offset.psi + x * value.psi;
-            g.phi[0] -= value.phi / length;
-            g.psi[0] -= value.psi / length;
-            g.psiTime -= meanTime;
+            f.phi = unit * (f.phi - (offset.phi + x * value.phi));
+            f.psi = unit * (f.psi - (offset.psi + x * value.psi));
+            g.phi[0] = unit * (g.phi[0] - value.phi / length);
+            g.psi[0] = unit * (g.psi[0] - value.psi / length);
+            g.psiTime = unit * (g.psiTime - meanTime);
         }
     }
 }
@@ -350,16 +367,19 @@ public:
         } else if constexpr (scalar && D == 1) {
             detail::line<N>(cells_, length_, matter, field, derivative);
         } else {
+            double const unit = detail::sourceUnit(fft_.input().size()), scale = 1 / unit;
             auto fill = [&](auto select) {
-                double const origin = select(matter(0, 0));
+                double const origin = select(matter(0, 0).scaled(scale));
                 transfer<true>(fft_.input(), [&](auto c, int p) {
-                    return select(matter(c, p)) - origin;
+                    return select(matter(c, p).scaled(scale)) - origin;
                 });
             };
             fill([](auto const &m) { return m.energy; });
             fft_.energy();
             auto extract = [&](typename F::Field f, int axis, auto write) {
-                transfer<false>(fft_.output(f, axis), write);
+                transfer<false>(fft_.output(f, axis), [&](auto i, int p, double v) {
+                    write(i, p, unit * v);
+                });
             };
             extract(F::psi, -1, [&](auto i, int p, double v) { field(i, p).psi = v; });
             if constexpr (energyOnly) {

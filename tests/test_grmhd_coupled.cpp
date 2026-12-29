@@ -12,6 +12,18 @@ namespace {
 namespace gr = fo_ccz4;
 using namespace grmhd;
 
+TEST(Grmhd, ExtremeMagneticStressContraction) {
+    constexpr double unit = 0x1p1023;
+    auto g = gr::minkowski();
+    g[gr::D(0, 0, 0)] = 0.25;
+    // B^2 exceeds double, but the parallel stress p - B^2/2 fits.
+    Primitive const v{0.125 * unit, {}, 0.125 * unit, {1.125 * 0x1p512, 0, 0}, 0};
+    auto const u = fromPrimitive(g, v, 2.);
+    auto const rate = sources(g, Point(g, u, 2.), 0.);
+    EXPECT_NEAR(rate[0] / unit, 0.25 * (0.125 - 1.125 * 1.125), 1.e-13);
+    EXPECT_EQ(rate[tau], 0.);
+}
+
 TEST(Grmhd, CleaningSourcesUseLapseShiftAndPhysicalMetricDerivatives) {
     // gamma=4 I, alpha=3/4. The nonzero conformal derivative has zero trace.
     auto g = gr::minkowski();
