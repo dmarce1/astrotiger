@@ -41,7 +41,9 @@ struct Frame {
         kinetic = 0;
         for (int d = 0; d < D; ++d) {
             v[d] = mean.u[d] * inv;
-            kinetic += .5 * (v[d] * v[d]);
+            // Match NewtonianPrimitiveJumps. The first binary64 velocity
+            // whose square overflows is 2^512 in magnitude.
+            kinetic += fabs(v[d]) >= 0x1p512 ? (.5 * v[d]) * v[d] : .5 * (v[d] * v[d]);
         }
         if (pressure) {
             double k = 0;
