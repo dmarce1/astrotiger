@@ -715,7 +715,15 @@ void runFront(Run const& run) {
         "steps=%d energy=%.15g flux=%.15g\n", steps, dx * u[1][0].sum(), dx * u[0][0].sum());
 }
 
+namespace marshak_fv {
+    void adaptive(Run const& run, int degree);
+}
+
 void runMarshak(Run const& run) {
+    if (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree") {
+        marshak_fv::adaptive(run, 1);
+        return;
+    }
     constexpr double cold = 1e-12;
     std::array<Moments, width> radiation;
     std::array<double, width> material;
