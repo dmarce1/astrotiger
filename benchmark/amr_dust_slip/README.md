@@ -411,3 +411,111 @@ The replay covers just the second half. As for the $K=1$ wave,
 the table excludes verification reads, reductions and HPX framing.
 Metadata adds 352 and 2,000 bytes respectively. The fit uses the same
 14 scalars per contributing owner with no field gather.
+
+## Separating stiff-wave errors
+
+Run `ctest -R 'AmrDistributed.DustSlipSplit' --output-on-failure`
+in the configured build. These six tests use the same $K=128$ mode,
+$T=1/16$ and retag times as above. One control holds both initial
+meshes fixed, retaining the offset refined patches and remote drag.
+The benchmark changes no solver operations.
+
+[Laibe and Price (2011), equation 24](https://arxiv.org/pdf/1106.1736#page=4)
+provides the unsplit linear reference. [Krapp et al. (2024)](https://doi.org/10.3847/1538-4365/ad14f9)
+couple explicit hydrodynamics and implicit drag and test sound damping.
+Here we measure the existing split update. We found no published
+equivalent of the following accounting on separately remapped DG and
+FV meshes.
+
+For each accepted interval $h$, let $q$ contain the complex density
+perturbation and axial momentum of gas followed by those of dust,
+all divided by $A$. Exact linear transport $T_h$ mixes the gas pair
+with diagonal $\cos(kh)$ and off-diagonal $-i\sin(kh)$. It subtracts
+$ikh\,m_d$ from dust density and leaves dust momentum $m_d$ unchanged.
+Drag leaves both densities and the momentum sum unchanged. It multiplies
+the momentum difference by either $\exp(-2Kh)$ or $1/(1+2Kh)$.
+Applying drag after transport gives the exact-source Lie control and
+the backward Euler control $M_h=D_hT_h$, respectively. Both start at
+the analytic state at the beginning of the segment.
+
+Let $p,g,a,b$ be the fitted vectors before regridding, after regridding,
+just before drag and just after drag. Set $g=p$ on ordinary steps.
+The identity
+
+$$
+ b=M_hp+M_h(g-p)+D_h(a-T_hg)+(b-D_ha)
+$$
+
+separates the grid, transport and source contributions. Propagate
+each accumulated contribution by $M_h$ before adding its new term.
+Propagate the initial fit error the same way. On restart this includes
+the error at the pending checkpoint. The backward Euler control plus
+these four terms must reproduce all four independently fitted complex
+endpoint coefficients within $10^{-12}$ in amplitude units.
+
+Each owner uses the global two-column fit matrix from patch geometry
+and only its own field moments. Linearity allows a single extra exchange
+at the end, with 32 doubles (256 logical bytes) per non-console owner.
+There are no additional per-step messages or field copies.
+
+### Matched MrCharlie controls
+
+Damping rates use the initial analytic momentum sum and full elapsed
+time. The unsplit rate is 0.0385531.
+
+| Base width | Steps | Mesh | Lie | Backward Euler | Measured |
+| ---: | ---: | --- | ---: | ---: | ---: |
+| 12 | 24 | Adaptive | 0.038756 | 0.039282 | 0.228629 |
+| 12 | 36 | Adaptive | 0.038669 | 0.039040 | 0.232275 |
+| 12 | 36 | Fixed | 0.038669 | 0.039040 | 0.167722 |
+| 18 | 36 | Adaptive | 0.038669 | 0.039040 | 0.131485 |
+
+The next table reports signed in-phase amplitude deficits in parts per
+million. For each error vector take the negative real part of its
+momentum sum divided by the exact endpoint momentum sum. These terms
+add linearly before rounding. The splitting column compares Lie to the
+unsplit mode. Integration compares backward Euler to Lie. The initial
+projection contributes less than 0.005 ppm in each fresh run.
+
+| Width / steps | Mesh | Splitting | Integration | Grid | Transport | Source | Total |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 12 / 24 | Adaptive | 12.7 | 32.9 | 5815.2 | 269.7 | 5680.7 | 11811.2 |
+| 12 / 36 | Adaptive | 7.3 | 23.2 | 5813.6 | 324.6 | 5867.7 | 12036.4 |
+| 12 / 36 | Fixed | 7.3 | 23.2 | 0 | 315.5 | 7695.0 | 8040.9 |
+| 18 / 36 | Adaptive | 7.3 | 23.2 | 2564.3 | -42.0 | 3239.0 | 5791.7 |
+
+The grid column measures the direct jump on remap. Holding the grids
+fixed also changes subsequent errors. In particular the source term
+grows on the fixed meshes. The source and transport terms include
+spatial projection, nonlinear effects and any departure from the ideal
+linear maps. Global momentum conservation does not guarantee that the
+fitted fundamental is unchanged across drag on different meshes.
+
+Shortening the step at width 12 reduced the two ideal time errors but
+increased the measured deficit. Refinement at fixed step reduced both
+the grid and source terms. Even at width 18 the finest spacing $1/36$
+exceeds $1/256$, the measured damping is 3.41 times the analytic rate
+and drag heat is $4.616\times10^{-11}$ versus $2.404\times10^{-11}$.
+These controls do not establish a remedy for the remaining dissipation.
+
+The width 18 two-owner writer moved 1,728 gas and 1,944 dust cells
+and counted 124,416 gas-finer and 80,352 dust-finer remote overlaps.
+The same traffic conventions as above give the following counts,
+plus 352 metadata bytes and the separate 256-byte diagnostic row.
+
+| Operation | Logical bytes | Packets |
+| --- | ---: | ---: |
+| Gas transport | 497,880,768 | 576 |
+| Dust transport | 6,219,648 | 72 |
+| Drag | 8,996,832 | 144 |
+| Regrid | 1,546,616 | 10 |
+| Checkpoint data | 14,688,000 | 873 |
+
+All four fresh one-owner endpoints matched the two-owner fields bit
+for bit. All three adaptive cases also matched after restarting on one
+owner just before the dust remap. The largest reconstruction residual
+was $1.58\times10^{-15}$ or less. At width 18 the writer's mass errors
+were below $3\times10^{-17}$ and the total momentum error below
+$7\times10^{-20}$. After accounting for dust kinetic losses of
+$4.56\times10^{-15}$ in transport and $1.48\times10^{-16}$ during
+remapping, the absolute energy residual was below $2\times10^{-17}$.

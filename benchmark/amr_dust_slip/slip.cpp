@@ -239,8 +239,16 @@ struct Ledger {
 
     template <bool trackHeat = false>
     double advance(Links const &links, Run &run, double next) {
+        return advance<trackHeat>(links, run, next, [] {});
+    }
+
+    template <bool trackHeat>
+    double advance(Links const &links, Run &run, double next, auto const &observe) {
         Budget advected;
-        auto const r = run.advance(links, next, [&](auto const &) { advected = totals<trackHeat>(run); });
+        auto const r = run.advance(links, next, [&](auto const &) {
+            advected = totals<trackHeat>(run);
+            observe();
+        });
 
         require(r.gasUpdates == run.gas().cells(), "Wrong synchronized gas work");
         // The DG step already reports the full layout on each owner.
@@ -429,6 +437,7 @@ int slip(std::string mode) {
         Links links;
         if (mode.starts_with("Seam")) seam::exercise(links, mode);
         else if (mode.starts_with("Wave")) wave::exercise(links, mode);
+        else if (mode.starts_with("Split")) dispersion::splitCases(links, mode);
         else if (mode.starts_with("Dispersion")) dispersion::exercise(links, mode);
         else if (mode.starts_with("Stiff")) stiff::exercise(links, mode);
         else exercise(links, mode);
