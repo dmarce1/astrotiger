@@ -280,22 +280,22 @@ HPX_PLAIN_ACTION(problems::volume::adaptive_m1::remoteM3, amrVolumeM3_action);
 
 namespace problems::volume::adaptive_m1 {
 
-template <class U = M1>
-inline Summary launch(Job const& job, auto const& output) {
-    using Action = std::conditional_t<momentOrder<U> == 1, amrVolumeM1_action,
-        std::conditional_t<momentOrder<U> == 2, amrVolumeM2_action, amrVolumeM3_action>>;
+// Complete every remote action before propagating an error. The local
+// driver has priority, then replies in launch order.
+template <class Action>
+inline Summary runOwners(auto const &job, auto const &local, auto... args) {
     job.check();
     std::vector<hpx::future<void>> replies;
-    for (auto const& site : hpx::find_remote_localities())
-        replies.push_back(hpx::async<Action>(site, job));
+    for (auto const &site : hpx::find_remote_localities())
+        replies.push_back(hpx::async<Action>(site, job, args...));
     Summary result;
     std::exception_ptr failure;
     try {
-        result = evolve<U>(job, output);
+        result = local();
     } catch (...) {
         failure = std::current_exception();
     }
-    for (auto& reply : replies) {
+    for (auto &reply : replies) {
         try {
             reply.get();
         } catch (...) {
@@ -304,6 +304,13 @@ inline Summary launch(Job const& job, auto const& output) {
     }
     if (failure) std::rethrow_exception(failure);
     return result;
+}
+
+template <class U = M1>
+inline Summary launch(Job const& job, auto const& output) {
+    using Action = std::conditional_t<momentOrder<U> == 1, amrVolumeM1_action,
+        std::conditional_t<momentOrder<U> == 2, amrVolumeM2_action, amrVolumeM3_action>>;
+    return runOwners<Action>(job, [&] { return evolve<U>(job, output); });
 }
 
 }    // namespace problems::volume::adaptive_m1
