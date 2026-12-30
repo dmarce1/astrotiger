@@ -8,8 +8,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cmath>
-#include <cstdlib>
 #include <experimental/simd>
 #include <limits>
 #include <string>
@@ -426,9 +426,8 @@ private:
         T const scale = squareScale(getEnergy());
         T const energy = scale * getEnergy();
         T const f = sqrt(fluxSquared(scale)) / energy;
-        if (!std::experimental::all_of(f >= T(0) && f <= T(1))) {
-            std::abort();
-        }
+        assert(std::experimental::all_of(f >= T(0) && f <= T(1)) &&
+            "M1 reduced flux outside [0, 1]");
         // beta = 3 F / (E (2+s)). Rationalize g = 1 - |beta|² to retain
         // the small wave separation as the reduced flux approaches unity.
         T const gap = (T(1) - f) * (T(1) + f);

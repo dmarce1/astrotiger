@@ -783,6 +783,27 @@ TEST(Radiation, IsotropicPressureInEachDimension) {
     checkIsotropicRadiation<3>();
 }
 
+TEST(Radiation, ReducedFluxDiagnosticIsDebugOnly) {
+    using V = std::experimental::fixed_size_simd<double, 2>;
+    using State = RadiationState<V, 1>;
+    EXPECT_FALSE(State(V(0)).sanityCheck());    // M1 input requires positive energy.
+    V flux(0), energy(1);
+    energy[0] = 1.e-300;
+    flux[1] = std::nextafter(1., 2.);
+    State const state({flux, energy});
+    auto const valid = state.realizable();
+    ASSERT_TRUE(valid[0]);
+    ASSERT_FALSE(valid[1]);
+#ifndef NDEBUG
+    EXPECT_DEATH_IF_SUPPORTED((void) state.eigenvalues(0), "M1 reduced flux");
+#else
+    // Only the admissible lane has a defined physical result.
+    auto const speeds = state.eigenvalues(0);
+    EXPECT_NEAR(speeds.lower()[0], -1. / std::sqrt(3.), 1.e-14);
+    EXPECT_NEAR(speeds.upper()[0], 1. / std::sqrt(3.), 1.e-14);
+#endif
+}
+
 TEST(Radiation, ObliqueFluxJacobianActsOnEachEigenvector) {
     checkEigenvectors(RadiationState<double, 1>({0.9, 2.0}));
     checkEigenvectors(RadiationState<double, 2>({0.9, -0.55, 2.0}));
