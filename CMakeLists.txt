@@ -1491,9 +1491,12 @@ if(BUILD_TESTING)
   endforeach()
   # At t=.002 no face of the 32-cell grid lies in the contact search interval.
   set_tests_properties(Problems.Literature_leblanc PROPERTIES FAIL_REGULAR_EXPRESSION " contact_x=")
-  problem_test(Literature_LeBlancResolved --run.problem=leblanc --grid.cellsPerAxis=90 --run.finalTime=1)
-  set_tests_properties(Problems.Literature_LeBlancResolved PROPERTIES
-    PASS_REGULAR_EXPRESSION " contact_x=[3-9]")
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME Problems.Literature_LeBlancResolved COMMAND ${Python3_EXECUTABLE} -B
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_leblanc_contact.py $<TARGET_FILE:octoII>)
+    set_tests_properties(Problems.Literature_LeBlancResolved PROPERTIES
+      ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0" TIMEOUT 180)
+  endif()
   problem_test(Literature_TinyPrism --run.problem=gravity_prism --run.mode=multipole
     --grid.cellsPerAxis=8 --grid.boxLength=1e-90)
   set_tests_properties(Problems.Literature_TinyPrism PROPERTIES

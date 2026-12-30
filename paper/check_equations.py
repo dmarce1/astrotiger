@@ -30,7 +30,7 @@ def inventory(name="octoII"):
 def index():
     audit = (HERE / "equation_audit.md").read_text()
     rows = re.findall(r"^\| \[(\d+)\]\((.+?)\) \| (.+)$", audit, re.M)
-    assert len(rows) == 144
+    assert len(rows) == 157
     assert [(int(n), link) for n, link, _ in rows] == list(enumerate(inventory(), 1))
     assert all(re.search(r"/blob/[a-f0-9]{40}/.+#L\d+-L\d+", text) for _, _, text in rows)
 
@@ -531,7 +531,35 @@ def field_and_binary_checks():
         assert moved == z*(17-moved)
 
 
+def check_source_intervals():
+    from fractions import Fraction as Q
+
+    # A signed column points outwards even when B points inwards.
+    for bs in (Q(-5), Q(5)):
+        ch, cross_term = Q(3), Q(7, 2)
+        current = ch - cross_term / bs
+        assert (ch - current) * bs == cross_term
+    # Add the four budgets before removing the internal transfers.
+    delta, loss, cost, drive, field, work, flux, spin = map(Q, (3, 4, 6, 7, -2, 1, 2, 5))
+    shell = delta + loss - flux + work
+    assert (shell + flux - spin + cost + field - drive
+            + drive - field - work == delta + loss + cost - spin)
+    a0, a1, w = Q(1, 4), Q(3, 4), Q(5, 12)
+    w0, w1, heat = Q(-2), Q(-4), Q(1, 3)
+    change = heat - w * (w1 - w0)
+    assert change + a1*w1 - a0*w0 == heat + (w-a0)*w0 + (a1-w)*w1
+    b, dh, de = Q(1, 5), Q(-1, 12), Q(1, 19)
+    assert b*dh - dh**2/2 - de == (b**2 - (b-dh)**2)/2 - de
+    rho = (Q(100), Q(1, 500))
+    assert sum(heat*r/sum(rho) for r in rho) == heat
+    for a, b in ((Q(0), Q(3)), (Q(5), Q(5) + Q(1, 10**12))):
+        ratio = (b**5 - a**5) / (b**3 - a**3)
+        assert ratio == b*b + a*a - (a*b)**2/(b*b+a*b+a*a)
+    assert Q(3, 10) * (2 - Q(1, 3)) == Q(1, 2)
+
+
 if __name__ == "__main__":
+    check_source_intervals()
     if not __debug__:
         raise SystemExit("Enable Python assertions to run equation checks.")
     index()
@@ -551,4 +579,4 @@ if __name__ == "__main__":
     stellar_checks()
     coupled_checks()
     field_and_binary_checks()
-    print("144 indexed equations and selected independent algebra checks passed.")
+    print("157 indexed equations and selected independent algebra checks passed.")
