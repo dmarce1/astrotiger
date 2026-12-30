@@ -51,6 +51,11 @@ public:
         Opacity const &opacity, bool fixedMetric = true, fo_ccz4::Parameters const &gravity = {},
         std::span<radiation::FrequencyGroup const> groups = {}) const;
 
+    void advanceCoupled(Transport &tr, Vec const &dx, double dt, std::span<Cell const> current,
+        std::span<double const> u, std::span<Cell> next, std::span<double> updated,
+        PairCurrent const &pairs, bool fixedMetric = true, fo_ccz4::Parameters const &gravity = {},
+        std::span<radiation::FrequencyGroup const> groups = {}) const;
+
     int implicitDiffusion(Vec const &dx, double dt, std::span<fo_ccz4::State const> geometry,
         std::span<Material const> matter, std::span<double> energy, bool limited = true,
         double tolerance = 1.e-12, bool closedX = false) const;
@@ -98,6 +103,12 @@ private:
     Shape global, local;
     std::size_t me, ranks, first, count;
     bool accelerator;
+
+    template <class Model>
+    void coupled(Transport &tr, Vec const &dx, double dt, std::span<Cell const> current,
+        std::span<double const> u, std::span<Cell> next, std::span<double> updated,
+        Model const &model, bool fixed, fo_ccz4::Parameters const &gravity,
+        std::span<radiation::FrequencyGroup const> groups) const;
 
     double stage(Transport &tr, Shape orders, Vec const &dx, double dt, bool nodal,
         std::span<fo_ccz4::State const> geometry, std::span<double const> u, std::span<double> out,

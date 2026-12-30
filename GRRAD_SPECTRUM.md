@@ -96,8 +96,100 @@ have the densitized cell, band and moment layout of `Transport::advance`.
 Only the per-worker scratch uses local, undensitized components. All bands
 contribute to the stress used by FO-CCZ4 when `fixedMetric` is false.
 For transport alone, supply bands and zero gray opacities to
-`advanceCoupled`. This also supports PN. Pair-bearing gas requires the
-composition-aware local interface described above.
+`advanceCoupled`. This also supports PN.
+
+## Comoving thermal pairs
+
+Use the CPU `PairCurrent` overload to evolve the gas, photons and free
+pairs together. [Budnik et al., §3.1, Eqs. 28–32](https://arxiv.org/pdf/1005.0141#page=7)
+evolve the positron current alongside baryon number, total energy and
+momentum, and angular radiation transport in a steady relativistic shock.
+Here the time-dependent Valencia update uses the same single bulk velocity
+and a constant-Γ mixture, with the explicit transport and implicit source
+split used for multigroup GR radiation by
+[Anninos and Fragile, §3](https://arxiv.org/pdf/2007.12195#page=4).
+
+In this section D includes the volume factor. For a singly charged
+background with fixed pair-free molecular weight μ, write
+
+```text
+D = √γ ρ_b W                    n₀ = ρ_b / (2 μ mᵤ)
+z = n₊ / n₀                     n₋ = (1 + z) n₀
+Q = D z                         b = mₑ / (2 μ mᵤ)
+p = 2 n₀ (1 + z) k_B T         w = ρ_b (1 + 2 b z) + Γ p / (Γ − 1)
+E = w W² − p                    S_i = w W² v_i
+τ = √γ E − D                    F^i_Q = Q (α v^i − β^i)
+```
+
+Here ρ_b is proper baryonic density, w is proper enthalpy density, and
+the stored momentum is √γ S_i. One new scalar Q per cell suffices because
+charge neutrality fixes n₋. Both D and Q use the same local Lax–Friedrichs
+flux and wave bound. The [mixture recovery](include/grrad_pair.hpp)
+temporarily substitutes D + 2bQ and τ − 2bQ in the Γ-law inversion. This
+preserves E, gives the total pressure and frozen-composition sound speed,
+and returns baryonic density in `primitive.rho`. Use the original gas array
+for fluxes. Geometric work and FO-CCZ4 backreaction use that same recovered
+stress tensor and the summed radiation moments.
+
+Initialize `v[i]` with positive baryonic density, contravariant Eulerian
+velocity in the coordinate basis and **total** pressure. The transport
+velocity is αvⁱ − βⁱ. Use nonnegative `z[i]` and the full solver and scratch
+from the example above. All input and trial arrays must be disjoint.
+
+```cpp
+grrad::ThermalPairs const eos(mu, gamma);
+std::vector<double> q(cells.size()), trial(cells.size());
+for (std::size_t i = 0; i < cells.size(); ++i) {
+    cells[i].gas = eos.fromPrimitive(cells[i].geometry, v[i], z[i]);
+    q[i] = cells[i].gas[valencia::mass] * z[i];
+}
+for (int step = 0; step < steps; ++step) {
+    grrad::advanceSpectral(transport, shape, dx, dt, cells, initial, next, updated,
+        solver, scratch, grrad::PairCurrent{eos, q, trial}, fixedMetric);
+    cells.swap(next);
+    initial.swap(updated);
+    q.swap(trial);
+}
+```
+
+The first-order step transports space and frequency, optionally updates the
+metric, then converts the transported Q/D to z in each new Eulerian frame.
+The [full collision solve](README.md#electronpositron-production-and-annihilation)
+uses α Δt and the same temperature and velocity for Compton scattering,
+creation and annihilation. It returns Q = D z with D held fixed. The
+opposite radiation four-momentum increment already includes the change in
+pair rest energy. Adding a separate heat or rest-mass source would count it
+twice. The configured background Thomson opacity is prescribed per proper
+length and independent of the evolving density. Pairs increase the Compton
+opacity by the factor 1 + 2z. To isolate transport, pass `PairCurrent` in
+place of `Opacity` to `advanceCoupled` with the same frequency groups.
+
+The implicit solver commits only converged material and photon states.
+Following the subcycling strategy of
+[Norman et al.](https://doi.org/10.1088/0067-0049/216/1/16), a failed
+iteration halves the remaining local source intervals, up to four cuts per
+cell. Each accepted interval updates both matter and radiation. No extra
+spatial transport, halo exchanges or collective retries are needed. Invalid
+input and inadmissible states still reject the trial.
+
+The default two-photon model conserves the periodic sum of
+`2 b Q + Σ_g (√γ E_g / ε_g)` for representative photon energies
+ε_g in electron rest units when true absorption, thermal emission and
+frequency work are absent. More generally only the local source has
+equal and opposite material and photon four-momentum increments. Metric
+sources can change coordinate totals. Resolve the pair threshold and
+broadened line, respect the combined CFL bound, and discard all three
+trial buffers on a failed solve before retrying with a shorter step.
+
+This interface covers positive-density M1–M4 finite-volume GRHD with
+instantaneous thermalization, unit light speed and `Compton::full`.
+Free three-photon reactions may be selected in the existing solver and
+change the photon count budget. Bound positronium and kinetic populations
+require additional fields and are rejected. Independent electron and
+positron streams and [external magnetic conversion](MAGNETIC_PAIR_PRODUCTION.md)
+are separate models. The latter transfers transverse momentum to the
+prescribed field. This step does not apply that source or evolve the field.
+The pair-free overload retains the original five material fields.
 
 ## CUDA batches
 
@@ -151,11 +243,14 @@ grrad::advanceSpectral(domain, transport, dx, dt, cells, initial, next, updated,
 gray GRHD or GRMHD, `exchangeSpectrum` for full grouped collisions,
 and `spectrumRate` for a grouped IMEX source. The three source interfaces
 also accept one entry per DG node. Optional pair abundances are local to
-each node. The combined finite-volume step requires a gamma-law gas without
-pair chemistry.
+each node. For coupled thermal pairs pass `grrad::PairCurrent{eos, q, trial}` in
+place of `mu, gamma` on every site. The CPU path appends Q and its normal
+flux to the existing gas trace (two extra doubles per face cell, no
+additional messages). CUDA domains reject this combined pair step.
+The CUDA local collision interfaces above remain available.
 
-The domain selects CPU or CUDA execution. Source updates keep all frequency
-bands together on the owner. Only a collective status and maximum iteration
-count cross localities during an implicit source step. Call the same
-collective functions in the same order on every site, and discard trial
-buffers everywhere if any site reports failure.
+Source updates keep all frequency bands together on the owner. The coupled
+thermal pair step exchanges only the collective success status during its
+source solve. Source-only implicit solves also reduce the maximum iteration
+count. Call the same collective functions in the same order on every site,
+and discard trial buffers everywhere if any site reports failure.

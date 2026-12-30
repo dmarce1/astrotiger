@@ -21,6 +21,7 @@ using Shape = std::array<std::size_t, 3>;
 // times the orthonormal moments in OctoII's Mn or real Pn ordering.
 // Pack/unpack convert to and from the original local angular conventions.
 struct Cell;
+struct PairCurrent;
 
 class Transport {
 public:
@@ -66,6 +67,14 @@ private:
     friend void advanceCoupled(Transport &, Shape, Vec const &, double, std::span<Cell const>,
         std::span<double const>, std::span<Cell>, std::span<double>, Opacity const &, bool,
         fo_ccz4::Parameters const &, std::span<radiation::FrequencyGroup const>);
+    friend void advanceCoupled(Transport &, Shape, Vec const &, double, std::span<Cell const>,
+        std::span<double const>, std::span<Cell>, std::span<double>, PairCurrent const &, bool,
+        fo_ccz4::Parameters const &, std::span<radiation::FrequencyGroup const>);
+    template <class Model>
+    void coupled(Shape shape, Vec const &dx, double dt, std::span<Cell const> current,
+        std::span<double const> radiation, std::span<Cell> next, std::span<double> updated,
+        Model const &model, bool fixedMetric, fo_ccz4::Parameters const &gravity,
+        std::span<radiation::FrequencyGroup const> groups);
     // The enclosing stage validates material once per point, before the band loop.
     Moments evaluateValidated(Frame const &frame, std::span<double const> u, std::span<double> rhs,
         std::span<double> flux, Material const &matter, State *gasGain,
@@ -95,6 +104,13 @@ struct Cell {
 void advanceCoupled(Transport &transport, Shape shape, Vec const &dx, double dt,
     std::span<Cell const> current, std::span<double const> radiation, std::span<Cell> next,
     std::span<double> updated, Opacity const &opacity, bool fixedMetric = true,
+    fo_ccz4::Parameters const &gravity = {},
+    std::span<radiation::FrequencyGroup const> groups = {});
+
+// Transport only. PairCurrent supplies the EOS and an extra conserved field.
+void advanceCoupled(Transport &transport, Shape shape, Vec const &dx, double dt,
+    std::span<Cell const> current, std::span<double const> radiation, std::span<Cell> next,
+    std::span<double> updated, PairCurrent const &pairs, bool fixedMetric = true,
     fo_ccz4::Parameters const &gravity = {},
     std::span<radiation::FrequencyGroup const> groups = {});
 
