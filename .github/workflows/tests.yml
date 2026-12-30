@@ -42,7 +42,7 @@ jobs:
           sudo apt-get -o DPkg::Lock::Timeout=120 update -qq
           sudo apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends \
             build-essential gcc-13 g++-13 cmake ninja-build pkg-config curl git \
-            libasio-dev libhwloc-dev libboost-dev libfftw3-dev libgtest-dev \
+            libasio-dev libhwloc-dev libboost-dev libfftw3-dev \
             libhdf5-dev libsilo-dev python3-numpy python3-h5py
 
       - name: Restore HPX
@@ -64,12 +64,17 @@ jobs:
           key: ${{ steps.hpx.outputs.cache-primary-key }}
 
       - name: Configure OctoII
+        # Build the pinned GoogleTest with GCC 13. Ubuntu's archive needs a newer C++ runtime.
         run: |
           echo "LD_LIBRARY_PATH=$HOME/.cache/octoii/hpx/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
           /usr/bin/cmake -S . -B /var/tmp/octoii-build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
+            -DCMAKE_DISABLE_FIND_PACKAGE_GTest=ON \
             -DCMAKE_PREFIX_PATH="$HOME/.cache/octoii/hpx" \
             -DPython3_EXECUTABLE=/usr/bin/python3
+
+      - name: Verify GoogleTest linkage with grrad_tests
+        run: /usr/bin/cmake --build /var/tmp/octoii-build --target grrad_tests
 
       - name: Build OctoII and all default tests
         run: /usr/bin/cmake --build /var/tmp/octoii-build
