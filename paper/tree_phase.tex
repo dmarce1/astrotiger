@@ -149,3 +149,39 @@ The constrained-transport restart tests move a live state from three localities 
 The \phasecode{benchmark/movie_review/mergers/README.md}{QC-0 comparison} at $N=80$ and 96 aligns 53 saved slices at identical coordinate times.
 On both grids the degree-22 common-horizon search was unresolved at $t=19.17125$ and passed at $19.2325$.
 The degree-12 search first passed at $19.66125$ on the same data. The difference measures the sensitivity of first detection to angular resolution. Sampling and the surface search limit the inference of a formation time.
+
+\subsection{Gravity, Parallel Execution, and Restart}\label{sec:execution_update}
+\runin{Centering a signed periodic source}
+Subtracting the mean density can overflow even when every density and the final gravitational field are representable.
+In the \wavecode{benchmark/gravity_centering/README.md}{periodic test}, one point of an $8^3$ grid has the opposite sign from the other 511 points. The control rescales density and $G$ in opposite directions to preserve $G\rho$.
+The multigrid and FFT solvers subtract a mean and then a residual mean.
+Before each subtraction the \wavecode{src/gravity_center.hpp}{centering routine} checks the absolute offset against $2^{969}$.
+If either reaches this threshold, it scales the source and offsets by $1/8$ once in the existing workspace, leaving three exponent bits for intermediate results.
+Restoring the scale uses the extended exponent range of \code{long double} on the test machine.
+The exceptional path adds one local pass and no communication. Isolated sources bypass centering.
+The signed controls passed on one and three HPX localities. Ordinary outputs matched their respective unscaled controls byte for byte.
+
+\runin{Periodic smoothing on GPUs}
+The \wavecode{src/cuda_gravity.cu}{CUDA smoother} uses bit masks for periodic neighbor indices on compact power-of-two grids with at most 1024 cells per axis and launches 128 threads per block.
+In \wavecode{benchmark/cuda_gravity/smoothing.md}{six alternating pairs} on $64^3$ cells, the median time for two fourth-order forward sweeps fell from 70.37 to $60.93\,\mu{\rm s}$ on the RTX~3090 but rose from 1953.54 to $1967.39\,\mu{\rm s}$ on the P400.
+Both directions of change held in all six pairs. On each device 160 field comparisons and 32 solver comparisons gave bitwise agreement. The $32^3$ fourth-order adaptive solves ran faster on both devices by factors of 1.057 and 1.063, respectively.
+
+\runin{Work distribution}
+A \wavecode{src/amr_parallel.cpp}{wave of independent faces} with $n$ entries and $p$ workers uses blocks of $\max(1,\min(16,\lfloor n/(16p)\rfloor))$ entries per queue claim.
+A worker finishes a claimed block before propagating the first exception, and all workers join before the next wave.
+Irregular patch tasks and prepartitioned Poisson work remain individually claimable.
+The optional \wavecode{docs/cuda_localities.md}{HPX launcher} assigns one locality per visible allocated GPU in the supplied device order and one per CPU-only node. Each GPU locality sees its device as ordinal zero.
+
+\runin{Block floating point}
+The \wavecode{bfp/README.md}{block floating-point library} now resides in the solver source tree.
+The \wavecode{benchmark/dg_bfp/README.md}{experimental DG volume kernel} decodes two adjacent blocks of 32 values per mode with separate exponents and handles a trailing block singly.
+Decoded input storage increases from 1536 to 3072 bytes in two dimensions and from 2560 to 5120 bytes in three. Output storage is unchanged.
+At width 32 the \wavecode{bfp/docs/unpack/README.md}{AVX-512 conversion test} on MrCharlie reduced median time per value by 17.10\% relative to the single-block assembly loop and 9.35\% relative to the intrinsic implementation. These timings exclude the DG flux calculation and repacking.
+
+\runin{Recovery of magnetic fields}
+The \wavecode{benchmark/amr_mhd_wave_restart.md}{DG3 Alfv\'en wave test} uses HLLD and constrained transport with both RK3 and ADER.
+Three HPX localities write a checkpoint. A single locality reloads it, partially coarsens the grid from 176 to 120 cells, and writes the next checkpoint for three localities.
+Rejected file reads preserved all 28,080 solution and potential coefficients and all 17,280 electric field workspace values.
+After repair and an exchange of peer assignments, both the clean and retried cycle-five states and the sampled shared electromotive forces agreed bitwise with the serial reference.
+The integral drift, divergence and normal jump stayed below $\pow{2.221}{-16}$, $\pow{1.388}{-16}$ and $\pow{5.552}{-16}$, respectively.
+This test covers file recovery and retries on a staged grid. All participating localities remained available during each run.

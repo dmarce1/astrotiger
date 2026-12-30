@@ -1,24 +1,56 @@
 \subsection{Transport across Refinement Boundaries}\label{sec:across}
-We now consider the \href{https://github.com/dmarce1/octoII/tree/96430f4cca4687f1878da564f89531ddb1c9890e}{\texttt{96430f4c} revision}.
-A common test of two transport schemes is to compare solutions on the same cells after changing the number of owners. A separate test asks how the error at a refinement boundary changes as the cells shrink.
 \newcommand{\latestcode}[2]{\href{https://github.com/dmarce1/octoII/blob/96430f4cca4687f1878da564f89531ddb1c9890e/#1}{#2}}
-
+\newcommand{\wavecode}[2]{\href{https://github.com/dmarce1/octoII/blob/2d13dcc9a3e0c5c7a113e3cdf4d95e6142b56ec5/#1}{#2}}
 \runin{Subcycling a smooth contact}
-Two Runge--Kutta stages can refer to the same time and still require different interface data.
-The \latestcode{src/nodal_amr_rk.hpp}{nodal Euler solver} now predicts the input to each stage on both sides of a level boundary.
-The method follows the prediction and conservative flux correction strategy of \citet{hoang}. OctoII uses ten stages for its fourth-order method.
-For a donor with local volume derivative $f$ scaled by the parent time step, the cubic expansion uses $f$, $f'f$, $f'(f'f)$ and $f''(f,f)$.
-For a parent stage the coefficients are the corresponding entries of $c$, $Ac$, $A^2c$ and $A(c^2)/2$, where $A$ is the RK matrix, $c$ contains the stage abscissae and the square acts elementwise.
-For a child, the solver first translates the expansion to the start of its substep. An inadmissible prediction falls back to the initial donor state.
-The corrected flux on both sides is the time integral from the fine grid.
-The density limiter now includes the adjoining element's nodal range for both RK and ADER. Two traces alone can coincide on a smooth wave and give a spuriously narrow bound.
+In the \wavecode{src/nodal_amr_step.hpp}{nodal Euler solver} at \texttt{2d13dcc9}, the coarse element takes a full step at its own Courant limit.
+The solver predicts the coarse trace, completes all $r$ fine steps of duration $\Delta t_c/r$, then advances the parent by $\Delta t_c$.
+This order avoids extrapolating a fine state over the parent interval.
+The strategy of stage prediction and conservative flux correction follows \citet{hoang}. The two flux moments below are specific to OctoII.
 
-The \latestcode{benchmark/nodal_amr_order.md}{contact test} advects a sinusoidal density perturbation at constant pressure across two fixed level boundaries on a periodic square.
-With $2{:}1$ refinement, doubling the coarse width from 32 to 64 at $t=0.08$ gave global density $L_1$ orders of 4.06 (RK) and 4.05 (ADER) for normal incidence and 4.16 and 4.15 for oblique incidence.
-The test divides the integrated error on each one-cell interface strip by its area. Without this division the shrinking strip alone would contribute one apparent order.
-For the normal wave the fine-side rates were 6.05 and 4.26. A high rate at a particular cut does not raise the design order.
-The MrCharlie study also exposed a cost. The coarse RK update needs a fine donor over the entire parent interval. Basing its Courant limit on the donor spacing increased the oblique calculation from 24 to 47 parent cycles at width 64. The maximum pressure error fell from $\pow{2.1}{-6}$ to $\pow{5.11}{-15}$.
-These rates apply to fixed interfaces and smooth data.
+Two stages of the ten-stage fourth-order strong-stability-preserving RK method can share an abscissa and still require different inputs.
+Let $f$ denote the local volume derivative scaled by $\Delta t_c$, and let $A$, $b$ and $c$ denote the RK matrix, weights and abscissae.
+In the \wavecode{src/nodal_amr_rk.hpp}{cubic expansion} the parent-stage coefficients of $f$, $f'f$, $f'(f'f)$ and $f''(f,f)$ are the entries of $c$, $Ac$, $A^2c$ and $A(c^2)/2$, respectively, with the square taken elementwise.
+For a child the solver translates the expansion to the start of the substep and rescales the increments.
+An inadmissible initial trace falls back to the cell mean. A failed volume probe freezes the trace in time, and a failed stage prediction restores the initial value at that node.
+
+At one fine subface node let $F_{si}$ denote the HLLC flux at stage $i$ of child step $s$, in a common coordinate direction.
+Let $B_{si}$ and $B_i$ be the physical fluxes of the coarse predictor evaluated with the child and parent stage coefficients, respectively.
+For $x_{si}=(s+c_i)/r$ and $L(x)=2x-1$, the child accumulates a mean flux and a linear moment of the flux difference,
+\begin{equation}\label{eq:fluxmean}
+ M=\sum_{s=0}^{r-1}\sum_{i=1}^{10}\frac{b_i}{r}F_{si},
+\end{equation}
+\begin{equation}\label{eq:fluxslope}
+ S=3\sum_{s=0}^{r-1}\sum_{i=1}^{10}\frac{b_i}{r}L(x_{si})(F_{si}-B_{si}).
+\end{equation}
+The parent constructs a flux for each stage before restricting the subfaces with their area weights,
+\begin{equation}\label{eq:fluxstage}
+ G_i=B_i+\left(M-\sum_j b_j B_j\right)+L(c_i)S.
+\end{equation}
+The RK quadrature gives $1$, $0$ and $1/3$ for the integrals of $1$, $L$ and $L^2$ on $[0,1]$, respectively. Hence
+\begin{equation}\label{eq:fluxid}
+ \sum_i b_iG_i=M,\qquad 3\sum_i b_iL(c_i)(G_i-B_i)=S.
+\end{equation}
+The common time integral is $\Delta t_c M$. The second identity distributes the correction among the stages.
+In the bounded Sod tests, any initial coarse trace node with density, pressure or tracer $\tau$ at or below $(1+64\epsilon)$ times its prescribed floor triggers $G_i=M$ throughout that subface, where $\epsilon$ is double-precision machine epsilon.
+This exception preserves the integral but drops the slope constraint.
+
+Across HPX localities, the coarse owner sends one 16-node donor cell per consecutive set of subfaces with the same cell and peer.
+Both owners form the predictor. The fine owner returns two four-node arrays, $M$ and $S$, and two density bounds per subface.
+This reduces the cross-level exchanges per parent step from three to two. Both RK and ADER include neighboring nodal extrema in the density limiter. ADER still samples its space--time predictor at fine quadrature times.
+
+\runin{Interface errors}
+The \wavecode{benchmark/nodal_amr_order.md}{contact test} advects a sinusoidal density wave at constant pressure across two fixed refinement boundaries on a periodic square.
+The Courant number is $3/7$ on the first RK step and $6/7$ thereafter, and $1/7$ for ADER.
+For the oblique wave at coarse width $W=64$, $r=2$ and $t=0.08$, RK took 24 parent and 48 child steps, down from 47 and 94 with the fine-spacing restriction.
+Peak pressure errors were $\pow{1.22}{-13}$ and $\pow{2.92}{-13}$ with LLF and HLLC subcells, respectively.
+Two HPX owners reproduced the serial fields bit for bit for both choices.
+
+Doubling $W$ from 32 to 64 at $r=2$ gave global density $L_1$ orders of 4.06 (RK) and 4.05 (ADER) for normal incidence and 4.16 and 4.15 for oblique incidence.
+Dividing the integrated error in the one-cell fine strip by its area gave normal-incidence rates of 5.93 and 4.26. These local rates do not establish a higher design order.
+For $r=3$ and $W=16$ to 32, sampling the flux difference at the same child stages gave a fine-strip RK rate of 4.12. Subtracting a predictor slope sampled at parent stages gave 3.686, below the test threshold of 3.7.
+At $W=8$, omitting only the last term in Equation~(\ref{eq:fluxstage}) let the oblique pressure error exceed $10^{-4}$ by cycle 27.
+
+The following radiation tests refer to \href{https://github.com/dmarce1/octoII/tree/96430f4cca4687f1878da564f89531ddb1c9890e}{\texttt{96430f4c}}.
 
 \runin{Radiation tests by geometry}
 The \latestcode{benchmark/amr_coverage.json}{AMR manifest} now lists 181 common cases and 10 dedicated checks.

@@ -30,9 +30,35 @@ def inventory(name="octoII"):
 def index():
     audit = (HERE / "equation_audit.md").read_text()
     rows = re.findall(r"^\| \[(\d+)\]\((.+?)\) \| (.+)$", audit, re.M)
-    assert len(rows) == 98
+    assert len(rows) == 102
     assert [(int(n), link) for n, link, _ in rows] == list(enumerate(inventory(), 1))
     assert all(re.search(r"/blob/[a-f0-9]{40}/.+#L\d+-L\d+", text) for _, _, text in rows)
+
+
+def flux_moments():
+    # SSPRK(10,4) at one fine subface node. Repeated times have distinct inputs.
+    c = [F(k, 6) for k in (0, 1, 2, 3, 4, 2, 3, 4, 5, 6)]
+    b = F(1, len(c))
+    legendre = [2*x - 1 for x in c]
+    assert [sum(b*z**k for z in legendre) for k in range(3)] == [1, 0, F(1, 3)]
+    parent = [x**3 + F(i, 13) for i, x in enumerate(c)]
+    for r in (2, 3):
+        mean = moment = 0
+        for s in range(r):
+            for i, x in enumerate(c):
+                u = (s + x)/r
+                predictor = u**3 + F(i, 13*r)
+                flux = predictor + 2 + 5*(2*u - 1)
+                mean += b*flux/r
+                moment += 3*b*(2*u - 1)*(flux - predictor)/r
+        assert moment == 5
+        delta = mean - b*sum(parent)
+        stages = [v + delta + z*moment for v, z in zip(parent, legendre)]
+        assert b*sum(stages) == mean
+        assert 3*b*sum(z*(g-v) for z, g, v in zip(legendre, stages, parent)) == moment
+        floor_stages = [mean]*len(c)
+        assert b*sum(floor_stages) == mean
+        assert floor_stages != [v + delta for v in parent]
 
 
 def reconstruction():
@@ -302,6 +328,7 @@ if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Enable Python assertions to run equation checks.")
     index()
+    flux_moments()
     reconstruction()
     fluid_and_drag()
     radiation()
@@ -312,4 +339,4 @@ if __name__ == "__main__":
     taper_checks()
     treepm_checks()
     phase_checks()
-    print("98 indexed equations and selected independent algebra checks passed.")
+    print("102 indexed equations and selected independent algebra checks passed.")

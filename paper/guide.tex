@@ -12,9 +12,9 @@ Gas dynamics\newline\S\ref{sec:fluids} & Newtonian Euler (HLLC, HLLE fallback) a
 \rowgap
 Spatial update\newline\S\ref{sec:modal}, \S\ref{sec:weno}, \S\ref{sec:across} & Modal Legendre and nodal Lobatto DG, subcell fluxes, finite-volume WENO & CWENOZ weights, FS2 detection, moment limiting and Bernstein bounds.\\
 \rowgap
-Mesh and time\newline\S\ref{sec:amr}, \S\ref{sec:selective} & Patch and octree AMR, jump and shadow tags, SSPRK, IMEX RK and ADER & Synchronized or subcycled levels, refluxing, rotating and expanding Euler grids.\\
+Mesh and time\newline\S\ref{sec:amr}, \S\ref{sec:selective} & Patch and octree AMR, jump and shadow tags, SSPRK, IMEX RK and ADER & Refluxing, rotating and expanding grids. Nodal RK subcycles with two flux moments at full coarse CFL.\\
 \rowgap
-Magnetism\newline\S\ref{sec:idealmhd}, \S\ref{sec:amrmhd}, \S\ref{sec:magnetic_update} & Ideal MHD with HLLD or HLL, constrained transport (CT) or hyperbolic cleaning (GLM) & CT shares a normal field across faces. GLM propagates and damps divergence error.\\
+Magnetism\newline\S\ref{sec:idealmhd}, \S\ref{sec:amrmhd}, \S\ref{sec:magnetic_update} & Ideal MHD with HLLD or HLL, constrained transport (CT) or hyperbolic cleaning (GLM) & CT shares the normal field through restart. GLM damps divergence errors.\\
 \rowgap
 Material\newline\S\ref{sec:matter}, \S\ref{sec:cold} & Ideal gas, Helmholtz and BSk24 equations of state, Saha ionization and molecular equilibrium & BSk24 combines a cold neutron-star equation of state with thermal pressure.\\
 \rowgap
@@ -34,7 +34,7 @@ Gas and radiation\newline\S\ref{sec:groups}, \S\ref{sec:twohierarchies} & Euler-
 \rowgap
 Pairs and light\newline\S\ref{sec:pairs} & Compton scattering, pair creation and annihilation, positronium, lepton moments & Thermal or kinetic populations, angular transport and bound-state cascades.\\
 \midrule
-Gravity\newline\S\ref{sec:gravity}, \S\ref{sec:fields}, \S\ref{sec:gravity_update} & Euler--Poisson, multigrid with optional FMG, FFT, fast multipoles, 3D P$^3$M and TreePM & Multipole boundaries, James screening and tensor Hermite interpolation.\\
+Gravity\newline\S\ref{sec:gravity}, \S\ref{sec:fields}, \S\ref{sec:gravity_update} & Euler--Poisson, multigrid with optional FMG, FFT, fast multipoles, 3D P$^3$M and TreePM & Multipole boundaries, James screening, Hermite interpolation and scaled periodic sources.\\
 \rowgap
 Dark matter\newline\S\ref{sec:particles}, \S\ref{sec:treepm} & Cloud-in-cell, kick--drift--kick, mesh, direct or tree short-range forces, phase-space halo finding & Periodic TreePM with or without gas. Mixed runs use a fixed epoch.\\
 \rowgap
@@ -46,9 +46,9 @@ Spacetime\newline\S\ref{sec:relativity}, \S\ref{sec:balance} & Harmonic 1PM, two
 \rowgap
 Relativistic matter\newline\S\ref{sec:valencia}, \S\ref{sec:grrad} & Valencia GRHD and GRMHD, well-balanced stellar evolution, relativistic radiation & FLRW gas, hydrostatic (TOV) stars, tapered poloidal fields and null geodesics.\\
 \rowgap
-Execution\newline\S\ref{sec:simd}, \S\ref{sec:execution} & CPU SIMD kernels, HPX patch and slab ownership, selected CUDA kernels & Checkpoints, restart and data transfers. Block floating point is experimental.\\
+Execution\newline\S\ref{sec:simd}, \S\ref{sec:execution}, \S\ref{sec:execution_update} & SIMD, HPX patch and slab ownership, batched face work and CUDA kernels & Restart across localities, one locality per GPU and experimental block floating point.\\
 \bottomrule
 \end{tabular*}
-\par\raggedright\tablecomments{Sections~\ref{sec:inventory}--\ref{sec:newchecks} trace recent additions through \texttt{c14c72c9}. The linked sections give the applicable meshes and couplings.}
+\par\raggedright\tablecomments{Sections~\ref{sec:inventory}--\ref{sec:execution_update} trace recent additions through \texttt{2d13dcc9}. The linked sections give the applicable meshes and couplings.}
 \end{table}
 \FloatBarrier
