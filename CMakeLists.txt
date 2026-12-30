@@ -416,6 +416,9 @@ target_link_libraries(hpx_patches PRIVATE amr_hydro)
 if(BUILD_TESTING)
   find_package(Python3 QUIET COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)
+    add_test(NAME Problems.RunOptions COMMAND ${Python3_EXECUTABLE} -B
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_run_options.py $<TARGET_FILE:octoII>)
+    set_tests_properties(Problems.RunOptions PROPERTIES TIMEOUT 180)
     add_test(NAME AmrDistributed.Catalog COMMAND ${Python3_EXECUTABLE} -B
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_amr_catalog.py $<TARGET_FILE:octoII> --core)
     add_test(NAME AmrDistributed.CatalogVolumeMoments COMMAND ${Python3_EXECUTABLE} -B
@@ -834,6 +837,7 @@ if(OCTOII_JAMES AND OCTOII_HELMHOLTZ AND OCTOII_NUCLEAR_NETWORK STREQUAL "aprox1
 endif()
 include(cmake/amr_spacetime.cmake)
 include(cmake/relativistic_amr.cmake)
+include(cmake/rotating_grmhd.cmake)
 include(cmake/amr_noh.cmake)
 include(cmake/amr_corner.cmake)
 include(cmake/amr_volume_tube.cmake)
@@ -1489,9 +1493,12 @@ if(BUILD_TESTING)
   endforeach()
   # At t=.002 no face of the 32-cell grid lies in the contact search interval.
   set_tests_properties(Problems.Literature_leblanc PROPERTIES FAIL_REGULAR_EXPRESSION " contact_x=")
-  problem_test(Literature_LeBlancResolved --run.problem=leblanc --grid.cellsPerAxis=90 --run.finalTime=1)
-  set_tests_properties(Problems.Literature_LeBlancResolved PROPERTIES
-    PASS_REGULAR_EXPRESSION " contact_x=[3-9]")
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME Problems.Literature_LeBlancResolved COMMAND ${Python3_EXECUTABLE} -B
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_leblanc_contact.py $<TARGET_FILE:octoII>)
+    set_tests_properties(Problems.Literature_LeBlancResolved PROPERTIES
+      ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0" TIMEOUT 180)
+  endif()
   problem_test(Literature_TinyPrism --run.problem=gravity_prism --run.mode=multipole
     --grid.cellsPerAxis=8 --grid.boxLength=1e-90)
   set_tests_properties(Problems.Literature_TinyPrism PROPERTIES

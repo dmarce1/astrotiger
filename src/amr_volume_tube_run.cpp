@@ -193,7 +193,10 @@ void features(Domains const& domain, std::vector<Sample<State>> const& line,
     std::optional<ref::Tube<State>> const& tube, double time) {
     auto const& name = domain[0].name;
     auto const x = [&](auto const& l) { return domain[l.level].x(l.index); };
-    auto const locate = [&](double lo, double hi, bool density) {
+    auto const pressureDrop = [](State const& left, State const& right) {
+        return left.getPressure() - right.getPressure();
+    };
+    auto const locate = [&](double lo, double hi, auto const& jump) {
         double best = 0;
         std::optional<double> result;
         for (std::size_t i = 1; i < line.size(); ++i) {
@@ -201,8 +204,7 @@ void features(Domains const& domain, std::vector<Sample<State>> const& line,
             double const face = domain[l.level].x0 + l.index * domain[l.level].dx;
             if (face < lo || face > hi) continue;
             auto const& left = line[i - 1].u;
-            double const score = density ? std::abs(left.getDensity() - l.u.getDensity()) :
-                left.getPressure() - l.u.getPressure();
+            double const score = jump(left, l.u);
             if (score > best) {
                 best = score;
                 result = face;
@@ -224,7 +226,7 @@ void features(Domains const& domain, std::vector<Sample<State>> const& line,
     } else if (name == "noh_wall") {
         auto const& wall = line.front().u;
         auto const post = ref::nohWallPost<State>();
-        if (auto const front = locate(0, 1, false)) std::printf(" shock_x=%.9g", *front);
+        if (auto const front = locate(0, 1, pressureDrop)) std::printf(" shock_x=%.9g", *front);
         std::printf(" shock_exact=%.12g rho_post=%.12g p_post=%.12g rho_wall=%.12g p_wall=%.12g"
                     " e_wall=%.12g e_post=%.12g wall_impulse_exact=%.15g",
             time * ref::nohWallSpeed(), post.getDensity(), post.getPressure(), wall.getDensity(),
@@ -234,8 +236,8 @@ void features(Domains const& domain, std::vector<Sample<State>> const& line,
         double const contact = tube->x0 + time * tube->uStar;
         double const shock = tube->x0 + time * tube->shock;
         double const mid = 0.5 * (contact + shock);
-        if (auto const front = locate(mid, 9, false)) std::printf(" shock_x=%.9g", *front);
-        if (auto const jump = locate(tube->x0, mid, true)) std::printf(" contact_x=%.9g", *jump);
+        if (auto const front = locate(mid, 9, pressureDrop)) std::printf(" shock_x=%.9g", *front);
+        if (auto const jump = locate(tube->x0, mid, tube->contactJump())) std::printf(" contact_x=%.9g", *jump);
         double peak = 0;
         for (auto const& l : line)
             if (x(l) > tube->x0)
@@ -243,7 +245,7 @@ void features(Domains const& domain, std::vector<Sample<State>> const& line,
         std::printf(" shock_exact=%.9g contact_exact=%.9g e_overshoot=%.9g", shock, contact,
             peak - tube->pStar / (State::kGammaMinusOne * tube->rhoShock));
     } else if (name == "shu_osher") {
-        if (auto const front = locate(-5, 5, false)) {
+        if (auto const front = locate(-5, 5, pressureDrop)) {
             std::printf(" shock_x=%.9g", *front);
             double lo = std::numeric_limits<double>::max(), hi = 0, peakX = 0;
             for (auto const& l : line) {

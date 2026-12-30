@@ -8,6 +8,7 @@
 #include <vector>
 
 #include <hpx/hpx_init.hpp>
+#include <hpx/program_options/errors.hpp>
 #include <hpx/runtime_local/get_locality_id.hpp>
 #include <hpx/runtime_local/startup_function.hpp>
 
@@ -55,5 +56,10 @@ int main(int argc, char* argv[]) {
     cfg.push_back("hpx.stacks.small_size=1048576");
     hpx::init_params init_params;
     init_params.cfg = std::move(cfg);
-    return hpx::init(argc, argv, init_params);
+    try {
+        return hpx::init(argc, argv, init_params);
+    } catch (hpx::program_options::invalid_command_line_syntax const& error) {
+        std::fprintf(stderr, "octoII: %s\nUse --help to see available options.\n", error.what());
+        return 1;
+    }
 }
