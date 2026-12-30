@@ -22,6 +22,7 @@
 #include <hpx/collectives/create_communicator.hpp>
 #include <hpx/modules/runtime_local.hpp>
 #include <hpx/modules/threading_base.hpp>
+#include <hpx/parallel/algorithms/for_loop.hpp>
 #include <hpx/serialization/vector.hpp>
 
 #include "amr_collectives.hpp"
@@ -108,7 +109,10 @@ struct DistributedFft::Impl {
     std::unique_ptr<fftw_hpx::PrunedPlan> pruned;
     c::communicator sums;
     c::channel_communicator channels;
-    std::size_t pass = 0;
+    // Each plan owns its channels. Crop and cache run once. Both solve
+    // remaps drain their receives before extract's all-site validity vote,
+    // so no sender can reuse either tag while a previous packet is pending.
+    static constexpr c::tag_arg cropTag{1}, cacheTag{2}, pairsTag{3}, potentialTag{4};
     std::size_t generation = 0, bytes = 0, packets = 0;
     double background = 0;
     bool wideGradient = detail::needsWideGradient(h);
@@ -124,7 +128,7 @@ struct DistributedFft::Impl {
     // Derive sender and order at both ends. No indices, requests or padding
     // go over the wire. Each nonempty pair exchanges one direct message.
     template <class Map, class Pack, class Unpack>
-    void transfer(Partition from, Partition to, int halo, std::size_t size,
+    void transfer(c::tag_arg tag, Partition from, Partition to, int halo, std::size_t size,
         Map map, Pack pack, Unpack unpack, int maxPlanes = std::numeric_limits<int>::max()) {
         using Packet = std::vector<double>;
         std::vector<hpx::future<Packet>> incoming(sites);
@@ -141,7 +145,6 @@ struct DistributedFft::Impl {
                 handle(from.owner(src), src, i + halo);
             }
         };
-        c::tag_arg const tag(++pass);
         visit(rank, [&](int origin, int, int) {
             if (origin != rank && !incoming[origin].valid())
                 incoming[origin] = c::get<Packet>(channels, c::that_site_arg(origin), tag);
@@ -224,7 +227,7 @@ struct DistributedFft::Impl {
         Buffer cropped(fftw_alloc_real(std::max<std::size_t>(1, half.count(rank) * size)), fftw_free);
         require(bool(cropped), "Cannot allocate gravity Green spectrum");
         double const scale = 1. / (double(volume(2 * m)) * volume(m));
-        transfer(full, half, 0, size, [](int i) { return i; },
+        transfer(cropTag, full, half, 0, size, [](int i) { return i; },
             [&](int i, double *dest) {
                 auto const *src = data + i * area(q);
                 for (int j = 0; j < detail::planes<D>(r); ++j, src += q, dest += r)
@@ -247,7 +250,7 @@ struct DistributedFft::Impl {
             std::copy_n(cropped, kernel.size(), kernel.data());
         } else {
             Partition const half{r, sites};
-            transfer(half, modes, 0, size, [&](int i) { return fold(i); },
+            transfer(cacheTag, half, modes, 0, size, [&](int i) { return fold(i); },
                 [&](int i, double *dest) { std::copy_n(cropped + i * size, size, dest); },
                 [&](int i, double const *src) { std::copy_n(src, size, kernel.data() + i * size); });
         }
@@ -401,25 +404,38 @@ struct DistributedFft::Impl {
         return std::ldexp(1., std::clamp(-exponent, -1022, 1023));
     }
 
+    // Keep small slabs serial. Each worker owns complete, contiguous
+    // planes, and the loop finishes before the next HPXFFT transform.
+    void forPlanes(int planes, std::size_t samples, auto const &rowBlock) const {
+        if (planes < 2 || planes * samples < 65536 || !hpx::threads::get_self_ptr() ||
+            hpx::this_thread::get_pool()->get_os_thread_count() == 1) {
+            for (int i = 0; i < planes; ++i)
+                rowBlock(i);
+        } else {
+            hpx::experimental::for_loop(hpx::execution::par, 0, planes, rowBlock);
+        }
+    }
+
     void load(double scale) {
         std::size_t const pitch = m + 2;
         if (pruned) {
             pruned->load(rho.data(), scale);
             return;
         }
-        auto *dest = work.get();
-        auto const *src = rho.data();
-        for (int i = 0; i < count; ++i)
+        forPlanes(count, area(n), [&](int i) {
+            auto *dest = work.get() + std::size_t(i) * rows(n) * pitch;
+            auto const *src = rho.data() + i * area(n);
             for (int j = 0; j < rows(n); ++j, src += n, dest += pitch)
                 for (int k = 0; k < n; ++k)
                     dest[k] = src[k] * scale;
+        });
     }
 
     void multiplyHost(bool correction) {
-        auto *p = reinterpret_cast<fftw_complex *>(work.get());
         int const strip = rows(r);
         double const factor = -double(n) * n / (detail::pi * volume(n));
-        for (int i = 0; i < modes.count(rank); ++i) {
+        forPlanes(modes.count(rank), std::size_t(m) * strip, [&](int i) {
+            auto *p = reinterpret_cast<fftw_complex *>(work.get()) + std::size_t(i) * m * strip;
             int const y = fold(i + modes.begin(rank));
             for (int j = 0; j < m; ++j, p += strip) {
                 int const x = fold(j);
@@ -450,7 +466,7 @@ struct DistributedFft::Impl {
                     }
                 }
             }
-        }
+        });
     }
 
     void multiply(bool correction) {
@@ -502,7 +518,7 @@ struct DistributedFft::Impl {
             small.resize(needed);
         auto *const scratch = small.empty() ? phi.data() : small.data();
         auto const size = area(n);
-        transfer(physical, output, 2, size, source,
+        transfer(pairsTag, physical, output, 2, size, source,
             [&](int i, double *dest) {
                 auto const *src = rho.data() + i * size;
                 for (std::size_t j = 0; j < size; ++j)
@@ -528,7 +544,7 @@ struct DistributedFft::Impl {
             units <= std::numeric_limits<double>::max();
         double const factor = normal ? double(units) : 0.;
         bool valid = true;
-        transfer(output, physical, g, plane, [&](int i) { return pad ? i + pad : wrap(i); }, pack,
+        transfer(potentialTag, output, physical, g, plane, [&](int i) { return pad ? i + pad : wrap(i); }, pack,
             [&](int i, double const *src) {
                 auto *dst = phi.data() + i * plane;
                 if (normal) {
