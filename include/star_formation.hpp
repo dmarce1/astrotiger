@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <numbers>
 #include <stdexcept>
 #include <vector>
@@ -19,24 +20,37 @@ struct Parameters {
     double temperatureThreshold = 11000;    // Kelvin
     double coolingTime = -1;          // Code time, -1 for adiabatic gas
 
+    bool feedback = false;
+    double ejectionFraction = 0.25;
+    double metalYield = 0.02;
+    double thermalEfficiency = 1.e-5;
+
     void validate() const {
         auto const nonnegative = [](double x) { return x >= 0 && std::isfinite(x); };
         if (!(nonnegative(overdensityThreshold) && efficiency >= 0 && efficiency <= 1 &&
                 nonnegative(minimumMass) && nonnegative(minimumTime) &&
                 nonnegative(temperatureThreshold) && (coolingTime == -1 || nonnegative(coolingTime))))
             throw std::invalid_argument("Invalid starFormation threshold, efficiency or time");
+        // Stellar remnants need positive mass and newly synthesized
+        // metals must fit inside the returned gas.
+        if (feedback && !(ejectionFraction >= 0 && ejectionFraction < 1 &&
+                metalYield >= 0 && metalYield <= ejectionFraction &&
+                thermalEfficiency >= 0 && thermalEfficiency <= 1))
+            throw std::invalid_argument("Invalid stellar ejection fraction, metal yield or thermal efficiency");
     }
 
     void serialize(auto &ar, unsigned) {
         ar & enabled;
-        if (enabled)
+        if (enabled) {
             ar & useJeans & overdensityThreshold & efficiency & minimumMass & minimumTime &
-                temperatureThreshold & coolingTime;
+                temperatureThreshold & coolingTime & feedback;
+            if (feedback) ar & ejectionFraction & metalYield & thermalEfficiency;
+        }
     }
 };
 
 // One record per star, in the same order as the stellar suffix of the
-// collisionless particle vector. Birth masses stay in the particle rows.
+// collisionless particle vector. Particle rows store current masses.
 struct Birth {
     double time, dynamicalTime, metallicity;
     bool operator==(Birth const &) const = default;
@@ -51,12 +65,49 @@ struct Conversion {
     double fraction = 0, dynamicalTime = 0;
 };
 
+// Enzo star_feedback2 (star_maker2.F). Integrate x exp(-x) starting at
+// the source time. Reconstruct the initial mass from the surviving fraction
+// so a restart needs no extra particle attribute.
+struct Feedback {
+    double ejection = 0, yield = 0, heat = 0;    // heat per unit formed mass
+    std::vector<double> metallicity{};
+    std::size_t poor = 0, rich = 0;
+
+    bool active() const { return ejection > 0 || heat > 0; }
+
+    double formedMass(Birth const &birth, double mass, double time, double dt) const {
+        double const age = time - birth.time;
+        if (birth.time <= 0 || age < 0 || age / 12 > birth.dynamicalTime) return 0;
+        double const x = age / birth.dynamicalTime;
+        double const decay = std::exp(-x);
+        double const remaining = (1 + x) * decay;
+        double const retained = (1 - ejection) + ejection * remaining;
+        double integral = remaining;
+        // At h > 64 the upper tail cannot change the rounded integral.
+        if (dt / 64 <= birth.dynamicalTime) {
+            double const h = dt / birth.dynamicalTime;
+            if (h >= 1) {
+                integral = decay * ((1 + x) - (1 + x + h) * std::exp(-h));
+            } else {
+                double const loss = -std::expm1(-h);
+                // 1 - (1+h) exp(-h) starts at h^2/2 for a newborn.
+                double const young = h < 1.e-3 ?
+                    h * h * (0.5 + h * (-1. / 3 + h * (1. / 8 + h * (-1. / 30 + h / 144)))) :
+                    loss - h * (1 - loss);
+                integral = decay * (x * loss + young);
+            }
+        }
+        return mass * std::min(1., integral / retained);
+    }
+};
+
 // All dimensional quantities except temperature are in consistent code units.
 // The caller supplies uncovered cells only. The cooling input is per cell.
 struct Model {
     double gravity, densityThreshold, efficiency, minimumMass, minimumTime;
     double temperatureThreshold, soundSpeedSquaredPerKelvin;
     bool useJeans;
+    Feedback feedback{};
 
     bool eligible(double rho, double width, double kelvin, double divergence) const {
         if (rho < densityThreshold || !(rho > 0 && divergence < 0)) return false;

@@ -58,7 +58,14 @@ public:
     // by another particle stream with a different payload size.
     static void visit(std::span<double const> &in, std::size_t fields,
         auto const &apply, std::size_t count = none) {
+        visitVariable(in, [fields](std::size_t) { return fields; }, apply, count);
+    }
+
+    // A compressed pair can straddle the cold/stellar ID boundary.
+    static void visitVariable(std::span<double const> &in, auto const &width,
+        auto const &apply, std::size_t count = none) {
         auto const row = [&](std::size_t id) {
+            auto const fields = width(id);
             if (count == 0 || in.size() < fields)
                 throw std::runtime_error("Truncated distributed particle row");
             apply(id, in.first(fields));

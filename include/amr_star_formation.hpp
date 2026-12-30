@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "amr_layout.hpp"
+#include "amr_stellar_feedback.hpp"
 #include "constants.hpp"
 #include "dark_matter_detail.hpp"
 #include "options.hpp"
@@ -39,10 +40,16 @@ inline Model makeModel(Options const &opts, double gravity, double referenceDens
             throw std::invalid_argument("Invalid star formation units or thresholds");
         return double(value);
     };
-    return {gravity, checked(static_cast<long double>(s.overdensityThreshold) * referenceDensity),
+    Model model{gravity, checked(static_cast<long double>(s.overdensityThreshold) * referenceDensity),
         s.efficiency, checked(s.minimumMass * (cgs.msol / grams)),
         checked(s.minimumTime * (3.15e7L / seconds)), s.temperatureThreshold,
         checked(1.3095e8L / (speed * speed)), s.useJeans};
+    if (s.feedback) {
+        long double const c = cgs.c / speed;
+        model.feedback = {s.ejectionFraction, s.metalYield, checked(s.thermalEfficiency * c * c)};
+        detail::configureMetals(model.feedback, opts.hydro.composition);
+    }
+    return model;
 }
 
 namespace detail {
@@ -231,20 +238,31 @@ template <typename Mesh>
 bool form(Mesh &mesh, double length, double time, double dt, Model const &model,
     Population &stars, std::vector<dark_matter::Particle> &particles, auto releaseGravity,
     auto coolingTime) {
-    if (!model.efficiency) return false;
-    auto const events = detail::select(std::as_const(mesh), length, dt, model, coolingTime,
-        detail::LocalValues{}, [&](auto add) {
-            for (auto const &particle : particles) add(particle);
-        });
-    if (events.empty()) return false;
-    detail::Metals const metals;
-    // Release the field solver's particle spans before the first possible reallocation.
-    releaseGravity();
-    detail::apply(mesh, length, time, events, metals, [&](auto const &body, auto const &birth) {
-        stars.births.push_back(birth);
-        particles.push_back(body);
-    });
-    return true;
+    bool created = false;
+    if (model.efficiency) {
+        auto const events = detail::select(std::as_const(mesh), length, dt, model, coolingTime,
+            detail::LocalValues{}, [&](auto add) {
+                for (auto const &particle : particles) add(particle);
+            });
+        if (!events.empty()) {
+            detail::Metals const metals;
+            // Release the field solver's particle spans before growth.
+            releaseGravity();
+            detail::apply(mesh, length, time, events, metals, [&](auto const &body, auto const &birth) {
+                stars.births.push_back(birth);
+                particles.push_back(body);
+            });
+            created = true;
+        }
+    }
+    bool returned = false;
+    if (model.feedback.active()) {
+        auto const bodies = std::span(particles).last(stars.births.size());
+        for (std::size_t i = 0; i < bodies.size(); ++i)
+            returned |= detail::depositFeedback(mesh, length, time, dt, model.feedback, bodies[i], stars.births[i]);
+        if (returned && !created) releaseGravity();
+    }
+    return created || returned;
 }
 
 }    // namespace star_formation

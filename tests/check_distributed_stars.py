@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check local and two-owner Cen–Ostriker evolution and interchangeable restarts."""
+"""Check local and two-owner Cen–Ostriker formation, feedback and restarts."""
 
 import argparse
 import csv
@@ -29,7 +29,7 @@ def command(args, distributed):
 
 
 def run(args, directory, distributed, *, restart=None, quiet=False, reject=False,
-        width=8, adaptive=False, suppress=False):
+        width=8, adaptive=False, suppress=False, feedback=True):
     directory.mkdir()
     # Eight octree blocks split the shock across owners. The smaller box leaves
     # a participant with no gas or particles, but still owning Poisson slabs.
@@ -41,10 +41,16 @@ def run(args, directory, distributed, *, restart=None, quiet=False, reject=False
            f"--starFormation.overdensityThreshold={100 if suppress else 0}",
            "--starFormation.useJeans=false",
            "--starFormation.minimumTime=0"]
+    if width > 4 and not suppress:
+        cmd.append("--hydro.composition=H,C")
+    if feedback:
+        cmd += ["--starFormation.feedback=true", "--starFormation.ejectionFraction=0.25",
+                "--starFormation.metalYield=0.02",
+                "--starFormation.thermalEfficiency=" + ("2e-12" if reject else "1e-12")]
     if adaptive:
         cmd += ["--hydro.integrator=ader", "--amr.levels=1", "--amr.subcycle=true",
                 "--amr.regridInterval=1", "--amr.threshold=0.01",
-                "--hydro.composition=H,C", "--run.finalTime=0.0075"]
+                "--run.finalTime=0.0075"]
     else:
         cmd += ["--hydro.integrator=rk", "--amr.levels=0", "--run.finalTime=0.025"]
     if restart:
@@ -53,14 +59,12 @@ def run(args, directory, distributed, *, restart=None, quiet=False, reject=False
         cmd += ["--output.enabled=false", "--amr.batchCycles=4"]
     else:
         cmd += ["--output.enabled=true", "--checkpoint.interval=1", "--output.interval=1"]
-    if reject:
-        cmd.append("--starFormation.efficiency=0.5")
     result = subprocess.run(cmd, cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, errors="replace")
     output = result.stdout
     if reject:
-        if result.returncode <= 0 or "Incompatible star_efficiency" not in output:
-            raise RuntimeError(f"Expected incompatible stellar efficiency\n{output[-2000:]}")
+        if result.returncode <= 0 or "Incompatible star_thermal_efficiency" not in output:
+            raise RuntimeError(f"Expected incompatible thermal feedback efficiency\n{output[-2000:]}")
         return
     if result.returncode:
         raise RuntimeError(f"{directory.name} exited {result.returncode}\n{output[-2000:]}")
@@ -110,6 +114,29 @@ def check_births(directory, last, stars):
             raise RuntimeError(f"Invalid birth record {row}")
 
 
+def check_feedback(disabled, enabled, last):
+    # The first births see identical gas. Feedback returns a fraction of each
+    # eligible star's mass immediately, then continues on subsequent steps.
+    name = f"{BASE}.1.stars.csv"
+    if not filecmp.cmp(disabled / name, enabled / name, shallow=False):
+        raise RuntimeError("Feedback changed the initial birth records")
+
+    def masses(directory, cycle):
+        with (directory / f"{BASE}.{cycle}.csv").open(newline="") as stream:
+            return [float(row["mass"]) for row in csv.DictReader(stream)]
+
+    birth = masses(disabled, 1)
+    first, final = masses(enabled, 1), masses(enabled, last)
+    if len(first) != len(birth) or len(final) < len(first):
+        raise RuntimeError("Lost particles during feedback")
+    if birth[:COLD] != first[:COLD] or first[:COLD] != final[:COLD]:
+        raise RuntimeError("Feedback changed a dark matter mass")
+    if not all(0 < final[i] <= first[i] <= birth[i] for i in range(COLD, len(first))):
+        raise RuntimeError("Invalid stellar mass history")
+    if not any(final[i] < first[i] < birth[i] for i in range(COLD, len(first))):
+        raise RuntimeError("Expected both prompt and subsequent stellar mass loss")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("driver", type=Path)
@@ -126,7 +153,12 @@ def main():
         local, remote = root / "local", root / "remote"
         ref = run(args, local, False)
         last = int(ref["steps"])
+        if last != 4:
+            raise RuntimeError(f"Expected four steps of feedback, got {last}")
         check_births(local, last, int(ref["stars"]))
+        disabled = root / "formation_only"
+        run(args, disabled, False, feedback=False)
+        check_feedback(disabled, local, last)
         full = run(args, remote, True)
         compare(args, local, remote, last)
         seed = f"{BASE}.1.chk.h5"
@@ -140,21 +172,23 @@ def main():
                     "particle_px", "particle_py", "particle_pz"):
             if not ref[key] == full[key] == quiet[key]:
                 raise RuntimeError(f"Local, distributed or batched evolution differs in {key}")
-        for name, options in (("idle", {"width": 4}), ("adaptive", {"adaptive": True})):
+        for name, options in (("idle", {"width": 4, "feedback": False}),
+                              ("idle_feedback", {"width": 4}),
+                              ("adaptive", {"adaptive": True})):
             left, right = root / f"{name}_local", root / f"{name}_remote"
             result = run(args, left, False, **options)
             run(args, right, True, **options)
             compare(args, left, right, int(result["steps"]))
-        # This checkpoint has the stellar policy but no star_births dataset.
+        # Exercise a version 12 restart without feedback or a star_births dataset.
         empty = root / "empty"
-        control = run(args, empty, True, suppress=True)
+        control = run(args, empty, True, suppress=True, feedback=False)
         resumed = root / "still_empty"
-        run(args, resumed, True, suppress=True, restart=empty / seed)
+        run(args, resumed, True, suppress=True, feedback=False, restart=empty / seed)
         compare(args, empty, resumed, int(control["steps"]), start=1)
         if not math.isclose(float(control["mass"]), float(full["mass"]) + float(full["stellar_mass"]),
                             rel_tol=1e-12):
             raise RuntimeError("The gas deficit does not match the stellar mass")
-        print(f"Matched {last} steps and {ref['stars']} stars, both restart directions, "
+        print(f"Matched {last} steps and {ref['stars']} stars, stellar mass loss, both restart directions, "
               "empty stellar restart, batched evolution, idle owner and subcycled ADER")
 
 

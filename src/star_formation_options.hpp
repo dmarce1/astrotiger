@@ -16,7 +16,11 @@ inline void addStarFormationOptions(auto &group, star_formation::Parameters &s, 
         ("starFormation.minimumTime", withDefault(s.minimumTime), "minimum stored dynamical time in years")
         ("starFormation.temperatureThreshold", withDefault(s.temperatureThreshold),
             "maximum temperature in K for formation without rapid cooling")
-        ("starFormation.coolingTime", withDefault(s.coolingTime), "cooling time in code units (-1 for no cooling)");
+        ("starFormation.coolingTime", withDefault(s.coolingTime), "cooling time in code units (-1 for no cooling)")
+        ("starFormation.feedback", withDefault(s.feedback), "enable Enzo thermal feedback and mass return")
+        ("starFormation.ejectionFraction", withDefault(s.ejectionFraction), "fraction of formed mass returned as gas")
+        ("starFormation.metalYield", withDefault(s.metalYield), "new metal mass per unit formed primordial mass")
+        ("starFormation.thermalEfficiency", withDefault(s.thermalEfficiency), "thermal energy per unit formed rest energy");
 }
 
 inline void checkStarFormationOptions(Options const &opts, auto const &values, std::string const &problem) {
@@ -25,6 +29,12 @@ inline void checkStarFormationOptions(Options const &opts, auto const &values, s
             if (key.starts_with("starFormation.") && key != "starFormation.enabled" && !value.defaulted())
                 throw std::invalid_argument(key + " requires --starFormation.enabled=true");
         return;
+    }
+    if (!opts.starFormation.feedback) {
+        for (auto const &key : {"starFormation.ejectionFraction", "starFormation.metalYield",
+                                "starFormation.thermalEfficiency"})
+            if (values.count(key) && !values.at(key).defaulted())
+                throw std::invalid_argument(std::string(key) + " requires --starFormation.feedback=true");
     }
     opts.starFormation.validate();
     if (!opts.gravity.darkMatter || opts.hydro.eos != "ideal" ||

@@ -981,9 +981,11 @@ layout. The generator and thermal history are skipped.
 ### Enzo star formation
 
 Add `--starFormation.enabled=true` to a periodic 3D gas and particle
-run for Cen–Ostriker star creation on one or more HPX localities. The [formation guide](docs/star_formation.md)
-covers density, cooling and Jeans criteria, particle masses, units, stellar
-output and joint restart.
+run for Cen–Ostriker star creation on one or more HPX localities. Add
+`--starFormation.feedback=true` to return stellar mass, momentum, heat
+and tracked metals to each star's host cell. The [formation and feedback
+guide](docs/star_formation.md) covers the criteria, units, metal tracers
+and joint restart.
 
 ### Dark matter with distributed AMR gas
 

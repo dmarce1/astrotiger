@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -22,6 +23,8 @@
 #endif
 #include "dark_matter_detail.hpp"
 #include "dark_matter_p3m.hpp"
+#include "options.hpp"
+#include "star_formation.hpp"
 
 namespace amr::distributed {
 
@@ -88,8 +91,26 @@ struct ParticleStore {
         double mass, potential;
     };
 
+    struct Record {
+        std::size_t id;
+        star_formation::Birth birth;
+    };
+
     std::vector<Body> bodies;
-    std::size_t count = 0;
+    std::vector<Record> births;
+    std::size_t count = 0, cold = 0;    // Global particle count and first stellar ID.
+
+    // Only feedback collocates the two sorted arrays across migrations.
+    std::span<Body> stellarBodies() {
+        assert(getOptions().starFormation.feedback && births.size() <= bodies.size());
+        return std::span(bodies).last(births.size());
+    }
+
+    std::span<Body const> stellarBodies() const {
+        assert(getOptions().starFormation.feedback && births.size() <= bodies.size());
+        return std::span(bodies).last(births.size());
+    }
+
     bool repartition = true;
     // Independent, contiguous ID intervals for the ordered force sum and
     // regrid binding. A moving particle never changes its reduction slot.
@@ -170,6 +191,56 @@ inline GravityBuffers exchangeGravity(GravityBuffers &&outgoing, Result &report)
         }
     }
     return direct ? resident->transfer(std::move(outgoing)) : exchange(std::move(outgoing));
+}
+
+inline void packBirth(std::vector<double> &out, star_formation::Birth const &birth) {
+    out.insert(out.end(), {birth.time, birth.dynamicalTime, birth.metallicity});
+}
+
+// Borrow each packet until the merge completes. Sort only (ID, row pointer)
+// pairs. The body, previous position and stellar record share one ordering.
+inline void mergeMigrants(GravityBuffers const &packets, std::vector<Body> &bodies,
+    std::vector<dark_matter::Vector> *previous, std::vector<ParticleStore::Record> *births,
+    std::size_t cold) {
+    struct Arrival {
+        size_t id;
+        double const *row;
+    };
+    std::vector<Arrival> arrivals;
+    auto const base = previous ? 10u : 7u;
+    size_t stars = 0;
+    auto const fields = [&](size_t id) { return base + (births && id >= cold ? 3 : 0); };
+    for (auto const &packet : packets) {
+        std::span<double const> in(packet);
+        ParticleIds::visitVariable(in, fields, [&](size_t id, auto row) {
+            arrivals.push_back({id, row.data()});
+            stars += row.size() != base;
+        });
+    }
+    if (arrivals.empty()) return;
+    std::sort(arrivals.begin(), arrivals.end(),
+        [](auto const &a, auto const &b) { return a.id < b.id; });
+    size_t i = bodies.size(), j = arrivals.size();
+    size_t const oldFirst = i - (births ? births->size() : 0);
+    size_t const newFirst = oldFirst + j - stars;
+    bodies.resize(i + j);
+    if (previous) previous->resize(i + j);
+    if (stars) births->resize(births->size() + stars);
+    while (j) {
+        size_t const k = i + j - 1;
+        if (i && bodies[i - 1].id > arrivals[j - 1].id) {
+            bodies[k] = bodies[--i];
+            if (previous) (*previous)[k] = (*previous)[i];
+            if (k >= newFirst && k - newFirst != i - oldFirst)
+                (*births)[k - newFirst] = (*births)[i - oldFirst];
+        } else {
+            auto const [id, v] = arrivals[--j];
+            bodies[k] = readBody(id, {v, 7});
+            if (previous) (*previous)[k] = {v[7], v[8], v[9]};
+            if (k >= newFirst)
+                (*births)[k - newFirst] = {id, {v[base], v[base + 1], v[base + 2]}};
+        }
+    }
 }
 
 class ParticleBatch {
@@ -257,7 +328,9 @@ public:
             moved = true;
         }
 #endif
-        size_t kept = 0;
+        auto *births = store_ && getOptions().starFormation.feedback ? &store_->births : nullptr;
+        size_t const first = size() - (births ? births->size() : 0);
+        size_t kept = 0, keptStars = 0;
         std::vector<ParticleIds> ids;
         for (size_t i = 0; i < local_.size(); ++i) {
             auto &body = local_[i];
@@ -272,50 +345,29 @@ public:
                 if (ids.empty()) ids.resize(outgoing.size());
                 packBody(out, body, ids[owner]);
                 out.insert(out.end(), before.begin(), before.end());
+                if (i >= first) packBirth(out, (*births)[i - first].birth);
                 ++report.particleMigrations;
             } else {
                 if (kept != i) {
                     local_[kept] = body;
                 }
                 old_[kept] = before;
+                if (i >= first) {
+                    if (keptStars != i - first) (*births)[keptStars] = (*births)[i - first];
+                    ++keptStars;
+                }
                 ++kept;
             }
         }
         local_.resize(kept);
         old_.resize(kept);
+        if (births) births->resize(keptStars);
     }
 
     void receive(Buffers const &incoming) {
         OCTOII_APEX_PHASE(receiveTime, "particles.receive");
-        struct Arrival {
-            Body body;
-            Vector before;
-        };
-        std::vector<Arrival> arrivals;
-        for (auto const &packet : incoming) {
-            std::span<double const> in(packet);
-            ParticleIds::visit(in, 10, [&](size_t id, auto v) {
-                arrivals.push_back({readBody(id, v), {v[7], v[8], v[9]}});
-            });
-        }
-        if (arrivals.empty()) {
-            return;
-        }
-        std::sort(arrivals.begin(), arrivals.end(),
-            [](auto const &a, auto const &b) { return a.body.id < b.body.id; });
-        size_t i = local_.size(), j = arrivals.size();
-        local_.resize(i + j);
-        old_.resize(i + j);
-        while (j) {
-            size_t const k = i + j - 1;
-            if (i && local_[i - 1].id > arrivals[j - 1].body.id) {
-                local_[k] = local_[--i];
-                old_[k] = old_[i];
-            } else {
-                local_[k] = arrivals[--j].body;
-                old_[k] = arrivals[j].before;
-            }
-        }
+        auto *births = store_ && getOptions().starFormation.feedback ? &store_->births : nullptr;
+        mergeMigrants(incoming, local_, &old_, births, births ? store_->cold : 0);
     }
 
     // The only ordered global particle operation combines the raw force,

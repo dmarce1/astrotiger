@@ -8,6 +8,7 @@
 #include <exception>
 #include <iterator>
 #include <numeric>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <unordered_set>
@@ -80,6 +81,7 @@ public:
 class ParticleChange {
     d::ParticleStore *store_ = nullptr;
     std::vector<d::Body> original_;
+    std::optional<std::vector<d::ParticleStore::Record>> births_;
     std::vector<d::ParticleStore::Sample> samples_;
     std::vector<double> binding_;
     gravity::KickMoments moments_;
@@ -91,7 +93,8 @@ public:
     ParticleChange(ParticleChange const &) = delete;
     ParticleChange &operator=(ParticleChange const &) = delete;
 
-    void stage(d::ParticleStore &store, std::vector<d::Body> &next) {
+    void stage(d::ParticleStore &store, std::vector<d::Body> &next,
+        std::vector<d::ParticleStore::Record> *births) {
         binding_ = store.binding;
         moments_ = store.moments;
         potential_ = store.potential;
@@ -99,6 +102,10 @@ public:
         samples_.swap(store.samples);
         original_.swap(store.bodies);
         store.bodies.swap(next);
+        if (births) {
+            births_.emplace().swap(store.births);
+            store.births.swap(*births);
+        }
         store.comparing = true;
         store_ = &store;
     }
@@ -111,6 +118,7 @@ public:
     ~ParticleChange() {
         if (!store_) return;
         store_->bodies.swap(original_);
+        if (births_) store_->births.swap(*births_);
         store_->samples.swap(samples_);
         store_->binding.swap(binding_);
         store_->moments = moments_;
@@ -128,28 +136,34 @@ void distributeBodies(auto const &mesh, double length, ParticleChange *change, d
     auto const me = d::rank();
     Buffers out(d::sites());
     std::vector<d::Body> next;
+    std::vector<d::ParticleStore::Record> records;
+    auto *births = getOptions().starFormation.feedback ? &records : nullptr;
+    auto const first = store.bodies.size() - (births ? store.births.size() : 0);
     checked([&] {
         next.reserve(store.bodies.size());
+        if (births) births->reserve(store.births.size());
         std::vector<d::ParticleIds> ids(out.size());
-        for (auto const &body : store.bodies) {
+        for (std::size_t i = 0; i < store.bodies.size(); ++i) {
+            auto const &body = store.bodies[i];
             auto const owner = mesh.owner(d::particlePatch(mesh, length, body.particle.position));
-            if (owner == me) next.push_back(body);
-            else d::packBody(out[owner], body, ids[owner]);
+            if (owner == me) {
+                next.push_back(body);
+                if (i >= first) births->push_back(store.births[i - first]);
+            } else {
+                d::packBody(out[owner], body, ids[owner]);
+                if (i >= first) d::packBirth(out[owner], store.births[i - first].birth);
+            }
         }
     });
     auto const packets = d::exchangeGravity(std::move(out), traffic);
     checked([&] {
-        auto const kept = next.size();
-        for (auto const &packet : packets) {
-            d::visitBodies(packet, [&](d::Body const &body) { next.push_back(body); });
-        }
-        if (kept != next.size())
-            std::sort(next.begin(), next.end(), [](auto const &a, auto const &b) {
-                return a.id < b.id;
-            });
-        if (change) change->stage(store, next);
+        d::mergeMigrants(packets, next, nullptr, births, store.cold);
+        if (change) change->stage(store, next, births);
     });
-    if (!change) store.bodies.swap(next);
+    if (!change) {
+        store.bodies.swap(next);
+        if (births) store.births.swap(*births);
+    }
     store.repartition = false;
 }
 
