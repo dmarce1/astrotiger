@@ -157,7 +157,7 @@ TEST(AmrPatchTime, RestartPolicyAndContinuation) {
     } restore;
     globalOptions.amr.subcycle = true;
     globalOptions.amr.regridInterval = 1;
-    amr::AderHydro source(16, 1), restored(16, 1);
+    amr::AderHydro3D source(8, 1), restored(8, 1);
     auto const filename = (std::filesystem::path(testing::TempDir()) /
         ("octoII_time_" + std::to_string(getpid()) + ".h5")).string();
     struct Cleanup {
@@ -167,8 +167,8 @@ TEST(AmrPatchTime, RestartPolicyAndContinuation) {
             std::filesystem::remove(path, ec);
         }
     } cleanup{filename};
-    source.reset({{0, {{0, 0}, {8, 16}}}, {1, {{16, 0}, {32, 32}}}});
-    source.initialize([](auto const &x) { return problems::hydroState(1 + x[0], .25, 0., 1); });
+    source.reset(split3D());
+    source.initialize(wave3D);
     globalOptions.amr.patchTime = false;
     amr::writeCheckpoint(source, filename, 7, .125);
     EXPECT_FALSE(H5::H5File(filename, H5F_ACC_RDONLY).attrExists("amr_patch_time"));
