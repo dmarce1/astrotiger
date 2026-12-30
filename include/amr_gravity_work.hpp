@@ -180,6 +180,8 @@ void apply(Mesh &mesh, std::vector<std::vector<double>> &work) {
             for (std::size_t i = 0; i < work[p].size(); ++i) {
                 energy[i] += work[p][i];
             }
+            if constexpr (requires { mesh.limitGravityWork(p); })
+                mesh.limitGravityWork(p);
         }
     });
 }

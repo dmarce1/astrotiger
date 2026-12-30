@@ -241,6 +241,7 @@ struct Options {
 
     struct Gravity {
         bool selfGravity = false;
+        bool isolated = false;
         int multipoleDegree = 4;
         bool darkMatter = false;
         gravity::Method solver = gravity::Method::multigrid;
@@ -370,7 +371,7 @@ struct Options {
         ar & radiation.threePhoton & radiation.threePhotonCutoff
            & radiation.pairGammas & radiation.pairWeights;
         ar & gravity.multipoleDegree & gravity.selfGravity & gravity.darkMatter;
-        ar & gravity.solver & gravity.dimensions;
+        ar & gravity.solver & gravity.dimensions & gravity.isolated;
         ar & starFormation;
         if (run.problem == "scf")
             ar & scf;

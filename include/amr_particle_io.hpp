@@ -44,6 +44,7 @@ struct GravityCheckpoint {
     // A stream selects the same joint format and takes precedence over the vector.
     ParticleStream *stream = nullptr;
     star_formation::Population *stars = nullptr;
+    bool isolated = false;
 };
 
 namespace detail {

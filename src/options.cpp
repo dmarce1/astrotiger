@@ -373,7 +373,9 @@ bool processOptions(int argc, char* argv[]) {
             "gravity solver (multigrid, fmm, fft, p3m or treepm)")
         ("gravity.dimensions", withDefault(opts.gravity.dimensions),
             "dimension of the static gravity problem (3, or 2 with fmm or fft)")
-        ("gravity.selfGravity", withDefault(opts.gravity.selfGravity), "couple periodic gravity to 3D AMR hydro")
+        ("gravity.selfGravity", withDefault(opts.gravity.selfGravity), "couple gravity to 3D AMR hydro")
+        ("gravity.isolated", withDefault(opts.gravity.isolated),
+            "James isolated potential for local Helmholtz AMR (periodic gas)")
         ("gravity.darkMatter", withDefault(opts.gravity.darkMatter),
             "include collisionless particles and self-gravity in 3D AMR hydro")
         ("gravity.multipoleDegree", withDefault(opts.gravity.multipoleDegree),
@@ -506,6 +508,10 @@ bool processOptions(int argc, char* argv[]) {
     else if (gravitySolver == "treepm") opts.gravity.solver = gravity::Method::treepm;
     else if (gravitySolver != "multigrid")
         throw std::invalid_argument("--gravity.solver must be multigrid, fmm, fft, p3m or treepm");
+    if (opts.gravity.isolated && (!opts.gravity.selfGravity || opts.gravity.darkMatter ||
+            opts.gravity.solver != gravity::Method::multigrid || opts.hydro.eos != "helmholtz" ||
+            opts.amr.distributed))
+        throw std::invalid_argument("gravity.isolated requires local Helmholtz self-gravity with multigrid");
     if (opts.gravity.dimensions != 3 && !(opts.gravity.dimensions == 2 &&
             (opts.gravity.solver == gravity::Method::fmm || opts.gravity.solver == gravity::Method::fft) &&
             opts.run.problem == "gravity")) {

@@ -57,16 +57,16 @@
             peak_ = dark_matter::detail::deposit(bodies_, rho, width, length_);
         else if (particles_)
             particles_->deposit(rho, width);
-        // FMM is a symmetric map K on the deposited masses. Its binding
+        // FMM and fixed-cycle James are symmetric maps on the deposited masses. The binding
         // energy change is exactly (rho1-rho0) dot (phi0+phi1)/2. The
-        // seven-point residual correction belongs only to multigrid.
-        if (method_ == gravity::Method::multigrid)
+        // wrapped seven-point residual correction is periodic only.
+        if (periodicResidual())
             fieldWork_.deposit(rho);
     }
 
     void interpolate(bool step, std::span<double const> previous) {
         auto const &field = *solver_;
-        if (method_ == gravity::Method::multigrid)
+        if (periodicResidual())
             fieldWork_.finish(field, width_, length_, constant_, step);
         int const width = width_;
         if (!mixedP3m()) acceleration_.resize((step ? 5 : 4) * counts_[0]);
@@ -101,7 +101,7 @@
                 overlaps(x, n, [&](int i, int j, int k, double volume) {
                     double const weight = volume * invVolume;
                     phi += weight * field.potential(i, j, k);
-                    if (step && method_ == gravity::Method::multigrid) {
+                    if (step && periodicResidual()) {
                         residualWork += weight * fieldWork_[(size_t(i) * width + j) * width + k];
                     }
                     force.add(field, i, j, k, weight);

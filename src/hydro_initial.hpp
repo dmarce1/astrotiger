@@ -116,6 +116,8 @@ void initializeVolume(Mesh &grid, std::string_view name, int width) {
 }
 
 #ifdef OCTOII_HELMHOLTZ
+void reportHelmholtz();
+
 template <int D>
 void initializeHelmholtz(auto &grid, std::string_view name, int width) {
     auto const &h = getOptions().hydro;

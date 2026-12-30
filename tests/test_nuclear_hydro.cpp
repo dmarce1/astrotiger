@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -14,6 +15,7 @@
 #include <helmholtz/eos.hpp>
 #include <hpx/hpx_init.hpp>
 
+#include "amr_gravity.hpp"
 #include "amr_hydro.hpp"
 #include "amr_io.hpp"
 #ifdef OCTOII_NUCLEAR_CUDA
@@ -214,6 +216,88 @@ void checkAmr() {
     }
 }
 
+// Pressure-balanced contact spanning coarse and fine patches. Use a
+// dynamically significant G independently of the short network test clock.
+void checkGravity(bool isolated) {
+    using Gas = amr::HydroImpl<amr::Hydro::RK, 3, HelmholtzState>;
+    auto const &h = getOptions().hydro;
+    auto const &fuel = getOptions().burn.initial;
+    auto const mix = h.composition.plasma(fuel, 0);
+    double const pressure = stellar_eos::fromEnergy(0.5, 2 * initialInternal(), mix).pressure;
+    auto const left = Gas::State::fromPrimitive(0.5, {}, pressure, mix);
+    auto const right = Gas::State::fromPrimitive(0.49, {}, pressure, mix);
+    Gas mesh(4, 1);
+    mesh.reset({{0, {{0, 0, 0}, {2, 4, 4}}}, {1, {{4, 0, 0}, {8, 8, 8}}}});
+    mesh.initialize([&](auto const &x) { return x[0] < 0.5 ? left : right; });
+    ASSERT_EQ(mesh.speciesCount(), h.species);
+    auto const initial = mesh.totals();
+    constexpr double g = 0.125;
+    amr::PeriodicGravity gravity(mesh, 1., g, std::span<dark_matter::Particle>{},
+        gravity::Method::multigrid, isolated);
+    double const binding = gravity.potentialEnergy();
+    EXPECT_LT(binding, 0.);
+    double const gx = gravity.acceleration(0, 0)[0];
+    EXPECT_GT(std::abs(gx), 1.e-5);
+    if (isolated) EXPECT_LT(binding, -1.e-3);    // Mean density gravitates too.
+    constexpr auto subcycle = amr::TimeStepping::subcycle;
+    auto const result = gravity.advanceBatch(0., dt, 1, subcycle);
+    ASSERT_DOUBLE_EQ(result.time, dt);
+    EXPECT_EQ(result.fineSteps, 2u);
+    EXPECT_GT(result.sourceHeat, 0.);
+    // The contact starts at rest. Resolve an actual gravitational impulse,
+    // including its direction, independently of the energy diagnostic.
+    EXPECT_NEAR(mesh.state(0)[0][0][0], 0.5 * gx * dt, 0.05 * std::abs(gx * dt));
+    EXPECT_NE(gravity.potentialEnergy(), binding);
+    auto const check = [&](double heat) {
+        auto const final = mesh.totals();
+        for (int f = 0; f < 4; ++f)
+            EXPECT_NEAR(final[f], initial[f], 2.e-12);
+        EXPECT_NEAR((final.back() - initial.back()) + (gravity.potentialEnergy() - binding),
+            heat, 3.e-12);
+        // The test reverses the network's transport order in configure().
+        auto const helium = std::max_element(fuel.begin(), fuel.end()) - fuel.begin();
+        long double remaining = 0;
+        for (std::size_t p = 0; p < mesh.size(); ++p) {
+            auto const &rho = mesh.state(p).getDensity()[0];
+            auto const partial = mesh.species(p);
+            double const dx = 1. / (mesh.baseWidth() << mesh.region(p).level);
+            for (std::size_t i = 0; i < rho.size(); ++i) {
+                double sum = 0;
+                for (int s = 0; s < h.species; ++s) {
+                    double const value = partial[s * rho.size() + i];
+                    ASSERT_GE(value, -1.e-14);
+                    sum += value;
+                }
+                ASSERT_NEAR(sum, rho[i], 2.e-13);
+                remaining += partial[helium * rho.size() + i] * dx * dx * dx;
+            }
+        }
+        EXPECT_LT(remaining, fuel[helium] * initial[3] - 1.e-14);
+    };
+    check(result.sourceHeat);
+    gravity.regrid({{0, {{0, 0, 0}, {4, 4, 4}}}});
+    check(result.sourceHeat);
+    amr::GravityCheckpoint metadata{.length = 1., .constant = g, .isolated = isolated};
+    auto const path = std::string("nuclear_gravity_") + nuclear::hydroNetwork() + ".chk.h5";
+    amr::writeCheckpoint(mesh, path, 1, dt, metadata);
+    Gas resumed(4, 1);
+    metadata.isolated = !isolated;
+    EXPECT_THROW(amr::readCheckpoint(resumed, path, 2 * dt, metadata, h.species), std::runtime_error);
+    metadata.isolated = isolated;
+    auto const saved = amr::readCheckpoint(resumed, path, 2 * dt, metadata, h.species);
+    std::filesystem::remove(path);
+    amr::PeriodicGravity restart(resumed, 1., g, std::span<dark_matter::Particle>{},
+        gravity::Method::multigrid, isolated);
+    auto const next = gravity.advanceBatch(dt, 2 * dt, 1, amr::TimeStepping::synchronized);
+    auto const replay = restart.advanceBatch(saved.time, 2 * dt, 1, amr::TimeStepping::synchronized);
+    EXPECT_DOUBLE_EQ(next.sourceHeat, replay.sourceHeat);
+    EXPECT_DOUBLE_EQ(next.finalPotential, replay.finalPotential);
+    EXPECT_TRUE(std::ranges::equal(mesh.species(0), resumed.species(0)));
+    EXPECT_TRUE(std::ranges::equal(mesh.speciesModes(0), resumed.speciesModes(0)));
+    EXPECT_EQ(mesh.totals(), resumed.totals());
+    check(result.sourceHeat + next.sourceHeat);
+}
+
 TEST(ReactingHydro, SplitConservationFeedbackRetryAndRestart) {
 #ifdef OCTOII_NUCLEAR_CUDA
     auto const* mode = std::getenv("OCTOII_CUDA");
@@ -236,6 +320,11 @@ TEST(ReactingHydro, SplitConservationFeedbackRetryAndRestart) {
         auto const uniform = nuclear::gpu::completed();
 #endif
         checkAmr();
+        configure();
+        checkGravity(false);
+#ifdef OCTOII_JAMES
+        checkGravity(true);
+#endif
 #ifdef OCTOII_NUCLEAR_CUDA
         if (astro_cuda::enabled(1)) {
             EXPECT_GT(uniform, start);

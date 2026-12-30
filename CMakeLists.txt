@@ -924,7 +924,7 @@ if(BUILD_TESTING)
     set_tests_properties(Problems.NuclearElement Problems.NuclearWrongProblem PROPERTIES WILL_FAIL TRUE)
     if(OCTOII_HELMHOLTZ)
       add_executable(nuclear_hydro_tests tests/test_nuclear_hydro.cpp)
-      target_link_libraries(nuclear_hydro_tests PRIVATE amr_hydro GTest::gtest_main
+      target_link_libraries(nuclear_hydro_tests PRIVATE amr_hydro dark_matter gravity GTest::gtest_main
         ${OCTOII_STACKTRACE_LIBRARY})
       add_test(NAME ReactingHydro.Split COMMAND nuclear_hydro_tests)
       set_tests_properties(ReactingHydro.Split PROPERTIES ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0")
@@ -932,6 +932,10 @@ if(BUILD_TESTING)
         -Ddriver=$<TARGET_FILE:octoII> -Dnetwork=${OCTOII_NUCLEAR_NETWORK}
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_nuclear_hydro.cmake)
       set_tests_properties(Problems.NuclearHydro PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+      add_test(NAME Problems.NuclearGravity COMMAND ${CMAKE_COMMAND}
+        -Ddriver=$<TARGET_FILE:octoII> -Dnetwork=${OCTOII_NUCLEAR_NETWORK}
+        -Dgravity=ON -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_nuclear_hydro.cmake)
+      set_tests_properties(Problems.NuclearGravity PROPERTIES ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0")
       problem_test(NuclearWrongEos --run.problem=sod --burn.hydro=true --hydro.eos=ideal)
       problem_test(NuclearWrongOrder --run.problem=sod --burn.hydro=true --hydro.composition=He-4,C-12)
       problem_test(NuclearBadClock --run.problem=sod --burn.hydro=true --burn.timeUnit=0)
