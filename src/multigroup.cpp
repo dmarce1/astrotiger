@@ -400,19 +400,29 @@ void MultigroupExchange<rank>::updateTransport(
     }
 }
 
+MultigroupStep::MultigroupStep(double density, double weight, double index, double step, double lightRatio)
+  : rho(density), mu(weight), gamma(index), dt(step), ratio(lightRatio) {
+    if (!(rho > 0 && mu > 0 && gamma > 1 && dt >= 0 && ratio >= 1 && std::isfinite(rho) &&
+            std::isfinite(mu) && std::isfinite(gamma) && std::isfinite(dt) &&
+            std::isfinite(ratio))) {
+        throw std::invalid_argument("Invalid multigroup exchange parameters");
+    }
+}
+
 template <int rank>
-int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas, double rho,
-    double mu, double gamma, double dt, double ratio, bool slab, Gas* updated, std::span<double> pairs) {
+int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas,
+    MultigroupStep const& step, bool slab, Gas* updated, std::span<double> pairs) {
     if ((!pairs.empty() && !full()) ||
         (pairs.empty() ? model_.positronium || !model_.gammas.empty() || model_.cutoff != 0 :
                          pairs.size() != model_.bins()) ||
         (!pairs.empty() && !leptons::admissible(pairs, model_, slab))) {
         throw std::invalid_argument("Expected nonnegative pair abundances matching the pair model");
     }
-    if (state.size() != groups_.size() ||
-        !(rho > 0 && mu > 0 && gamma > 1 && dt >= 0 && ratio >= 1 && std::isfinite(rho) &&
-            std::isfinite(mu) && std::isfinite(gamma) && std::isfinite(dt) &&
-            std::isfinite(ratio))) {
+    auto const& [rho, mu, gamma, dt, ratio] = step;
+#ifndef NDEBUG
+    MultigroupStep(rho, mu, gamma, dt, ratio);
+#endif
+    if (state.size() != groups_.size()) {
         throw std::invalid_argument("Invalid multigroup exchange parameters");
     }
     if (updated && dt == 0) {

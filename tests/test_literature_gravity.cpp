@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <numbers>
 #include <vector>
@@ -6,6 +7,7 @@
 #include <gtest/gtest.h>
 
 #include "binary_components.hpp"
+#include "binary_rotation.hpp"
 #include "literature_gravity.hpp"
 
 namespace {
@@ -76,6 +78,60 @@ TEST(LiteratureGravity, DispersionAndColdCollapseReferences) {
 
 namespace binary = binary_components;
 using binary::Component;
+
+TEST(BinaryRotation, TracksTheInertialOrbitWithoutChangingIt) {
+    // Nonzero axis offset, unequal masses and a common translation.
+    double const axis = 2, initial = 0.5;
+    std::array<Vec, 2> const positions{{{1, -0.5, 0}, {4, 1, 0}}};
+    std::array<std::array<double, 6>, 2> gas{{
+        {2, -1, 0.5, 2, 5, 1},
+        {-0.5, 2.5, 0, 1, 6, 2},
+    }};
+    auto const inertial = [&](double omega) {
+        binary::Pair stars{};
+        for (int s = 0; s < 2; ++s) {
+            auto const &u = gas[s];
+            auto const &x = positions[s];
+            stars[s].add(u[3], x,
+                {u[0] - omega * x[1] * u[3], u[1] + omega * (x[0] - axis) * u[3], u[2]});
+        }
+        return stars;
+    };
+    auto const before = inertial(initial);
+    binary::Orbit const orbit(before);
+    FrameChange const change(initial, orbit.separation, orbit.omega);
+    EXPECT_DOUBLE_EQ(change.omega, 1.5);
+    double angular = 0, energyChange = 0;
+    for (int s = 0; s < 2; ++s) {
+        Vec x = positions[s];
+        x[0] -= axis;
+        auto &u = gas[s];
+        auto const old = u;
+        auto const internal = [](auto const &a) {
+            return a[4] - 0.5 * norm2({a[0], a[1], a[2]}) / a[3];
+        };
+        angular += binary::crossZ(x, before[s].momentum);
+        change.apply(u, x[0], x[1]);
+        EXPECT_DOUBLE_EQ(internal(u), internal(old));
+        EXPECT_EQ(u[2], old[2]);
+        EXPECT_EQ(u[3], old[3]);
+        EXPECT_EQ(u[5], old[5]);
+        energyChange += u[4] - old[4] -
+            0.5 * u[3] * (change.omega * change.omega - initial * initial) * norm2(x);
+    }
+    auto const after = inertial(change.omega);
+    for (int s = 0; s < 2; ++s)
+        EXPECT_EQ(after[s].momentum, before[s].momentum);
+    EXPECT_DOUBLE_EQ(energyChange, change.work(angular));
+}
+
+TEST(BinaryRotation, KeepsLastRateOnlyWhenOrbitIsUnresolved) {
+    FrameChange const missing(1.25, 0, 0);
+    EXPECT_EQ(missing.omega, 1.25);
+    EXPECT_EQ(missing.work(3), 0);
+    EXPECT_EQ(FrameChange(1.25, 0.75, 0).omega, 0);
+    EXPECT_EQ(FrameChange(1.25, 0.75, -0.25).omega, -0.25);
+}
 
 TEST(BinaryComponents, BoundedOriginThroughFlow) {
     Mesh3 const mesh{3, 1};

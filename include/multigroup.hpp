@@ -10,6 +10,13 @@
 
 namespace radiation {
 
+// Shared by a cell sweep or one diagonal stage. Composition, pair bins and
+// the radiation and gas predictors remain local to a quadrature point.
+struct MultigroupStep {
+    double const rho, mu, gamma, dt, ratio;
+    MultigroupStep(double density, double weight, double index, double step, double lightRatio);
+};
+
 enum class Compton { none, kompaneets, relativistic, full };
 
 enum class Redistribution { none, doppler };
@@ -126,7 +133,7 @@ public:
     // returns z in place. stageRate replaces the predictor z with dz/dt.
     int solve(std::span<Moments> state, Gas& gas, double rho, double mu, double gamma, double dt,
         double ratio, bool slab = false, double* pairs = nullptr) {
-        return exchange(state, gas, rho, mu, gamma, dt, ratio, slab, &gas,
+        return exchange(state, gas, {rho, mu, gamma, dt, ratio}, slab, &gas,
             std::span(pairs, pairs ? 1u : 0u));
     }
 
@@ -134,7 +141,7 @@ public:
     // diagonal requests the instantaneous rates. The caller owns the gas.
     void stageRate(std::span<Moments> state, Gas const& gas, double rho, double mu, double gamma,
         double diagonalDt, double ratio, bool slab = false, double* pairs = nullptr) {
-        exchange(state, gas, rho, mu, gamma, diagonalDt, ratio, slab, nullptr,
+        exchange(state, gas, {rho, mu, gamma, diagonalDt, ratio}, slab, nullptr,
             std::span(pairs, pairs ? 1u : 0u));
     }
 
@@ -150,12 +157,22 @@ public:
     // The stage overload replaces these values with the corresponding rates.
     int solve(std::span<Moments> state, Gas& gas, double rho, double mu, double gamma, double dt,
         double ratio, bool slab, std::span<double> bins) {
-        return exchange(state, gas, rho, mu, gamma, dt, ratio, slab, &gas, bins);
+        return exchange(state, gas, {rho, mu, gamma, dt, ratio}, slab, &gas, bins);
     }
 
     void stageRate(std::span<Moments> state, Gas const& gas, double rho, double mu, double gamma,
         double diagonalDt, double ratio, bool slab, std::span<double> bins) {
-        exchange(state, gas, rho, mu, gamma, diagonalDt, ratio, slab, nullptr, bins);
+        exchange(state, gas, {rho, mu, gamma, diagonalDt, ratio}, slab, nullptr, bins);
+    }
+
+    int solve(std::span<Moments> state, Gas& gas, MultigroupStep const& step,
+        bool slab = false, std::span<double> bins = {}) {
+        return exchange(state, gas, step, slab, &gas, bins);
+    }
+
+    void stageRate(std::span<Moments> state, Gas const& gas, MultigroupStep const& step,
+        bool slab, std::span<double> bins) {
+        exchange(state, gas, step, slab, nullptr, bins);
     }
 
 private:
@@ -232,8 +249,7 @@ private:
 
     int lowSpeed(std::span<Moments>, Gas const&, double rho, double mu, double gamma, double dt,
         double ratio, bool slab, Gas* updated) requires (rank <= 3);
-    int exchange(std::span<Moments>, Gas const&, double rho, double mu, double gamma, double dt,
-        double ratio, bool slab, Gas* updated, std::span<double> pairs);
+    int exchange(std::span<Moments>, Gas const&, MultigroupStep const&, bool slab, Gas* updated, std::span<double> pairs);
 };
 
 }    // namespace radiation

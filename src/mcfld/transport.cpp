@@ -8,6 +8,7 @@
 #include "mcfld/cuda_transport.hpp"
 #endif
 #include "distribution.hpp"
+#include "p1_interface.hpp"
 #include "radiation_detail.hpp"
 
 namespace mcfld {
@@ -168,7 +169,7 @@ namespace {
 
 void Radiation::transport(Grid& grid, std::vector<Packet>& packets, Time dt,
     std::vector<double> const& fleck, std::vector<EnergyDensity>& incoming,
-    std::vector<EnergyDensity>& incomingMoment, Diagnostics& diagnostics) {
+    std::vector<EnergyDensity>& incomingMoment, Diagnostics& diagnostics, P1Currents* currents) {
     if (packets.empty()) {
         return;
     }
@@ -205,13 +206,14 @@ void Radiation::transport(Grid& grid, std::vector<Packet>& packets, Time dt,
         return;
     }
 #endif
-    commit(tracePackets(grid, config_, faces_, packets, dt, fleck, frameVelocity_, grid.size()));
+    commit(tracePackets(grid, config_, faces_, packets, dt, fleck, frameVelocity_, grid.size(),
+        nullptr, {}, currents));
 }
 
 PacketTally tracePackets(Grid const& grid, Config const& config, DiffusionFaces const& faces,
     std::vector<Packet>& packets, Time dt, std::vector<double> const& fleck,
     std::vector<VelocityVector> const& frame, size_t owned, std::vector<Ticket>* tickets,
-    std::span<flight::Reference const> references) {
+    std::span<flight::Reference const> references, P1Currents* currents) {
     if (!references.empty() && references.size() != packets.size())
         throw std::logic_error("MCFLD migration history count mismatch");
     std::vector<double> frameGamma(grid.size());
@@ -303,9 +305,10 @@ PacketTally tracePackets(Grid const& grid, Config const& config, DiffusionFaces 
             }
             Length const censusDistance = config.lightSpeed * packet.remaining;
             Length const segmentDistance = std::min(faceDistance, censusDistance);
+            // uniform() is in [2^-53, 1-2^-53], so -log(U) is finite and positive.
             Length const collision = scattering.opticalDepth(segmentDistance) > 0.0 ?
-                opacity_transport::distanceToOpticalDepth(
-                    scattering, -std::log(uniform(packet.randomState)), segmentDistance) :
+                opacity_transport::detail::distanceToOpticalDepth(
+                    scattering, -std::log(uniform(packet.randomState)), segmentDistance, true) :
                 units::make<Length>(std::numeric_limits<double>::infinity());
             Length const distance = std::min(segmentDistance, collision);
             double const opticalDepth = absorption.opticalDepth(distance);
@@ -398,6 +401,7 @@ PacketTally tracePackets(Grid const& grid, Config const& config, DiffusionFaces 
                     history.lastEvent = "diffusion-interface encounter";
 #endif
                     size_t const target = static_cast<size_t>(next);
+                    auto key = P1Currents::face(target, axis, -side, cell);
                     Vec3 interfaceNormal{};
                     interfaceNormal[axis] = -side;
                     auto interface = moving_interface::coefficients(frame[target],
@@ -424,12 +428,15 @@ PacketTally tracePackets(Grid const& grid, Config const& config, DiffusionFaces 
                             throw RetryRadiationStep(
                                 "missing MC entry aperture on cut-cell diffusion boundary");
                         }
+                        key = P1Currents::cut(target, selected - faces[target].data());
                         interfaceNormal = selected->normal;
                         interface = moving_interface::coefficients(frame[target],
                             config.lightSpeed, selected->opticalDepth / selected->distance,
                             2.0 * selected->distance, interfaceNormal);
                     }
-                    double const probability = interface.acceptance;
+                    // In the P1 scheme p is the coefficient of the incident
+                    // current in the net Marshak flux, never a probability.
+                    double const probability = currents ? 1.0 : interface.acceptance;
                     if (!(probability >= 0.0 && probability <= 1.0)) {
                         throw RetryRadiationStep(
                             "iterated moving diffusion interface is not admissible");
@@ -491,14 +498,23 @@ PacketTally tracePackets(Grid const& grid, Config const& config, DiffusionFaces 
                     Energy const converted = acceptedComoving /
                         radiation_frame::lorentzFactor(frame[target], config.lightSpeed);
                     tally.incoming[target] += converted;
-                    tally.incomingMoment[target] += converted * (packet.remaining / dt);
+                    double const remaining = packet.remaining / dt;
+                    if (currents) {
+                        auto& record = currents->entries[key];
+                        record.next += converted;
+                        record.nextMoment += converted * remaining;
+                        double const weight = currents->backward ? 1.0 : remaining;
+                        tally.incomingMoment[target] += converted * (interface.acceptance * weight);
+                    } else {
+                        tally.incomingMoment[target] += converted * remaining;
+                    }
                     tally.converted += converted;
                     // Remove the complete incoming photon momentum, then
                     // return the reflected momentum. The diffusion reservoir
                     // receives the accepted energy after work reservation.
                     tally.deposit(target, packet.energy, packet.direction, config.lightSpeed);
                     tally.materialEnergy[target] -= converted;
-                    if (config.subcellInterface && reflectedComoving == Energy{}) {
+                    if (currents || (config.subcellInterface && reflectedComoving == Energy{})) {
                         // A fully converted bundle has no outgoing photon
                         // to sample or position in a streaming fragment.
                         packet.energy = Energy{};

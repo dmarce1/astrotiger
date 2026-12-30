@@ -17,6 +17,7 @@
 
 #include <H5Cpp.h>
 
+#include "amr_console.hpp"
 #include "amr_partition.hpp"
 #include "amr_regrid.hpp"
 #include "checkpoint_dataset.hpp"
@@ -63,17 +64,8 @@ void console(auto const &work) {
     });
 }
 
-// Finish staging broadcast allocations before entering the exchange.
 Buffer share(Buffer data, GroupStream &stats) {
-    if (d::sites() == 1) return data;
-    Packets packets;
-    collectively([&] {
-        packets.resize(d::sites());
-        if (!d::rank())
-            for (std::size_t i = 1; i < packets.size(); ++i) packets[i] = data;
-    });
-    auto received = d::exchange(std::move(packets));
-    if (d::rank()) data = std::move(received[0]);
+    data = d::broadcastRows(std::move(data));
     stats.metadataPackets += d::sites() - 1;
     stats.metadataBytes += data.size() * sizeof(double) * (d::sites() - 1);
     return data;
@@ -516,32 +508,31 @@ void fields(File &file, Layout const &layout, GroupSetup const &setup, auto &val
         };
         if constexpr (Writing) {
             if (remote) {
+                Buffer row;
                 collectively([&] {
-                    data.resize(sites);
                     if (me && sizes[me])
-                        data[0].assign(values.begin() + cursor, values.begin() + cursor + sizes[me]);
+                        row.assign(values.begin() + cursor, values.begin() + cursor + sizes[me]);
                 });
-                data = d::exchange(std::move(data));
+                data = d::gatherRows(std::move(row));
             }
             console([&] {
                 pack();
                 disk();
             });
         } else {
-            collectively([&] {
-                if (remote) data.resize(sites);
-                if (!me) {
-                    disk();
-                    if (remote)
-                        for (std::size_t i = 1; i < sites; ++i) data[i].resize(sizes[i]);
-                    pack();
+            console([&] {
+                disk();
+                if (remote) {
+                    data.resize(sites);
+                    for (std::size_t i = 1; i < sites; ++i) data[i].resize(sizes[i]);
                 }
+                pack();
             });
             if (remote) {
-                data = d::exchange(std::move(data));
-                if (me && sizes[me]) {
-                    if (data.empty() || data[0].size() != sizes[me]) complete = false;
-                    else std::copy_n(data[0].data(), sizes[me], values.data() + cursor);
+                auto const row = d::scatterRows(std::move(data));
+                if (me) {
+                    if (row.size() != sizes[me]) complete = false;
+                    else if (sizes[me]) std::copy_n(row.data(), sizes[me], values.data() + cursor);
                 }
             }
         }

@@ -36,6 +36,67 @@ namespace {
 using std::numbers::pi;
 using amr::TimeStepping;
 
+TEST(AmrGravity, CompactRowsFollowTheLayoutAndResetOnOwnershipChanges) {
+    struct Layout {
+        std::array<size_t, 7> owners{1, 0, 1, 0, 0, 1, 0};
+        size_t me = 0;
+        size_t size() const { return owners.size(); }
+        bool owns(size_t p) const { return owners[p] == me; }
+    } mesh;
+    amr::gravity_work::OwnedPatches owned;
+    for (size_t rank : {0, 1, 2, 0}) {
+        mesh.me = rank;
+        owned.reset(mesh, std::count(mesh.owners.begin(), mesh.owners.end(), rank));
+        size_t j = 0;
+        for (size_t p = 0; p < mesh.size(); ++p) {
+            if (mesh.owns(p)) {
+                ASSERT_LT(j, owned.size());
+                EXPECT_EQ(owned[j++], p);
+            }
+        }
+        EXPECT_EQ(j, owned.size());
+    }
+    mesh.owners.fill(0);
+    owned.reset(mesh, mesh.size());
+    for (size_t p = 0; p < mesh.size(); ++p) EXPECT_EQ(owned[p], p);
+}
+
+TEST(AmrGravity, CompactAndSerialRowsFoldTheSameRoundedValuesInOrder) {
+    constexpr std::array values{0x1p70, 1., -0x1p70, 5., 0x1p54, 1., -0x1p54};
+    std::array<long double, 2> direct{}, folded{};
+    std::vector<double> empty, rows(2 * values.size());
+    for (size_t j = 0; j < values.size(); ++j) {
+        std::array const packed{values[j]};
+        amr::gravity_work::storeRow(empty, j, direct, packed, -values[j]);
+        amr::gravity_work::storeRow(rows, j, folded, packed, -values[j]);
+    }
+    EXPECT_TRUE(empty.empty());
+    for (size_t j = 0; j < values.size(); ++j) {
+        folded[0] += rows[2 * j];
+        folded[1] += rows[2 * j + 1];
+    }
+    EXPECT_EQ(direct, folded);
+    EXPECT_EQ(direct[0], std::accumulate(values.begin(), values.end(), 0.L));
+    EXPECT_EQ(direct[1], -direct[0]);
+}
+
+TEST(AmrGravity, IndependentForceBoundsStartFreshAfterFailure) {
+    using amr::gravity_work::ForceLoop;
+    using Bounds = std::array<double, 4>;
+    EXPECT_EQ(ForceLoop(0).maximum([](size_t, Bounds &) { ADD_FAILURE(); }), Bounds{});
+    struct Retry {};
+    EXPECT_THROW(ForceLoop(11).maximum([](size_t j, Bounds &b) {
+        b[0] = 1000;
+        if (j == 4) throw Retry{};
+    }), Retry);
+    auto const maximum = ForceLoop(11).maximum([](size_t j, Bounds &b) {
+        b[0] = std::max(b[0], double(j));
+        b[1] = std::max(b[1], double(11 - j));
+        b[2] = std::max(b[2], j == 3 ? 42. : 0.);
+    });
+    EXPECT_EQ(maximum, (Bounds{10, 11, 42, 0}));
+}
+
 TEST(AmrGravity, PeriodicFourierModeMatchesDiscretePoissonAndGradient) {
     constexpr int n = 8;
     amr::Hydro3D mesh(n, 0);

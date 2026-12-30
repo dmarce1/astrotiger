@@ -6,6 +6,7 @@
 #include "grrad_boost.hpp"
 #include "grrad_spectrum.hpp"
 #include "grrad_transport.hpp"
+#include "grrad_validated.hpp"
 #include "valencia_coupled.hpp"
 
 namespace grrad {
@@ -148,6 +149,13 @@ void Transport::beam(Frame const &frame, double energy, Vec const &direction, st
 Moments Transport::evaluate(Frame const &frame, std::span<double const> u, std::span<double> rhs,
     std::span<double> flux, Material const &matter, State *gasGain,
     std::span<double> positive, std::span<double> negative) {
+    matter.validate();
+    return evaluateValidated(frame, u, rhs, flux, matter, gasGain, positive, negative);
+}
+
+Moments Transport::evaluateValidated(Frame const &frame, std::span<double const> u,
+    std::span<double> rhs, std::span<double> flux, Material const &matter, State *gasGain,
+    std::span<double> positive, std::span<double> negative) {
     std::size_t const nf = fields();
     checkSize(nf, rhs);
     if (!flux.empty()) {
@@ -161,7 +169,6 @@ Moments Transport::evaluate(Frame const &frame, std::span<double const> u, std::
         std::ranges::fill(negative, 0);
     }
     unpack(frame, u, local);
-    matter.validate();
     std::ranges::fill(rhs, 0);
     std::ranges::fill(flux, 0);
     double const alpha = frame.adm.lapse;
@@ -271,7 +278,7 @@ Moments Transport::evaluate(Frame const &frame, std::span<double const> u, std::
     // Use the covariant momentum balance (no numerical angular derivatives)
     // and a single four-force for both sectors, including pure scattering.
     State const gravity = frame.geometry(m);
-    State const source = extinction ? frame.source(interaction(m, matter)) : State{};
+    State const source = extinction ? frame.source(detail::interactionValidated(m, matter)) : State{};
     if (gasGain) {
         *gasGain = {};
     }
@@ -397,7 +404,7 @@ Moments Transport::updateCell(Frame const &frame, std::size_t cell, double dt,
             return spectral ? std::span<double>(buffer).subspan(b * nf, nf) : std::span<double>{};
         };
         State recoil{};
-        auto const m = evaluate(frame, input.subspan(offset, nf), rates, face, matter,
+        auto const m = evaluateValidated(frame, input.subspan(offset, nf), rates, face, matter,
             &recoil, drift(blue), drift(red));
         add(sum, m);
         for (int k = 0; k < 4; ++k) {
@@ -418,7 +425,7 @@ Moments Transport::updateCell(Frame const &frame, std::size_t cell, double dt,
         }
     }
     if (spectral) {
-        redshift(groups, blue, red, migration);
+        detail::redshiftValidated(groups, blue, red, migration);
         for (std::size_t b = 0; b < bands; ++b) {
             pack(frame, std::span<double const>(migration).subspan(b * nf, nf), rates);
             for (std::size_t k = 0; k < nf; ++k) {
@@ -435,8 +442,7 @@ Vec Transport::speeds(std::span<fo_ccz4::State const> geometry,
     std::span<Material const> matter, double *maxDrift) const {
     Vec speed{};
     auto const count = trapped ? std::max(matter.size(), geometry.size()) : geometry.size();
-    for (std::size_t i = 0; i < count; ++i) {
-        Frame const frame(geometry[geometry.size() == 1 ? 0 : i]);
+    detail::forEachFrame(count, geometry, [&](std::size_t i, Frame const &frame) {
         if (degree() == 0) {
             Vec ratio{};
             if (trapped && !matter.empty()) {
@@ -455,7 +461,7 @@ Vec Transport::speeds(std::span<fo_ccz4::State const> geometry,
         if (maxDrift) {
             *maxDrift = std::max(*maxDrift, driftBound(frame));
         }
-    }
+    });
     return speed;
 }
 
@@ -478,9 +484,7 @@ void Transport::advance(Shape shape, Vec const &dx, double dt,
     Vec const speed = speeds(geometry, matter, groups.size() > 1 ? &maxDrift : nullptr);
     double const factor = groups.empty() ? 0 : spectralFactor(groups);
     mesh.check(2 * dot(speed, mesh.halfCourant) + dt * factor * maxDrift);
-    for (std::size_t i = 0; i < count; ++i) {
-        Frame const frame(geometry[geometry.size() == 1 ? 0 : i]);
-        auto const medium = matter.empty() ? Material{} : matter[matter.size() == 1 ? 0 : i];
+    detail::forEachPoint(count, geometry, matter, [&](std::size_t i, Frame const &frame, Material const &medium) {
         Shape left, right;
         mesh.neighbors(i, left, right);
         State gain{};
@@ -497,7 +501,7 @@ void Transport::advance(Shape shape, Vec const &dx, double dt,
                 viscosity(input, output, i, right[d], width, speed[d] * mesh.halfCourant[d]);
             }
         }
-    }
+    });
 }
 
 void advanceCoupled(Transport &transport, Shape shape, Vec const &dx, double dt,
@@ -519,6 +523,7 @@ void advanceCoupled(Transport &transport, Shape shape, Vec const &dx, double dt,
     if (exchangeActive && !groups.empty()) {
         throw std::invalid_argument("Gray opacity cannot be applied to frequency groups");
     }
+    if (exchangeActive) detail::validateOpacity(opacity.absorption, opacity.scattering);
     double const factor = groups.empty() ? 0 : spectralFactor(groups);
     double maxDrift = 0;
     std::size_t const width = transport.fields() * std::max<std::size_t>(1, groups.size());
@@ -547,7 +552,11 @@ void advanceCoupled(Transport &transport, Shape shape, Vec const &dx, double dt,
         Shape left, right;
         mesh.neighbors(i, left, right);
         State gain{};
-        Material const medium = implicit || !exchangeActive ? Material{} : opacity.at(frame, gas.primitive);
+        Material medium{};
+        if (!implicit && exchangeActive) {
+            medium = detail::thermalMaterial(opacity, frame, gas.primitive);
+            detail::validateThermal(medium);
+        }
         auto const stress = transport.updateCell(frame, i, dt, medium, radiation, updated, gain,
             groups, left, right, mesh.halfCourant);
         auto local = valencia::sources(g, gas);
@@ -599,7 +608,7 @@ void advanceCoupled(Transport &transport, Shape shape, Vec const &dx, double dt,
             State rad;
             std::copy_n(updated.begin() + i * width, rad.size(), rad.begin());
             if (exchangeActive) {
-                exchange(cell.geometry, rad, cell.gas, opacity, dt);
+                detail::exchangeValidated(cell.geometry, rad, cell.gas, opacity, dt);
                 std::ranges::copy(rad, updated.begin() + i * width);
             } else {
                 Frame(cell.geometry).m1(rad);

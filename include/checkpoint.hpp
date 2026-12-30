@@ -17,6 +17,7 @@
 
 #include <H5Cpp.h>
 
+#include "amr_apex.hpp"
 #include "checkpoint_dataset.hpp"
 #include "dg/dg_layout.hpp"
 #include "options.hpp"
@@ -225,6 +226,7 @@ Step transfer(std::string const& filename, T h, auto& fields, std::vector<std::s
     std::span<std::conditional_t<writing, double const, double>> higher = {},
     std::conditional_t<writing, std::array<int, dimensions> const,
         std::array<int, dimensions>>* origin = nullptr) {
+    OCTOII_APEX_IO(checkpointTime, writing, "grid");
     // Publish a checkpoint only after all datasets have closed successfully.
     output_detail::PendingOutput pending(writing ? filename + ".tmp" : filename);
     auto const& path = pending.path;

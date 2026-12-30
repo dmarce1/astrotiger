@@ -227,6 +227,67 @@ TEST(NodalAmrTransfer, CommonFluxPreservesConstantsAndConservesBothDirections) {
     }
 }
 
+void transverseContact(int axis, bool mixed, bool subcycle, bool ader, Subcells policy, int source) {
+    SCOPED_TRACE(::testing::Message() << "axis=" << axis << " mixed=" << mixed
+        << " subcycle=" << subcycle << " ader=" << ader
+        << " source=" << source << " policy=" << int(policy));
+    amr::Point cut{}, end{width, width};
+    cut[axis] = end[axis] = width / 2;
+    auto mesh = mixed ? split(axis) :
+        Mesh(width, {{0, Box2({0, 0}, end)}, {0, Box2(cut, {width, width})}});
+    int const tangent = 1 - axis;
+    // Only one side of the density contact sees compression. In the
+    // negative control both sides see the pressure rise at constant speed.
+    for (int p = 0; p < 2; ++p) {
+        auto const &box = mesh.layout[p].box;
+        int const n = width * amr::refinementPower(mesh.layout[p].level);
+        forEach(box, [&](amr::Point x) {
+            double const rho = p + 1.;
+            bool const high = x[tangent] >= n / 2 && (p == source || source < 0);
+            double const v = high && source >= 0 ? 0. : 1.;
+            double const thermal = high ? 6. : 1.5;
+            auto u = gas(rho);
+            u.setMomentum(tangent, rho * v);
+            u.setEnergy(thermal + 0.5 * rho * v * v);
+            u.setTau(Gas::entropyTracer(thermal));
+            mesh.state[mesh.offset[p] + box.flatten(x)].fill(u);
+        });
+    }
+    auto const initial = integral(mesh);
+    Stepper stepper;
+    stepper.setSubcells(policy);
+    constexpr double dt = 1.e-7;
+    ASSERT_EQ(stepper.step(mesh, Transfer{}, width, ader, dt, 1. / 7, subcycle), dt);
+    compare(integral(mesh), initial);
+    auto const density = [&](int y) {
+        amr::Point x{};
+        x[axis] = mixed ? 4 : 2;
+        x[tangent] = y;
+        auto const i = mesh.offset[1] + mesh.layout[1].box.flatten(x);
+        return mesh.state[i][endpoint(axis, 0, 1)].getDensity();
+    };
+    // Sample an interior tangential node to avoid the direct normal
+    // Riemann update at the jump. Check the far contact independently.
+    double const near = density(mixed ? 3 : 1);
+    if (source >= 0) {
+        EXPECT_LT(near, 2. - 1.e-7);
+    } else {
+        EXPECT_NEAR(near, 2., 1.e-8);
+    }
+    EXPECT_NEAR(density(0), 2., 1.e-8);
+}
+
+TEST(NodalAmrTransfer, TransverseContactAtPatchAndMortarFaces) {
+    for (int axis : {0, 1})
+        for (bool ader : {false, true})
+            for (auto policy : {Subcells::llf, Subcells::hllc})
+                for (int source : {0, 1, -1}) {
+                    transverseContact(axis, false, false, ader, policy, source);
+                    transverseContact(axis, true, false, ader, policy, source);
+                    transverseContact(axis, true, true, ader, policy, source);
+                }
+}
+
 TEST(NodalAmrTransfer, FaceErrorsWaitForTheVote) {
     FaceExchange rows;
     rows.resize(1);

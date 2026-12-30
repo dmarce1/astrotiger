@@ -238,7 +238,12 @@ __global__ void balance(Mixture mix, Modes<D, false> const *state, int *error) {
     double const residual = rho[0] - total;
     double const tolerance = (256. + 8. * mix.count) * DBL_EPSILON * fmax(rho[0], total)
         + 8. * mix.count * 0x1p-1074;
-    if (!(fabs(residual) <= tolerance && *largest + residual >= 0 && isfinite(total))) {
+    // An infinite total fails one of the ordered residual comparisons.
+    if (
+#ifndef NDEBUG
+        !isfinite(total) ||
+#endif
+        !(fabs(residual) <= tolerance && *largest + residual >= 0)) {
         atomicCAS(error, 0, 4);
         return;
     }

@@ -4,6 +4,7 @@
 #include <span>
 #include <stdexcept>
 
+#include "amr_apex.hpp"
 #include "dark_matter.hpp"
 #include "dark_matter_detail.hpp"
 #include "dark_matter_p3m.hpp"
@@ -23,6 +24,7 @@ Particles::Particles(ParticleBlock &particles, double length)
 }
 
 void Particles::deposit(std::span<double> density, int width) {
+    OCTOII_APEX_SCOPE(depositTime, "particles.deposit");
     peak_ = detail::deposit(rows(), density, width, length_);
     width_ = width;
     correction_ = {};
@@ -31,12 +33,14 @@ void Particles::deposit(std::span<double> density, int width) {
 
 gravity::KickCorrection Particles::balance(
     gravity::Solver const &field, gravity::KickMoments moments) {
+    OCTOII_APEX_SCOPE(balanceTime, "particles.balance");
     detail::Cloud const cloud(width_, length_, field);
     correction_ = detail::balance(rows(), cloud, field, moments);
     return correction_;
 }
 
 void Particles::balanceAndKick(gravity::Solver &field, double kick) {
+    OCTOII_APEX_SCOPE(balanceTime, "particles.balance");
     // The scalar solve has consumed the RHS. Interpolation reads only phi.
     // Keep as many raw forces as fit until the correction is known. No
     // intervening callback can change the externally owned particles here.
@@ -52,6 +56,7 @@ void Particles::finishKick(gravity::Solver const &field, double kick) {
 
 void Particles::finishKickFrom(
     gravity::Solver const &field, double kick, std::span<double const> forces) {
+    OCTOII_APEX_SCOPE(kickTime, "particles.kick");
     if (!std::isfinite(kick)) {
         throw std::invalid_argument("Nonfinite dark matter kick");
     }
@@ -79,6 +84,7 @@ double Particles::stepLimit(double constant, double a) const {
 
 void Particles::kickDrift(gravity::Solver const &field, double kick, double drift,
     lightcone::Shell const *shell) {
+    OCTOII_APEX_SCOPE(driftTime, "particles.drift");
     if (!std::isfinite(kick) || !std::isfinite(drift)) {
         throw std::invalid_argument("Nonfinite dark matter kick or drift");
     }
@@ -124,6 +130,7 @@ Evolution::Evolution(Particles particles, int width, double length, double const
 }
 
 void Evolution::solve(double kick) {
+    OCTOII_APEX_SCOPE(solveTime, "particles.solve");
     auto density = field_.scalarSource();
     std::fill(density.begin(), density.end(), 0.);
     particles_.deposit(density, width_);
@@ -140,6 +147,7 @@ double *Evolution::pairForce(std::span<double> storage, std::size_t i) {
 }
 
 void Evolution::pairKick(double kick) {
+    OCTOII_APEX_SCOPE(pairsTime, "particles.pairs");
     auto const storage = field_.scalarSource();
     auto const bodies = particles_.rows();
     auto const count = bodies.size();
@@ -179,6 +187,7 @@ void Evolution::pairKick(double kick) {
 double Evolution::advance(
     cosmology::ScaleFactor const &scale, cosmology::State &state, double remaining,
     lightcone::View *view) {
+    OCTOII_APEX_SCOPE(advanceTime, "particles.advance");
     if (!(remaining > 0 && std::isfinite(remaining))) {
         throw std::invalid_argument("Expected a finite positive dark matter time interval");
     }

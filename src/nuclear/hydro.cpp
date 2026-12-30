@@ -57,15 +57,22 @@ void prepareHydro(Options& options) {
 }
 
 double burnNode(double rho, double internal, double dt, std::span<double> partial) {
+    return HydroBurnStep(dt).burn(rho, internal, partial);
+}
+
+HydroBurnStep::HydroBurnStep(double dt) : seconds(dt * getOptions().burn.timeUnit) {
+    if (!(dt > 0))
+        throw std::domain_error("Inadmissible hydro burn state");
+    if (!(seconds > 0 && std::isfinite(seconds)))
+        throw std::out_of_range("Hydro burn duration outside floating point range");
+}
+
+double HydroBurnStep::burn(double rho, double internal, std::span<double> partial) const {
     auto const& h = getOptions().hydro;
-    auto const& b = getOptions().burn;
-    if (!(rho > 0 && internal > 0 && dt > 0) || partial.size() != count)
+    if (!(rho > 0 && internal > 0) || partial.size() != count)
         throw std::domain_error("Inadmissible hydro burn state");
     double const density = h.densityUnit * rho;
     double const v2 = h.velocityUnit * h.velocityUnit;
-    double const seconds = dt * b.timeUnit;
-    if (!(seconds > 0 && std::isfinite(seconds)))
-        throw std::out_of_range("Hydro burn duration outside floating point range");
 
     // Correct only roundoff from modal synthesis, including nearly empty slots.
     double sum = 0;
@@ -85,7 +92,7 @@ double burnNode(double rho, double internal, double dt, std::span<double> partia
     // A pure thermal parcel. Kinetic energy never enters the EOS inversion.
     double total = thermal;
     static Network const native;
-    auto const result = native.burnConserved(density, seconds, partial, thermal, total);
+    auto const result = native.burnParcel(density, seconds, partial, thermal, total);
     for (auto& value : partial)
         value /= h.densityUnit;
     return rho * (result.specificHeatRelease / v2);

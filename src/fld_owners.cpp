@@ -92,11 +92,12 @@ struct GrayOwner::Impl {
     void couple(double dt) {
         std::exception_ptr failure;
         try {
+            radiation::MultigroupStep const step(medium.density, medium.molecularWeight,
+                medium.gamma, dt, medium.lightRatio);
             for (std::size_t i = 0; i < trial.size(); i += 2) {
                 std::array<Exchange::Moments, 1> radiation{{{trial[i], 0., 0., 0.}}};
                 Exchange::Gas gas{0., 0., 0., trial[i + 1]};
-                exchange->solve(radiation, gas, medium.density, medium.molecularWeight,
-                    medium.gamma, dt, medium.lightRatio);
+                exchange->solve(radiation, gas, step);
                 double const energy = radiation[0][0];
                 if (!(gas[3] > 0 && std::isfinite(gas[3]) && energy >= 0 && std::isfinite(energy)))
                     throw std::runtime_error("Invalid gray FLD source result");

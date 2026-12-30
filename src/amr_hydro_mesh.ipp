@@ -54,16 +54,28 @@ void HydroImpl<I, D, Model>::exchangeTraces(
     bool const first = predictor || what == Trace::limitedStart;
     size_t const n = speciesCount_ > 1 ? speciesCount_ : 0;
     bool const weno = getOptions().hydro.weno();
+    bool const normals = hasTracer && (first || what == Trace::limited);
     auto const packet = [&](Cell c, HaloUse use) {
-        if (weno)
-            return weno_detail::packet(use, what, region(c.patch).level, start,
-                predictor ? spacetime : spatial);
-        return distributed::HydroPacket::select(use, what, region(c.patch).level, start,
-            predictor ? spacetime : spatial, lower);
+        int const level = region(c.patch).level;
+        auto p = weno ? weno_detail::packet(use, what, level, start, predictor ? spacetime : spatial) :
+            distributed::HydroPacket::select(use, what, level, start,
+                predictor ? spacetime : spatial, lower);
+        // Mixed RK donors normally send only their increments. Include the
+        // live mean when both levels are active so the sensor sees the same
+        // stage on each owner, independently of the provisional flux.
+        if constexpr (hasTracer && !kAder) {
+            if ((what == Trace::rkFirst || what == Trace::rkSecond) && !p.state &&
+                level >= start && (use.interface & (HaloUse::finer |
+                    (level > start ? HaloUse::coarser : 0)))) {
+                p.state = 1;
+            }
+        }
+        return p;
     };
     auto const length = [&](Cell c, HaloUse use) -> size_t {
         auto const p = packet(c, use);
         size_t count = Grid::kFieldCount * (p.state + p.history);
+        count += normals && use.interface && p.state;
         count += p.energy + p.energyHistory * (predictor ? (refinementRatio() == 2 ? 2 : 3) : 1);
         if (p.species) count += n * (p.state + first);
         if (p.speciesHistory) count += n * (spatial - first);
@@ -72,6 +84,19 @@ void HydroImpl<I, D, Model>::exchangeTraces(
     auto const visit = [&](Cell c, HaloUse use, auto const &transfer) {
         auto const p = packet(c, use);
         auto &grid = grids_[c.patch];
+        if constexpr (hasTracer) {
+            // The far patch may see a shock outside our one-cell halo.
+            // Carry its owner decision with the trace, in the same packet.
+            if (normals && use.interface && p.state) {
+                auto &flags = grid.shockFlags_;
+                double bits = flags.empty() ? 0 : flags[c.index];
+                transfer(bits);
+                if (!owns(c.patch)) {
+                    if (bits && flags.empty()) flags.resize(grid.np1State_[0][0].size());
+                    if (!flags.empty()) flags[c.index] = static_cast<unsigned char>(bits);
+                }
+            }
+        }
         auto const send = [&](auto &values, int modes) {
             for (auto &field : values)
                 for (int m = 0; m < modes; ++m)

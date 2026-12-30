@@ -275,11 +275,9 @@ Plane Plane::flipped() const {
     return result;
 }
 
-Polygon cartesianFace(Position const& lower, Position const& width, int axis, int side) {
-    validateBox(lower, width);
-    if (axis < 0 || axis >= 3 || (side != -1 && side != 1)) {
-        throw std::invalid_argument("invalid Cartesian cut-cell face");
-    }
+namespace {
+
+Polygon validatedCartesianFace(Position const& lower, Position const& width, int axis, int side) {
     int const tangentA = (axis + 1) % 3, tangentB = (axis + 2) % 3;
     Polygon result;
     result.normal[axis] = static_cast<double>(side);
@@ -298,11 +296,22 @@ Polygon cartesianFace(Position const& lower, Position const& width, int axis, in
     return result;
 }
 
+}    // namespace
+
+Polygon cartesianFace(Position const& lower, Position const& width, int axis, int side) {
+    validateBox(lower, width);
+    if (axis < 0 || axis >= 3 || (side != -1 && side != 1)) {
+        throw std::invalid_argument("invalid Cartesian cut-cell face");
+    }
+    return validatedCartesianFace(lower, width, axis, side);
+}
+
 Polyhedron box(Position const& lower, Position const& width) {
+    validateBox(lower, width);
     Polyhedron result;
     for (int axis = 0; axis < 3; ++axis) {
         for (int side : {-1, 1}) {
-            result.faces.push_back(cartesianFace(lower, width, axis, side));
+            result.faces.push_back(validatedCartesianFace(lower, width, axis, side));
         }
     }
     return result;
