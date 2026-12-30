@@ -10,6 +10,7 @@
 #include <type_traits>
 #include <valarray>
 
+#include "amr_apex.hpp"
 #include "constants.hpp"
 #include "dg/dg_transforms.hpp"
 #include "hyper_subgrid.hpp"
@@ -50,6 +51,7 @@ struct GrayExchange {
 
     void advance(auto& grid, double dt, double rho, double mu, Opacities opacity, double gamma,
         double ratio, double faceDepth = 0) {
+        OCTOII_APEX_SCOPE(grayTime, "radiation.gray");
         using State = std::remove_cvref_t<decltype(grid.state())>;
         using Grid = std::remove_cvref_t<decltype(grid)>;
         static_assert(State::kMomentOrder == rank);
