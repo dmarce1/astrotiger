@@ -22,7 +22,7 @@ record describes one variant. Aggregate halos alone cannot establish that
 the remote face joins different levels.
 
 Manifest entries give the driver family, root width and optional tagging
-threshold. Only degree 1 of gaussian_pulse_pN and gaussian_pulse_3d_pN
+threshold. Only degree 1 of radiation_pN, gaussian_pulse_pN and gaussian_pulse_3d_pN
 has an AMR assignment. The 12-cell streaming front cuts across x on two owners. The
 16-cell control in check_hpx_patches can split transversely with no halos.
 The oblique waves need a wider grid and a threshold near the largest jump
@@ -32,9 +32,11 @@ writing thousands of Silo blocks. Use --gravity-checkpoints for full fields.
 """
 
 import argparse
+import contextlib
 import csv
 import filecmp
 import hashlib
+import importlib.util
 import itertools
 import json
 import math
@@ -83,11 +85,13 @@ BOUNDARY_VOLUME = tuple(f"{name}_3d_m{degree}" for name in BOUNDARY_GAS for degr
 HYDRO_VOLUME = BOUNDARY_VOLUME + tuple(f"{name}_3d_m{degree}" for name in ("advected_pulse", "radiative_acoustic")
                      for degree in (1, 2, 3))
 THERMAL_VOLUME = tuple(f"ensman_{mode}_3d_m{degree}" for mode in ("heating", "cooling") for degree in (1, 2, 3))
-VOLUME_MOMENTS = THERMAL_VOLUME + HYDRO_VOLUME + OPTICAL_VOLUME + EQUILIBRIUM_VOLUME + SPHERE_VOLUME + GRAY_VOLUME + WALL_VOLUME + tuple(f"{profile}_3d_m{degree}" for profile in ("radiation_front", "gaussian_pulse")
+SHELL_VOLUME = tuple(f"{name}_3d_m{n}" for name in ("dusty_shell", "radiating_blast") for n in (1, 2, 3))
+VOLUME_MOMENTS = SHELL_VOLUME + THERMAL_VOLUME + HYDRO_VOLUME + OPTICAL_VOLUME + EQUILIBRIUM_VOLUME + SPHERE_VOLUME + GRAY_VOLUME + WALL_VOLUME + tuple(f"{profile}_3d_m{degree}" for profile in ("radiation_front", "gaussian_pulse")
                        for degree in (1, 2, 3))
 SLAB_P1 = "gaussian_pulse_p1"
 CUBE_P1 = "gaussian_pulse_3d_p1"
-P1_FAMILIES = {"gaussian_pulse_pN": SLAB_P1, "gaussian_pulse_3d_pN": CUBE_P1}
+EXCHANGE_P1 = "radiation_p1"
+P1_FAMILIES = {"radiation_pN": EXCHANGE_P1, "gaussian_pulse_pN": SLAB_P1, "gaussian_pulse_3d_pN": CUBE_P1}
 AXIAL = {"gaussian_pulse_m2": 2, "gaussian_pulse_m3": 3, "gaussian_pulse_m4": 4}
 GRAY_SLAB = {f"radiation_m{degree}": degree for degree in range(1, 5)}
 MARSHAK = {"marshak": 1, "marshak_m2": 2, "marshak_m3": 3, "marshak_m4": 4}
@@ -98,9 +102,10 @@ ENSMAN = {f"ensman_{mode}_m{n}": n for mode in ("heating", "cooling") for n in (
 WALL_SLAB = {**MARSHAK, **SU_OLSON, **RADIAL, **EQUILIBRIUM, **ENSMAN}
 PULSE_SLAB = {f"advected_pulse_m{n}": n for n in (1, 2, 3)}
 WAVE_SLAB = {f"radiative_acoustic_m{n}": n for n in (1, 2, 3)}
+DUST_SLAB = {f"dusty_shell_m{n}": n for n in (1, 2, 3)}
 BLAST_SLAB = {f"radiating_blast_m{n}": n for n in (1, 2, 3)}
 BOUNDARY_SLAB = {f"{name}_m{n}": n for name in BOUNDARY_GAS for n in (1, 2, 3)}
-SLAB_MOMENTS = {SLAB_P1: 1, **BOUNDARY_SLAB, **BLAST_SLAB, **PULSE_SLAB, **WAVE_SLAB, **AXIAL, **GRAY_SLAB, **WALL_SLAB}
+SLAB_MOMENTS = {EXCHANGE_P1: 1, SLAB_P1: 1, **BOUNDARY_SLAB, **DUST_SLAB, **BLAST_SLAB, **PULSE_SLAB, **WAVE_SLAB, **AXIAL, **GRAY_SLAB, **WALL_SLAB}
 PULSES = ("gaussian_pulse", "gaussian_pulse_m1", *AXIAL, *P1_FAMILIES.values())
 STATIONARY = ("gaussian_pulse_p0", "gaussian_pulse_m0", "radiation_p0", "radiation_m0")
 CUBES = ("gaussian_pulse_3d_p0", "gaussian_pulse_3d_m0", "radiation_3d_p0", "radiation_3d_m0")
@@ -112,8 +117,13 @@ DG_VOLUMES = ("gresho_3d", "kelvin_helmholtz_3d", ROTOR, *(name + "_3d" for name
 
 
 def options(problem, family, width, threshold=0.08):
+    if family == "diffusion":
+        return [f"--run.problem={problem}", f"--grid.cellsPerAxis={width}", "--grid.order=3",
+                "--run.finalTime=.003", "--output.enabled=true", "--radiation.clightRsla=1",
+                "--amr.layout=patch", "--amr.partition=morton", "--amr.levels=1",
+                "--amr.subcycle=false", "--amr.regridInterval=0", f"--amr.threshold={threshold}"]
     # Fix one synchronized step and a static hierarchy for the comparison.
-    block = 4 if problem in ("sedov_3d", "cosmology_3d", "double_mach", SLAB_P1, *AXIAL, *WALL_SLAB, *PULSE_SLAB, *WAVE_SLAB, *BOUNDARY_SLAB, *BLAST_SLAB, *MHD_LINES) else 2
+    block = 4 if problem in ("sedov_3d", "cosmology_3d", "double_mach", EXCHANGE_P1, SLAB_P1, *AXIAL, *WALL_SLAB, *PULSE_SLAB, *WAVE_SLAB, *BOUNDARY_SLAB, *DUST_SLAB, *BLAST_SLAB, *MHD_LINES) else 2
     stop = ".0001" if problem == "cosmology_3d" else ".00001"
     if problem in MONOPOLES:
         stop = ".001"
@@ -131,6 +141,10 @@ def options(problem, family, width, threshold=0.08):
         if "_shadow_" in problem:
             block = 4
         stop = ".45" if problem.startswith("line_source") else ".4" if problem.startswith("crossing_beams") else ".5"
+    if problem == EXCHANGE_P1:
+        stop = ".047"
+    if problem in DUST_SLAB:
+        stop = "3.4e-7"
     if problem in BLAST_SLAB:
         stop = "4"
     if problem in PULSE_SLAB:
@@ -150,6 +164,8 @@ def options(problem, family, width, threshold=0.08):
         stop = ".1" if problem == "current_sheet_3d" else ".02"
     if problem in VOLUME_MOMENTS:
         stop = "11.125" if problem in SOURCE_VOLUME else ".25" if problem in WALL_VOLUME else ".06"
+    if problem in SHELL_VOLUME:
+        stop = "4e-6" if problem.startswith("dusty") else "100"
     if problem in THERMAL_VOLUME:
         stop = "250"
     if problem in SPHERE_VOLUME:
@@ -165,7 +181,8 @@ def options(problem, family, width, threshold=0.08):
               f"--run.finalTime={stop}", "--output.enabled=true", "--amr.levels=1",
               "--amr.subcycle=false", f"--amr.regridInterval={interval}",
               "--amr.layout=octree", f"--amr.blockSize={block}", f"--amr.threshold={threshold}"]
-    if problem in BOUNDARY_SLAB or problem in BOUNDARY_VOLUME or problem in BLAST_SLAB or problem in THERMAL_VOLUME:
+    if (problem == EXCHANGE_P1 or problem in BOUNDARY_SLAB or problem in BOUNDARY_VOLUME or
+            problem in DUST_SLAB or problem in BLAST_SLAB or problem in THERMAL_VOLUME):
         result.append("--radiation.clightRsla=1")
     if problem in VOLUME_OPTICS:
         result += ["--grid.order=1", "--radiation.clightRsla=1", "--output.interval=1"]
@@ -173,7 +190,9 @@ def options(problem, family, width, threshold=0.08):
         result += ["--grid.order=1", "--radiation.clightRsla=1"]
     if problem in SLAB_MOMENTS and problem != SLAB_P1:
         result.append("--grid.order=1")
-    if problem in VOLUME_MOMENTS:
+    if problem in SHELL_VOLUME:
+        result += ["--grid.order=1", "--output.interval=1", "--radiation.clightRsla=1"]
+    elif problem in VOLUME_MOMENTS:
         result += ["--grid.order=1", "--output.interval=2" if problem in THERMAL_VOLUME + SPHERE_VOLUME + EQUILIBRIUM_VOLUME + OPTICAL_VOLUME + HYDRO_VOLUME else
                    "--output.interval=5" if problem in GRAY_VOLUME + WALL_VOLUME else "--output.interval=11"]
     if family == "mhd_tube":
@@ -215,7 +234,7 @@ def read_manifest():
     manifest = json.loads(MANIFEST.read_text(), object_pairs_hook=unique)
     cases, pilots = manifest["cases"], manifest["pilots"]
     dedicated = manifest["dedicated"]
-    if (manifest["schema"] != 1 or len(cases) != 40 + len(BLAST_SLAB) + len(BOUNDARY_SLAB) + len(WAVE_SLAB) + len(PULSE_SLAB) + len(WALL_SLAB) + len(GRAY_SLAB) + len(PULSES) + len(MONOPOLES) +
+    if (manifest["schema"] != 1 or len(cases) != 41 + len(DUST_SLAB) + len(BLAST_SLAB) + len(BOUNDARY_SLAB) + len(WAVE_SLAB) + len(PULSE_SLAB) + len(WALL_SLAB) + len(GRAY_SLAB) + len(PULSES) + len(MONOPOLES) +
             len(DG_VOLUMES) + len(ADVECTED) + len(VOLUME_TUBES) + len(VOLUME_MOMENTS) + len(PHYSICAL) +
             len(MHD_TUBES) + len(PLANE_OPTICS) + len(VOLUME_OPTICS) or
             set(cases) & dedicated.keys() or
@@ -304,6 +323,10 @@ def inspect(problem, family, width, output, traffic):
         stop = .055
     if problem in ENSMAN:
         stop = 200
+    if problem == EXCHANGE_P1:
+        stop = .047
+    if problem in DUST_SLAB:
+        stop = 3.4e-7
     if problem in BLAST_SLAB:
         stop = 4
     if problem in PULSE_SLAB:
@@ -319,7 +342,7 @@ def inspect(problem, family, width, output, traffic):
             setup["integrator"] != ("backward_euler" if family == "fld" else "rk")):
         raise ValueError(f"wrong driver or method {setup}")
     # Pure scattering at degree zero samples static leaves without a source update.
-    steps = 3 if problem in SLAB_MOMENTS else 2 if problem == CUBE_P1 else 1
+    steps = 8 if problem == EXCHANGE_P1 else 3 if problem in SLAB_MOMENTS else 2 if problem == CUBE_P1 else 1
     if problem in WALL_SLAB:
         steps = (3 if problem in ENSMAN else 6 if problem in EQUILIBRIUM else
                  4 if problem in RADIAL else 18 if problem in SU_OLSON else 12)
@@ -335,7 +358,7 @@ def inspect(problem, family, width, output, traffic):
         raise ValueError(f"expected third-order AMR for {problem}")
     if problem in PULSES:
         if setup["order"] != "1" or fields(output, "steps=")["steps"] != str(steps):
-            raise ValueError(f"expected {steps} Gaussian FV1 steps")
+            raise ValueError(f"expected {steps} FV1 steps")
         # The two owners exchange at least one (F,E) pair in each direction.
         if (traffic["halo_buffers"] < 2 or traffic["halo_bytes"] < 2 * 2 * 8 or
                 traffic["transfer_buffers"] < 2):
@@ -391,6 +414,23 @@ def inspect(problem, family, width, output, traffic):
                     not math.isclose(float(state["energy"]), .01015, rel_tol=1.e-11) or
                     not math.isclose(float(state["momentum"]), .01, rel_tol=1.e-11)):
                 raise ValueError("invalid moving gas exchange")
+        if problem == EXCHANGE_P1:
+            # The peer returns one starting energy per block, one active
+            # cut flag, and four conserved quantities per owned cell.
+            state = fields(output, "steps=")
+            count = 9
+            payload = 29 + 6 * count + 8 * (count + 1 + 4 * 36)
+            if (int(mesh["patches"]) != 18 or cells != 72 or traffic["remote_cells"] != 36 or
+                    traffic["mixed_faces"] != 2 or traffic["remote_mixed_faces"] != 1 or
+                    traffic["remote_active_mixed_faces"] != 1 or traffic["validation_reductions"] != steps + 1 or
+                    traffic["transfer_bytes"] != payload or traffic["transfer_buffers"] != 2 or
+                    float(state["clightRsla"]) != 1):
+                raise ValueError("invalid moving P1 mesh or exchange")
+            for key, initial in (("energy", .01015), ("momentum", .01)):
+                if (not math.isclose(float(state["initial_" + key]), initial, rel_tol=1.e-12) or
+                        not math.isclose(float(state[key]), initial, rel_tol=1.e-10) or
+                        not abs(float(state[key + "_residual"])) <= initial * 1.e-10):
+                    raise ValueError(f"invalid moving P1 {key} budget")
         trace_values = components * steps
         if problem in PULSE_SLAB:
             # Only the first halo includes the initial opacity. A peer owns seven
@@ -404,6 +444,17 @@ def inspect(problem, family, width, output, traffic):
                     traffic["transfer_buffers"] != 2 or traffic["transfer_bytes"] != 71 + 224 * (degree + 5)):
                 raise ValueError("invalid periodic pulse mesh or exchange")
             check_advected_balance(state)
+        if problem in DUST_SLAB:
+            cuts = 1
+            trace_values = (degree + 5) * steps + 1
+            # Four remote blocks, one mixed cut and the outer face.
+            payload = 37 + 6 * 4 + 8 * (1 + 3 + 5 * 4 + 16 * (degree + 5))
+            if (setup["order"] != "1" or int(fields(output, "steps=")["steps"]) != steps or
+                    int(mesh["patches"]) != 8 or cells != 32 or traffic["remote_cells"] != 16 or
+                    traffic["validation_reductions"] != steps + 1 or traffic["mixed_faces"] != 1 or
+                    traffic["remote_mixed_faces"] != 1 or traffic["remote_active_mixed_faces"] != 1 or
+                    traffic["transfer_buffers"] != 2 or traffic["transfer_bytes"] != payload):
+                raise ValueError("invalid dusty shell mesh or exchange")
         if problem in BOUNDARY_SLAB or problem in BLAST_SLAB:
             # One interior owner cut, plus initial opacity on the pressure tube.
             tube = problem.startswith("pressure_tube")
@@ -661,6 +712,46 @@ def check_wave_balance(state):
     if (not math.isclose(-math.log(amplitude) / t, float(state["measured_damping"]), abs_tol=1e-12) or
             not math.isclose(error, float(state["mode_error"]), abs_tol=1e-13)):
         raise ValueError("inconsistent radiative acoustic fit")
+
+
+DUST_RADIUS = 5 * 1.496e13 * 648000 / math.pi  # Five parsecs in cm.
+DUST_POWER = 2.e42  # erg/s
+
+
+def check_dust_profile(rows, name, state):
+    expected = ["r", "E", "F_over_c", "P"] + (["Q"] if DUST_SLAB[name] == 3 else [])
+    if rows.fieldnames != expected + ["rho", "v", "p", "Tgas", "Trad", "gas_energy", "level", "dr"]:
+        raise ValueError("wrong dusty shell fields")
+    mass = energy = 0.
+    count = 0
+    for i, row in enumerate(rows):
+        if None in row or None in row.values() or not all(math.isfinite(float(v)) for v in row.values()):
+            raise ValueError("invalid dusty shell cell")
+        level = int(i < 16)
+        dr = 4 * DUST_RADIUS / (24 << level)
+        r = ((i if level else i - 8) + .5) * dr
+        rho, gas, light = (float(row[k]) for k in ("rho", "gas_energy", "E"))
+        if (int(row["level"]) != level or not math.isclose(float(row["dr"]), dr, rel_tol=1e-12) or
+                not math.isclose(float(row["r"]), r, rel_tol=1e-12) or
+                min(light, rho, float(row["p"]), float(row["Tgas"]), float(row["Trad"])) <= 0 or
+                gas <= .5 * rho * float(row["v"])**2 or abs(float(row["F_over_c"])) > light * (1 + 1e-12)):
+            raise ValueError("invalid dusty shell geometry or state")
+        volume = 4 * math.pi * dr * (r*r + dr*dr / 12)
+        mass += rho * volume
+        energy += (gas + light) * volume
+        count += 1
+    x = {k: float(v) for k, v in state.items()}
+    source = DUST_POWER * 3.4e-7 * DUST_RADIUS / 2.e5
+    if (count != 32 or not all(map(math.isfinite, x.values())) or x["c_over_chat"] != 1 or
+            min(x["floor_mass"], x["floor_heat"]) < 0 or x["escape_integral"] <= 0 or
+            not math.isclose(x["source_integral"], source, rel_tol=1e-11) or
+            not math.isclose(x["boundary_energy"], -x["escape_integral"] - x["gas_escape"], rel_tol=1e-11)):
+        raise ValueError("wrong dusty shell source or boundary")
+    for key, value, addition in (("mass", mass, x["floor_mass"]), ("energy", energy, source + x["floor_heat"])):
+        total = x["initial_" + key] + x["boundary_" + key] + addition
+        if (not 0 <= x[key + "_residual"] < 2e-11 or not math.isclose(value, total, rel_tol=2e-11) or
+                not math.isclose(value, x[key], rel_tol=2e-11)):
+            raise ValueError(f"wrong dusty shell {key} balance")
 
 
 def check_blast_balance(state):
@@ -987,6 +1078,47 @@ def slab_index(x, dx, cells):
     return index
 
 
+def compare_diffusion(args, root, name, width, threshold):
+    # Compare the DG arrays, not the HDF5 container timestamps. Use a fresh
+    # instance so the two-step sample has its own physical stop time.
+    path = Path(__file__).resolve().parents[1] / "tests" / "check_amr_diffusion_cli.py"
+    spec = importlib.util.spec_from_file_location("diffusion_cli", path)
+    audit = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(audit)
+    flags = options(name, "diffusion", width, threshold)
+    audit.STOP = .003
+    silo = audit.open_silo()
+    for sites in (1, 2):
+        folder = root / str(sites)
+        folder.mkdir()
+        log = patches.run([*patches.command(args, sites > 1), *flags], folder)
+        setup, report = fields(log, "problem="), fields(log, "steps=")
+        if (setup["problem"] != name or int(setup["width"]) != width or setup["order"] != "3" or
+                float(setup["final_time"]) != audit.STOP or report["steps"] != "2" or
+                float(report["tau"]) != 1.e4):
+            raise ValueError("wrong periodic DG diffusion configuration")
+        audit.traffic(report, sites, True, False, 2)
+        signature = hashlib.sha256()
+        for cycle in (0, 2):
+            frames = []
+            for suffix in ("", ".fine"):
+                with contextlib.redirect_stdout(sys.stderr):
+                    data = audit.read_frame(silo, folder / f"{name}{suffix}.{cycle}.silo", cycle, bool(suffix))
+                for key in sorted(data):
+                    signature.update(data[key])
+                frames.append(data)
+            audit.check_projection(*frames)
+            if not cycle:
+                audit.initial_profile(frames[0])
+        values = (setup, report["energy_min"], report["energy_max"], signature.digest())
+        if sites == 1:
+            reference = values
+        elif values != reference:
+            raise ValueError("different diffusion modes or energy extrema")
+    return dict(comparison="exact base and fine DG modes", setup=setup,
+                diagnostics=report, fields_sha256=signature.hexdigest())
+
+
 def compare_pn(args, root, problem, width, *threshold):
     flags = options(problem, "rad", width, *threshold)
     profiles = []
@@ -1012,6 +1144,10 @@ def compare_pn(args, root, problem, width, *threshold):
         if problem in CUBES or problem == CUBE_P1:
             check_cube(rows, problem, width, int(report["mesh"]["cells"]))
             return dict(report, comparison="exact Cartesian profile", diagnostics=fields(output, "steps="))
+        if problem in DUST_SLAB:
+            state = fields(output, "steps=")
+            check_dust_profile(rows, problem, state)
+            return dict(report, comparison="exact dusty shell fields and budgets", diagnostics=state)
         if problem in BLAST_SLAB:
             state = fields(output, "steps=")
             check_blast_profile(rows, problem, state)
@@ -1040,7 +1176,7 @@ def compare_pn(args, root, problem, width, *threshold):
         if problem in MARSHAK:
             extra = ("material",)
         # Moving M1 outputs closure pressure, unlike Marshak M1.
-        degree = 2 if GRAY_SLAB.get(problem) == 1 else SLAB_MOMENTS.get(problem, 2)
+        degree = 2 if problem == EXCHANGE_P1 or GRAY_SLAB.get(problem) == 1 else SLAB_MOMENTS.get(problem, 2)
         moments = ["x", "E", "F", "Pxx", "Qxxx", "Rxxxx"][:degree + 2]
         source = problem in SU_OLSON
         if source:
@@ -1068,7 +1204,11 @@ def compare_pn(args, root, problem, width, *threshold):
             if (problem in AXIAL or problem in GRAY_SLAB) and (
                     abs(float(row["F"])) > float(row["E"]) or not 0 <= float(row["Pxx"]) <= float(row["E"])):
                 raise ValueError("invalid axial flux or pressure")
-            if problem in GRAY_SLAB:
+            if problem == EXCHANGE_P1:
+                if (float(row["Pxx"]) != (1. / 3) * float(row["E"]) or
+                        (level == 1) != (float(row["x"]) < .5)):
+                    raise ValueError("wrong moving P1 pressure or refinement")
+            if problem in GRAY_SLAB or problem == EXCHANGE_P1:
                 gas, px = float(row["gas_energy"]), float(row["gas_momentum"])
                 if gas <= .5 * px * px:
                     raise ValueError("nonpositive gas heat")
@@ -1101,8 +1241,8 @@ def compare_pn(args, root, problem, width, *threshold):
             count += 1
     if levels != {0, 1} or not all(occupied) or count != int(report["mesh"]["cells"]):
         raise ValueError(f"incomplete moment mesh for {problem}")
-    if problem in GRAY_SLAB and (not math.isclose(energy, .01015, rel_tol=1.e-11) or
-                                 not math.isclose(momentum, .01, rel_tol=1.e-11)):
+    if (problem in GRAY_SLAB or problem == EXCHANGE_P1) and (
+            not math.isclose(energy, .01015, rel_tol=1.e-11) or not math.isclose(momentum, .01, rel_tol=1.e-11)):
         raise ValueError("moving gas profile violates energy or momentum conservation")
     if source:
         state = fields(output, "steps=")
@@ -1955,8 +2095,58 @@ def compare_volume_optics(args, root, name, width, threshold):
     return dict(comparison="exact optical volume and slices", traffic=report, diagnostics=state, serial=serial)
 
 
+def check_shell_profile(rows, name, width, stop, steps, report, ledgers):
+    dust = name.startswith("dusty")
+    dx = (8 * DUST_RADIUS if dust else 2.e13) / width
+    source = DUST_POWER * stop * DUST_RADIUS / 2.e5 if dust else 0.
+    mass = material = radiation = 0.
+    count = 0
+    for row in rows:
+        if None in row or None in row.values() or not all(math.isfinite(float(v)) for v in row.values()):
+            raise ValueError("invalid Cartesian shell row")
+        for d, key in enumerate("xyz"):
+            i = (count // width**d) % width
+            if not math.isclose(float(row[key]), (i + .5 - width / 2) * dx, rel_tol=1e-12):
+                raise ValueError("wrong Cartesian shell cell position")
+        e, rho, gas = (float(row[k]) for k in ("E", "rho", "gas_energy"))
+        speed2 = sum(float(row["v" + d])**2 for d in "xyz")
+        if (min(e, rho) <= 0 or gas <= .5 * rho * speed2 or
+                math.hypot(*(float(row["H" + d]) for d in "xyz")) > e * (1 + 1e-10)):
+            raise ValueError("invalid Cartesian shell state")
+        mass += rho
+        radiation += e
+        material += gas
+        count += 1
+    degree = int(name[-1])
+    ghosts = int(report["ghost_cells"])
+    if (count != width**3 or int(report["fine_cells"]) != 64 or report["resident_cells"] != report["cells"] or
+            int(report["halo_packets"]) != 2 * steps or int(report["reductions"]) != 2 + 2 * steps or
+            int(report["halo_bytes"]) != 8 * ((degree + 1)**2 + 6) * steps * ghosts or
+            int(report["active_mixed"]) > int(report["remote_mixed"]) * steps):
+        raise ValueError("wrong Cartesian shell traffic or mesh")
+    volume = dx**3
+    faces = ("xlo", "xhi", "ylo", "yhi", "zlo", "zhi")
+    for ledger in ledgers:
+        check_volume_moments(report, ledger, width, steps, sphere=True)
+        x = {k: float(v) for k, v in ledger.items()}
+        if (not all(map(math.isfinite, x.values())) or min(x["floor_mass"], x["floor_energy"]) < 0 or
+                not math.isclose(x["source_integral"], source, rel_tol=3e-12) or
+                not dust and (x["floor_mass"] or x["floor_energy"]) or
+                any(x["radiation_" + side] >= 0 for side in faces)):
+            raise ValueError("wrong shell source, floor or radiation boundary")
+        inward = {k: math.fsum(x[k + "_" + side] for side in faces) for k in ("gas", "mass", "radiation")}
+        total = x["initial_integral"] + source + x["floor_energy"] + inward["gas"] + inward["radiation"]
+        if (not math.isclose(x["initial_mass"] + x["floor_mass"] + inward["mass"], mass * volume, rel_tol=3e-12) or
+                not math.isclose(x["mass_integral"], mass * volume, rel_tol=3e-12) or
+                not math.isclose(x["material_integral"], material * volume, rel_tol=3e-12) or
+                not math.isclose(x["radiation_integral"], radiation * volume, rel_tol=6e-9) or
+                not math.isclose(total, (material + radiation) * volume, rel_tol=3e-12)):
+            raise ValueError("Cartesian shell profile disagrees with signed budgets")
+
+
 def compare_volume_moments(args, root, name, width, *threshold):
     flags = options(name, "rad", width, *threshold)
+    shell = name in SHELL_VOLUME
     hydro = name in HYDRO_VOLUME
     optical = name in OPTICAL_VOLUME
     line = name in LINE_VOLUME
@@ -1971,6 +2161,8 @@ def compare_volume_moments(args, root, name, width, *threshold):
         output = patches.run([*patches.command(args, distributed), *flags], folder)
         setup, state = fields(output, "problem="), fields(output, "nx=")
         report = fields(output, f"volume_{name[-2:]} ")
+        if shell:
+            state.update(fields(output, "initial_integral="))
         if wall or sphere or optical or hydro:
             prefix = "initial_integral=" if thermal or equilibrium or optical or hydro else "source_integral=" if source or sphere else "boundary_left="
             state.update(fields(output, prefix))
@@ -1993,12 +2185,14 @@ def compare_volume_moments(args, root, name, width, *threshold):
     elif wall or sphere:
         check_wall_residuals(serial, state)
     stop = 250 if thermal else .20 if optical else .15 if name in SPHERE_VOLUME else 11.125 if source else .25 if wall else .06
-    if name in BOUNDARY_VOLUME:
+    if shell:
+        stop = 4.e-6 if name.startswith("dusty") else 100.
+    elif name in BOUNDARY_VOLUME:
         stop = 1.2e-10 if name.startswith("pressure_tube") else .06
     elif hydro:
         stop = 1e-9 if name.startswith("advected") else .026
     if (setup["problem"] != name or setup["order"] != "1" or float(setup["final_time"]) != stop or
-            reference[0] != setup or (not (wall or sphere) and serial != state) or mesh != (report["cells"], report["fine_cells"], report["corrected"])):
+            reference[0] != setup or (not (wall or sphere or shell) and serial != state) or mesh != (report["cells"], report["fine_cells"], report["corrected"])):
         raise ValueError(f"different Cartesian moment diagnostics for {name}")
     steps = 2 if thermal else 5 if optical else 3 if hydro or equilibrium else 4 if sphere else 34 if source else 23 if wall else 11
     if optical:
@@ -2015,8 +2209,14 @@ def compare_volume_moments(args, root, name, width, *threshold):
             paths != {p.name for p in (root / "one").iterdir()} or
             any(not filecmp.cmp(root / "one" / p, folder / p, shallow=False) for p in paths)):
         raise ValueError(f"different Cartesian volume or slices for {name}")
-    if name in GRAY_VOLUME or wall or sphere or optical or hydro:
-        interval = 2 if sphere or optical or hydro else 5
+    if shell:
+        # Finest spacing is half a base cell, and the 3D light CFL is 0.8 / 3.
+        steps = 6 if name.startswith("dusty") else 12
+        keys = ("nx", "ny", "nz", "steps", "radiation_integral", "max_z_energy_jump", "max_abs_Hz", "c_over_chat")
+        if any(serial[k] != state[k] for k in keys):
+            raise ValueError("different Cartesian shell diagnostics")
+    if name in GRAY_VOLUME or wall or sphere or optical or hydro or shell:
+        interval = 1 if shell else 2 if sphere or optical or hydro else 5
         expected = {name + f".{step}.slices.csv" for step in (*range(0, steps, interval), steps)}
         if paths != expected | {name + ".csv"} or float(state["c_over_chat"]) != 1:
             raise ValueError("incomplete Cartesian exchange output")
@@ -2028,6 +2228,10 @@ def compare_volume_moments(args, root, name, width, *threshold):
         gas = [] if optical else ["rho", "vx", "vy", "vz", "gas_energy"]
         if rows.fieldnames != ["x", "y", "z", "E", "Hx", "Hy", "Hz", *pressure, *third, *fourth, *gas]:
             raise ValueError("wrong Cartesian moment columns")
+        if shell:
+            check_shell_profile(rows, name, width, stop, steps, report, (serial, state))
+            return dict(comparison="exact Cartesian shell volume and slices", traffic=report,
+                        diagnostics=state, serial=serial)
         if hydro:
             check_hydro_profile(rows, name, width, state)
             check_volume_moments(report, state, width, steps)
@@ -2374,12 +2578,18 @@ def rejection(args, root, name, distributed, reason=""):
     if not distributed:
         command.append("--amr.distributed=true")
     width = 64 if (name in PULSES and name != CUBE_P1) or name in (*STATIONARY, *GRAY_SLAB, "leblanc") else 8
+    if name == "radiation_diffusion":
+        width = 16
     if name in PLANE_OPTICS or name in VOLUME_OPTICS:
         width = 20 if name in PLANE_OPTICS else 10
     command.extend([f"--run.problem={name}", "--amr.levels=1", "--output.enabled=false",
                     f"--grid.cellsPerAxis={width}", "--run.finalTime=.00001"])
     message = "Distributed AMR requires a patch problem and at least two HPX localities"
-    if reason == "checkpoint":
+    if name == "radiation_diffusion":
+        command += ["--amr.layout=octree", "--amr.blockSize=4", "--grid.order=3",
+                    "--amr.partition=morton", "--amr.regridInterval=0", "--amr.subcycle=false"]
+        message = f"{name} AMR requires patch layout"
+    elif reason == "checkpoint":
         command.extend(["--amr.subcycle=false", "--amr.regridInterval=0", "--amr.layout=octree",
                         "--amr.blockSize=2", "--grid.order=1", "--checkpoint.interval=1"])
         message = f"{name} AMR does not support periodic checkpoints"
@@ -2475,10 +2685,11 @@ def main():
         rejected = ["one-site sod"]
         with tempfile.TemporaryDirectory(prefix="octoII-reject-") as root:
             rejection(args, root, "sod", False)
-            for reason, names in (("subcycled", ("noh_wall", "noh_corner", "leblanc", *TUBES, *ACOUSTIC, ROTOR, *VOLUME_TUBES, *PHYSICAL)),
+            for reason, names in (("octree", ("radiation_diffusion",)),
+                                  ("subcycled", ("noh_wall", "noh_corner", "leblanc", *TUBES, *ACOUSTIC, ROTOR, *VOLUME_TUBES, *PHYSICAL)),
                                   ("hlld", (ROTOR,)),
-                                  ("order-3", (*VOLUME_OPTICS, *PLANE_OPTICS, *PULSES, *BLAST_SLAB, *BOUNDARY_SLAB, *WAVE_SLAB, *PULSE_SLAB, *GRAY_SLAB, *WALL_SLAB, *MONOPOLES, *VOLUME_MOMENTS)), ("order-1", (*DG_VOLUMES, *ADVECTED)),
-                                  ("checkpoint", (*VOLUME_OPTICS, *PLANE_OPTICS, *BLAST_SLAB, *BOUNDARY_SLAB, *WAVE_SLAB, *PULSE_SLAB, *ENSMAN, *THERMAL_VOLUME, *EQUILIBRIUM_VOLUME, *OPTICAL_VOLUME, *HYDRO_VOLUME)), ("missing-gamma", ADVECTED),
+                                  ("order-3", (*VOLUME_OPTICS, *PLANE_OPTICS, *PULSES, *DUST_SLAB, *BLAST_SLAB, *BOUNDARY_SLAB, *WAVE_SLAB, *PULSE_SLAB, *GRAY_SLAB, *WALL_SLAB, *MONOPOLES, *VOLUME_MOMENTS)), ("order-1", (*DG_VOLUMES, *ADVECTED)),
+                                  ("checkpoint", (EXCHANGE_P1, *SHELL_VOLUME, *VOLUME_OPTICS, *PLANE_OPTICS, *DUST_SLAB, *BLAST_SLAB, *BOUNDARY_SLAB, *WAVE_SLAB, *PULSE_SLAB, *ENSMAN, *THERMAL_VOLUME, *EQUILIBRIUM_VOLUME, *OPTICAL_VOLUME, *HYDRO_VOLUME)), ("missing-gamma", ADVECTED),
                                   ("order-2", ("radiation_hydro_3d", *VOLUME_TUBES, *PHYSICAL, *MHD_TUBES)), ("", pilots)):
                 for name in names:
                     rejection(args, root, name, True, reason)
@@ -2508,6 +2719,8 @@ def main():
                     report = compare_tube(args, Path(root), name)
                 elif family == "coupled":
                     report = compare_coupled(args, Path(root))
+                elif family == "diffusion":
+                    report = compare_diffusion(args, Path(root), name, *params)
                 elif name in MONOPOLES or name in SLAB_MOMENTS or name == CUBE_P1:
                     report = compare_pn(args, Path(root), name, *params)
                 elif name in PLANE_OPTICS:

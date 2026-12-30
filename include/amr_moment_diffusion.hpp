@@ -1,4 +1,4 @@
-// Private 3D periodic M1 diffusion pilot. A patch covers a fixed 4^3
+// 3D periodic M1 diffusion. A patch covers a fixed 4^3
 // footprint. Its owner stores either all eight children or just the parent
 // for each base cell. Only the patch geometry is replicated.
 #pragma once
@@ -36,7 +36,7 @@ struct DiffusionTraffic {
         }
     };
     Payload traces, movement, checkpoint;
-    std::size_t stages = 0, mixed = 0, reductions = 0, peakRows = 0;
+    std::size_t stages = 0, mixed = 0, active = 0, reductions = 0, peakRows = 0;
     std::size_t moves = 0, vetoes = 0, migrated = 0, refined = 0, restricted = 0;
 };
 
@@ -269,7 +269,7 @@ private:
     // Integrate the same positive-axis flux on both sides. On a mortar,
     // map the coarse trace to the fine face, then apply the mass adjoint
     // (including the area ratio) to its contribution on the coarse side.
-    void face(Field& out, double dt, Link const& e, Packets const& received) const {
+    bool face(Field& out, double dt, Link const& e, Packets const& received) const {
         constexpr int nodes = kNodeSize<2, kModeCount, rule>;
         auto const evaluate = [&](int i, int sign, bool coarse) {
             Trace t;
@@ -294,8 +294,10 @@ private:
             auto const flux = solveRiemannProblem(node(a, q), node(b, q), e.axis, depth);
             for (int f = 0; f < fields; ++f) a[f][q] = flux[f];
         }
+        bool active = false;
         for (int f = 0; f < fields; ++f) {
             auto const flux = dgAnalyze<double, 2, kModeCount, rule>(a[f]);
+            if (f == 3) active = flux[0] != 0;
             auto const add = [&](int i, int sign, int level, bool coarse) {
                 if (i < 0) return;
                 auto const integral = coarse ? restrictChild<2, kModeCount>(flux, e.half) : flux;
@@ -306,6 +308,7 @@ private:
             add(e.left, 1, e.l, e.l < e.r);
             add(e.right, -1, e.r, e.r < e.l);
         }
+        return active;
     }
 
     void interiors(Field& out, double dt) const {
@@ -387,8 +390,11 @@ private:
             received = distributed::exchangeDuring(std::move(send), distributed::InteriorWork(work));
         } else interiors(out, dt);
         for (auto const& e : links_) {
-            face(out, dt, e, received);
-            traffic_.mixed += e.peer != me_ && e.half >= 0;
+            bool const active = face(out, dt, e, received);
+            if (e.peer != me_ && e.half >= 0) {
+                ++traffic_.mixed;
+                traffic_.active += active;
+            }
         }
         ++traffic_.stages;
         return out;
