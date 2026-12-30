@@ -46,7 +46,11 @@ public:
     using Profile = std::function<State(Position const &)>;
     using VectorPotential = std::function<std::array<double, Basis::K>(Position const &)>;
 
-    MHD(int width, int levels, LayoutMode mode = LayoutMode::patch, int blockSize = 4);
+    MHD(int width, int levels, LayoutMode mode = LayoutMode::patch, int blockSize = 4,
+        double magneticDiffusivity = 0);
+    double magneticDiffusivity() const {
+        return diffusivity_;
+    }
     bool useCT() const {
         return ct_;
     }
@@ -182,7 +186,7 @@ private:
     int evolvedModes() const {
         return weno_ ? 1 : M;
     }
-    double ch_ = 0;
+    double diffusivity_, ch_ = 0;
     Position background_{};
     Layout layout_;
     ExchangePlanD<D> plan_;
@@ -261,6 +265,10 @@ private:
     Modes modes(Cell c) const;
     std::array<double, M> fieldModes(Cell c, int f, double s = 0) const;
     Magnetic magnetic(Cell c, double s = 0) const;
+    using Tensor = std::array<double, ipow(Q, D)>;
+    Tensor ohmicFlux(Cell c, Magnetic const &b, int i, int j) const;
+    void ohmicVolume(Cell c, int i, Nodes const &values, Nodes &flux, bool edgeOnly) const;
+    void ohmicFace(Interface const &f, Face const &left, Face const &right, Face &flux) const;
     Nodes nodes(Cell c, double s = 0) const;
     Face trace(Cell c, int axis, int side, int half, double s = 0) const;
     template <bool ader = false>

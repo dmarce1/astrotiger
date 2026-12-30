@@ -16,6 +16,7 @@
 #include "amr_mhd.hpp"
 #include "amr_mhd_tube.hpp"
 #include "amr_mhd_volume.hpp"
+#include "amr_problem_options.hpp"
 #include "amr_ratio.hpp"
 #include "amr_regrid.hpp"
 #include "amr_volume_mhd_tube.hpp"
@@ -153,7 +154,12 @@ namespace {
         // A three-tile buffer on a tiny 3D base would cover the entire mesh.
         int const block =
             D == 3 && mode == amr::LayoutMode::patch && run.width < 16 ? 2 : options.blockSize;
-        amr::MHD<D, order> grid(run.width, options.levels, mode, block);
+        // The mesh uses x/L and advances in t/L. Diffusivity scales as length.
+        double const length = problem ? tests::length(*problem) : 1;
+        double const eta = getOptions().hydro.magneticDiffusivity;
+        if (eta && !(eta / length > 0))
+            throw std::invalid_argument("Scaled magnetic diffusivity underflow");
+        amr::MHD<D, order> grid(run.width, options.levels, mode, block, eta / length);
         auto const stepping =
             options.subcycle ? amr::TimeStepping::subcycle : amr::TimeStepping::synchronized;
         int step = 0, changes = 0, regridOffset = 0;
@@ -165,7 +171,6 @@ namespace {
         std::size_t fineSteps = 0, updates = 0;
         amr::distributed::MagneticTraffic traffic;
         double time = 0;
-        double const length = problem ? tests::length(*problem) : 1;
         tests::RegridState before, after;
         double regridEnergyError = 0;
         // Density and total energy are constant for a circular wave. Follow
@@ -323,7 +328,7 @@ namespace {
             double const volume = D == 2 ? h * h : h * h * h;
             std::optional<mhd::AlfvenCellReference<D>> wave;
             if (smooth && !problem)
-                wave.emplace(h, time);
+                wave.emplace(h, time, eta);
             forEach(region.box, [&](auto const& point) {
                 auto const i = region.box.flatten(point);
                 State u;
@@ -439,6 +444,12 @@ void runMHD(Run const &run) {
         getOptions().hydro.mhdCleaning == MhdCleaning::ct ? "ct" : "glm");
     auto const &amr = getOptions().amr;
     bool const adaptive = amr.levels > 0 || amr.layout == "octree";
+    double const eta = getOptions().hydro.magneticDiffusivity;
+    if (eta) {
+        if (catalog_detail::fixedMHD(run.name) || (!adaptive && run.name == "mhd_rotor_3d"))
+            throw std::invalid_argument("Ohmic diffusion is unavailable for fixed-boundary or FV MHD");
+        std::printf("hydro.magneticDiffusivity=%.12g resistive_backend=host\n", eta);
+    }
     if (adaptive && (run.name == "brio_wu" || run.name == "ryu_jones_2a"))
         return runAmrMhdTube(run);
     if (adaptive && (run.name == "brio_wu_3d" || run.name == "ryu_jones_2a_3d" ||
@@ -450,7 +461,7 @@ void runMHD(Run const &run) {
         evolveMHD<1, kBrioWu, false, mhd::Outflow>(run, mhd::brioWu);
     } else if (run.name == "alfven_wave") {
         auto const initial = [](auto const &x) { return mhd::alfvenWave(x); };
-        if (adaptive) {
+        if (adaptive || eta) {
             evolvePatchMHD<2, kAlfven.order, true>(run, initial, potential, mhd::alfvenBackground<2>);
         } else {
             evolveMHD<2, kAlfven, true>(run, initial);
@@ -461,7 +472,7 @@ void runMHD(Run const &run) {
     } else if (run.name.ends_with("_3d")) {
         runVolumeMHD(run, gamma);
     } else if (run.name == "orszag_tang") {
-        if (adaptive) {
+        if (adaptive || eta) {
             evolvePatchMHD<2, kOrszagTang.order, false>(
                 run, mhd::orszagTang, mhd::orszagTangPotential, {});
         } else {

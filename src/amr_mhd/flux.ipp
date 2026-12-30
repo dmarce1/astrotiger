@@ -68,6 +68,12 @@ void MHD<D, N>::volume(Cell c, bool edgeOnly, int tick) {
                     simd_detail::storeNode(flux, q, u.flux(i, ch_));
                 }
             });
+        }
+        if constexpr (!ader) {
+            if (diffusivity_)
+                ohmicVolume(c, i, values, flux, edgeOnly);
+        }
+        if (!edgeOnly) {
             for (int f = 0; !weno_ && f < F; ++f)
                 if (!staggered(f)) {
                     auto const v = dgAnalyzeDerivative<double, D, N, lobatto>(i, flux[f]);
@@ -167,7 +173,7 @@ auto MHD<D, N>::faceFlux(Interface const &f, int span, int tick) const -> Face {
         double const tr = ader ? fraction(f.right.patch, tick, span, point) : 0;
         auto l = trace(f.left, i, 1, delta > 0 ? f.half : -1, tl);
         auto const r = trace(f.right, i, -1, delta < 0 ? f.half : -1, tr);
-        simd_detail::faceFlux<Node>(l, l, r, [&](auto left, auto right, size_t) {
+        auto const riemann = [&](auto left, auto right, size_t) {
             if (!left.sanityCheck() || !right.sanityCheck()) {
                 throw BadState{};
             }
@@ -195,7 +201,16 @@ auto MHD<D, N>::faceFlux(Interface const &f, int span, int tick) const -> Face {
                 }
             }
             return solveRiemannProblem(left, right, i, ch_);
-        });
+        };
+        if constexpr (!ader) {
+            if (diffusivity_) {
+                Face flux;
+                simd_detail::faceFlux<Node>(flux, l, r, riemann);
+                ohmicFace(f, l, r, flux);
+                return flux;
+            }
+        }
+        simd_detail::faceFlux<Node>(l, l, r, riemann);
         return l;
     };
     auto flux = solve(0);

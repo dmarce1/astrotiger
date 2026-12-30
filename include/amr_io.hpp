@@ -461,7 +461,7 @@ namespace detail {
             // Version 1 had only 2D rectangular patches and five columns per row.
             // Fixed Euler meshes use version 2. Version 3 stores the angular
             // velocity alongside the original modes in the mesh basis. Version 4
-            // stores ideal MHD on a fixed grid, with optional CT potentials.
+            // stores MHD with optional CT potentials and magnetic diffusivity.
             // Version 5 stores supercomoving Euler modes and the complete scale law.
             // Version 6 adds the physical units for periodic Euler-Poisson.
             // Version 7 records rotation and its clock alongside the expansion law.
@@ -523,7 +523,7 @@ namespace detail {
                     throw std::runtime_error("Unexpected AMR particle data in " + path);
                 }
                 if (version != 4)
-                    forbid("mhd_ct");
+                    forbid("mhd_ct", "magnetic_diffusivity");
                 if (version != 5 && version != 7)
                     forbid("scale_initial", "scale_rate", "hubble_constant", "omega_radiation",
                         "omega_matter", "omega_curvature", "omega_lambda", "contracting",
@@ -594,12 +594,15 @@ namespace detail {
             bool ct = false;
             if constexpr (mhd) {
                 double const gamma = State::adiabaticIndex();
-                if (!(std::isfinite(gamma) && gamma > 1)) {
+                if (!(std::isfinite(gamma) && gamma > 1))
                     throw std::runtime_error("Invalid AMR MHD gamma in " + path);
-                }
                 require("gamma", gamma);
                 ct = mesh.useCT();
                 require("mhd_ct", int(ct));
+                if (!writing && file.attrExists("magnetic_diffusivity") != (mesh.magneticDiffusivity() > 0))
+                    throw std::runtime_error("Incompatible magnetic diffusivity in " + path);
+                if (mesh.magneticDiffusivity())
+                    require("magnetic_diffusivity", mesh.magneticDiffusivity());
             } else if constexpr (requires { requires State::kHelmholtz; }) {
                 State::checkpointEos(require);
             } else if constexpr (requires { requires State::kSRHD; }) {
@@ -613,11 +616,8 @@ namespace detail {
                 require("pressure_switch", getOptions().hydro.dualEnergy.pressureSwitch);
                 require("update_switch", getOptions().hydro.dualEnergy.updateSwitch);
             }
-            if constexpr (!writing) {
-                if (!ct && (file.nameExists("ct_background") || file.nameExists("ct_potential"))) {
-                    throw std::runtime_error("Unexpected AMR CT data in " + path);
-                }
-            }
+            if (!writing && !ct && (file.nameExists("ct_background") || file.nameExists("ct_potential")))
+                throw std::runtime_error("Unexpected AMR CT data in " + path);
             int const nSpecies = expected.value_or(speciesCount(mesh));
             if (nSpecies && !requires { mesh.species(0); }) {
                 throw std::invalid_argument("Species require a hydro mesh");

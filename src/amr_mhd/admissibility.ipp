@@ -160,6 +160,14 @@ double MHD<D, N>::timeStep(Workspace &work) {
     double rate = State::kDamping * ch_;
     for (double s : speed)
         rate += (2 * N - 1) * std::max(s, ch_);
+    // A parabolic rate on the finest mesh. Each DG derivative costs
+    // O(N^2/h), including the penalty times the endpoint lift.
+    if (diffusivity_) {
+        constexpr int scale = 4 * D * N * N * N * N;
+        if (diffusivity_ > std::numeric_limits<double>::max() * (dx / scale))
+            throw std::invalid_argument("Magnetic diffusivity exceeds the time step range");
+        rate += scale * diffusivity_ / dx;
+    }
     return dx / rate;
 }
 

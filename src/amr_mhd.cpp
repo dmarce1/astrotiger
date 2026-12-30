@@ -96,14 +96,20 @@ namespace {
 }    // namespace
 
 template <int D, int N>
-MHD<D, N>::MHD(int width, int levels, LayoutMode mode, int blockSize)
+MHD<D, N>::MHD(int width, int levels, LayoutMode mode, int blockSize, double magneticDiffusivity)
   : first_(0)
   , last_(0)
   , width_(width)
   , levels_(levels)
   , mode_(mode)
   , blockSize_(blockSize)
-  , ct_(State::useCT()) {
+  , ct_(State::useCT())
+  , diffusivity_(magneticDiffusivity) {
+    if (!(std::isfinite(diffusivity_) && diffusivity_ >= 0))
+        throw std::invalid_argument("Magnetic diffusivity must be finite and nonnegative");
+    auto const &hydro = getOptions().hydro;
+    if (diffusivity_ && (!ct_ || hydro.reconstruction != "modal" || hydro.integrator != "rk"))
+        throw std::invalid_argument("Resistive MHD requires modal DG, CT and RK");
     // Restarts bypass makeLayout and use blockSize to bound the patch count.
     if (width < 2 || !fitsHierarchy<D>(width, levels) ||
         blockSize < 2 || blockSize % 2 || width % blockSize)
@@ -469,7 +475,7 @@ void MHD<D, N>::initialize(Profile const &initial, VectorPotential const &potent
 template <int D, int N>
 void MHD<D, N>::restore(Layout const &layout, std::span<Fields> fields, bool,
     Position const &background, Potentials potentials) {
-    MHD restored(width_, levels_, mode_, blockSize_);
+    MHD restored(width_, levels_, mode_, blockSize_, diffusivity_);
     restored.ct_ = ct_;
     restored.weno_ = weno_;
     restored.limited_ = limited_;
@@ -569,7 +575,7 @@ bool MHD<D, N>::regrid(Layout const &layout, std::function<void()> const &before
     // modified the public state since the last step or checkpoint.
     if (weno_)
         checkNodes();
-    MHD target(width_, levels_, mode_, blockSize_);
+    MHD target(width_, levels_, mode_, blockSize_, diffusivity_);
     target.ct_ = ct_;
     target.weno_ = weno_;
     target.limited_ = limited_;
@@ -717,6 +723,7 @@ std::array<double, 8> MHD<D, N>::totals() const {
 }
 
 // Keep the template definitions together for the explicit instantiations below.
+#include "amr_mhd/ohmic.ipp"
 #include "amr_mhd/flux.ipp"
 #include "amr_mhd/device.ipp"
 #include "amr_mhd/admissibility.ipp"
