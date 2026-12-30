@@ -155,6 +155,66 @@ TEST(McfldClock, FractionalEndpointAndOffGridRestart) {
     EXPECT_EQ(RunTime{}.step(before, 200, tiny, limit, false).dt, tiny - before);
 }
 
+TEST(McfldClock, LegacyClockMatchesScalarAdditionAcrossExponentChanges) {
+    for (double value : {.1, 1.25, 0x1.0000000000001p0, 0x1.fffffffffffffp-1}) {
+        Time const limit = make<Time>(value);
+        Time time{};
+        for (std::size_t n = 1; n <= 4096; ++n) {
+            time += limit;
+            if (n < 32 || n % 137 == 0 || (n & (n - 1)) == 0) {
+                EXPECT_EQ(legacyRunTime(n, limit), time);
+            }
+        }
+    }
+}
+
+TEST(McfldClock, LegacySphereRestartAtStep300EndsAtStep400) {
+    Time const crossing = make<Length>(1.e10) / physical_constants::lightSpeed;
+    Time const limit = .05 * crossing;
+    Time const end = 20. * crossing;
+    Time time{};
+    for (int i = 0; i < 300; ++i) {
+        time += limit;
+    }
+    // A genuine partial endpoint only one representable value earlier
+    // must not be mistaken for the historical accumulation.
+    Time const partial = units::nextafter(time, Time{});
+    Time saved = partial;
+    RunTime::resume(saved, 300, end, limit, false);
+    EXPECT_EQ(saved, partial);
+
+    auto const timeline = RunTime::resume(time, 300, end, limit, false);
+    EXPECT_EQ(time, 300. * limit);
+    for (std::size_t i = 300; i < 400; ++i) {
+        ASSERT_LT(time, end);
+        auto const step = timeline.step(time, i, end, limit, false);
+        EXPECT_EQ(step.dt, limit);
+        time = step.next;
+    }
+    EXPECT_EQ(time, end);
+}
+
+TEST(McfldClock, SecondRestartAfterFractionalEndpointPreservesTail) {
+    Time const crossing = make<Length>(1.e10) / physical_constants::lightSpeed;
+    Time const limit = .05 * crossing;
+    Time const end = 10.15 * crossing;
+    Time time = 10.025 * crossing;
+    auto const direct = RunTime::resume(time, 201, end, limit, false);
+    time = direct.step(time, 201, end, limit, false).next;
+    Time saved = time;
+    auto const resumed = RunTime::resume(saved, 202, end, limit, false);
+    auto const full = direct.step(time, 202, end, limit, false);
+    auto const replay = resumed.step(saved, 202, end, limit, false);
+    ASSERT_EQ(full.dt, limit);
+    EXPECT_EQ(replay.dt, full.dt);
+    EXPECT_EQ(replay.next, full.next);
+    auto const tail = direct.step(full.next, 203, end, limit, false);
+    auto const final = resumed.step(replay.next, 203, end, limit, false);
+    EXPECT_EQ(final.next, end);
+    EXPECT_EQ(final.dt, tail.dt);
+    EXPECT_NEAR(static_cast<double>(final.dt / limit), .5, 1.e-12);
+}
+
 TEST(McfldClock, HydroUsesCurrentCflBoundAfterRestart) {
     Time time = make<Time>(.25);
     Time const end = make<Time>(1.);
