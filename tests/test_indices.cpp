@@ -906,6 +906,24 @@ TEST(Matrix, LuExtremeColumnPreservesAnUnrelatedZeroPivot) {
     EXPECT_THROW(matrixLUDecompose(a), std::domain_error);
 }
 
+TEST(Matrix, LuScaledRepeatedColumnsKeepTheirZeroPivot) {
+    auto const check = []<typename T>(T top, T bottom) {
+        SquareMatrix<T, 3> a{top, top, 0, bottom, bottom, 1, 0, 0, 1};
+        std::feclearexcept(FE_ALL_EXCEPT);
+        EXPECT_THROW(matrixLUDecompose(a), std::domain_error);
+        // One ULP separates these columns. Preserve that pivot exactly.
+        a(1, 1) = std::nextafter(bottom, std::numeric_limits<T>::max());
+        auto const factors = matrixLUDecompose(a);
+        EXPECT_EQ(factors(1, 1), a(1, 1) - bottom);
+        EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID | FE_DIVBYZERO), 0);
+    };
+    check(3 * 0x1p80f, 0x1p80f);
+    check(3 * 0x1p600, 0x1p600);
+    check(3 * 0x1p1022, 0x1p1022);
+    check(3.f, 0x1p127f);
+    check(3., 0x1p1023);
+}
+
 TEST(Matrix, LuNarrowsAfterDividingByThePivot) {
     constexpr int h = std::numeric_limits<int>::max() - 1;
     constexpr SquareMatrix<int, 3> a{1, -h, 0, 0, 3, 0, 1, h, 1};

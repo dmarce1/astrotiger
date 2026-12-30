@@ -592,13 +592,21 @@ constexpr void luByEntry(SquareMatrix<T, extent>& a) {
                     // Preserve ordinary rounded updates until a product
                     // or partial sum needs extra exponent range.
                     constexpr T limit = ipow(T(2), std::numeric_limits<T>::max_exponent / 2 - 1);
+                    constexpr T largest = std::numeric_limits<T>::max();
                     T partial = a(i, j);
                     int k = 0;
                     for (; k < n; ++k) {
-                        if (std::abs(partial) > std::numeric_limits<T>::max() / 2 ||
-                            std::abs(a(i, k)) > limit || std::abs(a(k, j)) > limit)
+                        T const lower = a(i, k), upper = a(k, j);
+                        // A large factor alone need not overflow. Keep the
+                        // rounded product so identical columns still cancel.
+                        if ((std::abs(lower) > limit || std::abs(upper) > limit) &&
+                            std::abs(static_cast<long double>(lower) * upper) > largest)
                             break;
-                        partial -= a(i, k) * a(k, j);
+                        T const product = lower * upper;
+                        if ((std::abs(partial) > largest / 2 || std::abs(product) > largest / 2) &&
+                            std::abs(static_cast<long double>(partial) - product) > largest)
+                            break;
+                        partial -= product;
                     }
                     if (k == n) {
                         a(i, j) = i > j ? partial / a(j, j) : partial;
