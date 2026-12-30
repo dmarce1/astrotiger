@@ -286,7 +286,73 @@
                 }
             }
         }
+        auto const storeIncrement = [&] {
+            for (int field = 0; field < kFieldCount; ++field) {
+                cell_simd::store(stage[field], i, increment[field]);
+            }
+        };
         if constexpr (kModeCount > 1) {
+            using Row = std::array<V, kNodeVolume>;
+            auto const project = [&](int dim, int field, Row& values) {
+                auto const& delta = dgAnalyzeDerivativeInPlace<V, kDimensionCount, kModeCount,
+                    kSolverQuadrature, degree>(dim, values);
+                for (int low = 0; low < kLowerModes; ++low) {
+                    increment[field][ModeTable::pairs[dim][low].high] += scale * delta[low];
+                }
+            };
+
+            // Recover pressure once per node on stationary Euler RK grids.
+            // Mass flux is the original momentum in each direction.
+            // Reuse five rows of the ordinary flux buffer for all directions.
+            State<Row> flux;
+            if constexpr (!patchFlux && interiorWidth > 0 && kDimensionCount > 1 &&
+                std::is_same_v<Motion, std::nullptr_t> &&
+                std::is_same_v<State<V>, EulerStateHLLC<V, kDimensionCount>>) {
+                auto& inverse = flux[0];
+                auto& pressure = flux[1];
+                auto& enthalpy = flux[2];
+                auto const prepare = [&] {
+                    constexpr Type halfMax = std::numeric_limits<Type>::max() / 2;
+                    for (int q = 0; q < kNodeVolume; ++q) {
+                        auto const state = nodeState(nodes, q);
+                        inverse[q] = kOne / state.getDensity();
+                        pressure[q] = state.getPressure(inverse[q]);
+                        // Delegate the entire pack to EulerState::flux if any
+                        // lane needs its scaled energy flux to avoid overflow.
+                        if (std::experimental::any_of(
+                                state.getEnergy() > halfMax || pressure[q] > halfMax))
+                            return false;
+                        enthalpy[q] = state.getEnergy() + pressure[q];
+                    }
+                    return true;
+                };
+                if (!species_.started && prepare()) {
+                    auto& velocity = flux[3];
+                    auto& values = flux[4];
+                    for (int dim = 0; dim < kDimensionCount; ++dim) {
+                        for (int q = 0; q < kNodeVolume; ++q)
+                            velocity[q] = nodes[dim][q] * inverse[q];
+                        for (int f = 0; f < kDimensionCount; ++f) {
+                            for (int q = 0; q < kNodeVolume; ++q) {
+                                values[q] = velocity[q] * nodes[f][q];
+                                if (f == dim)
+                                    values[q] += pressure[q];
+                            }
+                            project(dim, f, values);
+                        }
+                        values = nodes[dim];
+                        project(dim, kDimensionCount, values);
+                        for (int q = 0; q < kNodeVolume; ++q)
+                            values[q] = velocity[q] * enthalpy[q];
+                        project(dim, kDimensionCount + 1, values);
+                        for (int q = 0; q < kNodeVolume; ++q)
+                            values[q] = velocity[q] * nodes.back()[q];
+                        project(dim, kFieldCount - 1, values);
+                    }
+                    storeIncrement();
+                    return;
+                }
+            }
             // Reuse the nonlinear SRHD pressure solve across all directions.
             std::array<V, kSRHD ? kNodeVolume : 0> pressure;
             if constexpr (kSRHD) {
@@ -296,7 +362,6 @@
             }
 #pragma GCC unroll 3
             for (int dim = 0; dim < kDimensionCount; ++dim) {
-                State<std::array<V, kNodeVolume>> flux;
                 for (int node = 0; node < kNodeVolume; ++node) {
                     auto const state = nodeState(nodes, node);
                     auto const f = [&] {
@@ -357,11 +422,7 @@
                     if (ctField(field)) {
                         continue;
                     }
-                    auto const& delta = dgAnalyzeDerivativeInPlace<V, kDimensionCount, kModeCount,
-                        kSolverQuadrature, degree>(dim, flux[field]);
-                    for (int low = 0; low < kLowerModes; ++low) {
-                        increment[field][ModeTable::pairs[dim][low].high] += scale * delta[low];
-                    }
+                    project(dim, field, flux[field]);
                 }
             }
         }
@@ -381,9 +442,7 @@
                 increment[psi][m] -= damping * cell_simd::load<V>(np1State_[psi][m], i);
             }
         }
-        for (int field = 0; field < kFieldCount; ++field) {
-            cell_simd::store(stage[field], i, increment[field]);
-        }
+        storeIncrement();
     }
 
     // The last axis needs one row. On each slower axis keep the preceding
