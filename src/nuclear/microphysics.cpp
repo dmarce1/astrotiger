@@ -5,6 +5,9 @@
 #include <burner.H>
 
 #include "backend.hpp"
+#ifdef NEW_NETWORK_IMPLEMENTATION
+#include "cold_burn.hpp"
+#endif
 
 namespace nuclear {
 
@@ -22,7 +25,7 @@ Isotopes const& isotopes() {
     return nuclei;
 }
 
-double detail::integrate(double rho, double temperature, double dt, Fractions& x) {
+static void initializeNetwork() {
     static bool const initialized = [] {
         actual_network_init();
 #ifdef NEW_NETWORK_IMPLEMENTATION
@@ -33,7 +36,18 @@ double detail::integrate(double rho, double temperature, double dt, Fractions& x
         return true;
     }();
     (void) initialized;
+}
 
+#ifdef NEW_NETWORK_IMPLEMENTATION
+bool detail::negligible(double rho, double temperature, double seconds, double energy,
+    helmholtz::Composition mix, Fractions const &x, double limit) {
+    initializeNetwork();
+    return skipColdBurn(rho, temperature, seconds, energy, mix.abar, mix.zbar, x.data(), limit);
+}
+#endif
+
+double detail::integrate(double rho, double temperature, double dt, Fractions& x) {
+    initializeNetwork();
     burn_t state{};
     state.rho = rho;
     state.T = temperature;

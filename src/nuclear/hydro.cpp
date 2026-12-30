@@ -67,7 +67,7 @@ HydroBurnStep::HydroBurnStep(double dt) : seconds(dt * getOptions().burn.timeUni
         throw std::out_of_range("Hydro burn duration outside floating point range");
 }
 
-double HydroBurnStep::burn(double rho, double internal, std::span<double> partial) const {
+double HydroBurnStep::burn(double rho, double internal, std::span<double> partial, double limit) const {
     auto const& h = getOptions().hydro;
     if (!(rho > 0 && internal > 0) || partial.size() != count)
         throw std::domain_error("Inadmissible hydro burn state");
@@ -92,7 +92,7 @@ double HydroBurnStep::burn(double rho, double internal, std::span<double> partia
     // A pure thermal parcel. Kinetic energy never enters the EOS inversion.
     double total = thermal;
     static Network const native;
-    auto const result = native.burnParcel(density, seconds, partial, thermal, total);
+    auto const result = native.burnParcel(density, seconds, partial, thermal, total, limit);
     for (auto& value : partial)
         value /= h.densityUnit;
     return rho * (result.specificHeatRelease / v2);

@@ -51,11 +51,11 @@ private:
     std::array<std::uint8_t, count> slot_{};
     friend struct HydroBurnStep;
     Burn burnParcel(double density, double seconds, std::span<double> values,
-        double& internalEnergy, double& totalEnergy) const;
+        double& internalEnergy, double& totalEnergy, double limit) const;
     Burn advance(double density, double thermal, double dt, std::span<double> values,
-        double* internalEnergy, double* totalEnergy) const;
+        double* internalEnergy, double* totalEnergy, double limit = 0) const;
     Burn integrateCell(double density, double thermal, double dt, std::span<double> values,
-        double* internalEnergy, double* totalEnergy) const;
+        double* internalEnergy, double* totalEnergy, double limit) const;
 };
 
 }    // namespace nuclear

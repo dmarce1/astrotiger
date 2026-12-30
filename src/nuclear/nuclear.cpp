@@ -117,7 +117,7 @@ Burn Network::burnConserved(double rho, double dt, std::span<double> rhoX, doubl
 }
 
 Burn Network::advance(double rho, double thermal, double dt, std::span<double> values,
-    double* internalEnergy, double* totalEnergy) const {
+    double* internalEnergy, double* totalEnergy, double limit) const {
     FloatingEnvironment guard;
     if (internalEnergy &&
         (internalEnergy == totalEnergy ||
@@ -127,23 +127,23 @@ Burn Network::advance(double rho, double thermal, double dt, std::span<double> v
     if (values.size() != count || !(dt >= 0 && std::isfinite(dt))) {
         throw std::invalid_argument("Invalid nuclear cell state or duration");
     }
-    return integrateCell(rho, thermal, dt, values, internalEnergy, totalEnergy);
+    return integrateCell(rho, thermal, dt, values, internalEnergy, totalEnergy, limit);
 }
 
 Burn Network::burnParcel(double rho, double seconds, std::span<double> values,
-    double& thermal, double& total) const {
+    double& thermal, double& total, double limit) const {
 #ifndef NDEBUG
-    return burnConserved(rho, seconds, values, thermal, total);
+    return advance(rho, thermal, seconds, values, &thermal, &total, limit);
 #else
     // HydroBurnStep checked seconds and the species count. This pure thermal
     // parcel has identical internal and total energy in distinct storage.
     FloatingEnvironment guard;
-    return integrateCell(rho, thermal, seconds, values, &thermal, &total);
+    return integrateCell(rho, thermal, seconds, values, &thermal, &total, limit);
 #endif
 }
 
 Burn Network::integrateCell(double rho, double thermal, double dt, std::span<double> values,
-    double* internalEnergy, double* totalEnergy) const {
+    double* internalEnergy, double* totalEnergy, double limit) const {
     if (!(rho > 0 && std::isfinite(rho) && thermal > 0 && std::isfinite(thermal)))
         throw std::invalid_argument("Invalid nuclear cell state or duration");
     double const scale = internalEnergy ? rho : 1;
@@ -179,6 +179,10 @@ Burn Network::integrateCell(double rho, double thermal, double dt, std::span<dou
             table.evaluate({temperature, rho, initial.abar, initial.zbar}).total.energy.value;
         if (dt == 0) {
             return {temperature, 0, initial.zbar / initial.abar};
+        }
+        if constexpr (name == "aprox13") {
+            if (limit > 0 && detail::negligible(rho, temperature, dt, energy, initial, x, limit))
+                return {temperature, 0, initial.zbar / initial.abar};
         }
 
         heat = detail::integrate(rho, temperature, dt, x);

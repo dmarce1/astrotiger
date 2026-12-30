@@ -33,7 +33,7 @@ inline void initializeMixture(int i, int width, std::span<double> x) {
 
 // Advance each quadrature point at fixed density and momentum. Only the
 // species and the heat increment are projected back onto the modal basis.
-template <int D, int P, Degree G, typename Reject>
+template <int D, int P, Degree G, typename Reject, bool ScreenCold = true>
 double react(auto& gas, species::Block& species, double dt, bool before,
     detonation::Patch guard = {}) {
     // Sample only the points covered by the hydro realizability check.
@@ -124,19 +124,25 @@ double react(auto& gas, species::Block& species, double dt, bool before,
             } else
 #endif
             {
+                // Screen only the first solve, well inside BOTH active limits.
+                // A shorter retry always runs the full network.
+                double const crossings = guarded ? dt * guard.rates[start] : 0;
+                double const maxHeat = 0.5 * b.maxEnergyFraction;
+                double const limit = !ScreenCold ? 0 : guarded ?
+                    std::min(maxHeat, guard.fraction * std::min(1., crossings)) : maxHeat;
                 for (std::size_t q = 0; q < points; ++q) {
                     auto const rho = field(0, q), internal = field(1, q);
                     std::span<double> const values{&field(2, q), n};
                     auto const delta = guarded ?
-                        detonation::burn(dt, dt * guard.rates[start], guard.fraction, false, rho,
+                        detonation::burn(dt, crossings, guard.fraction, false, rho,
                             internal, values, std::span(buffer).last(n),
                             [&](double duration, auto x) {
                                 if (duration == dt)
-                                    return step.burn(rho, internal, x);
+                                    return step.burn(rho, internal, x, limit);
                                 return burnNode(rho, internal, duration, x);
                             }).heat :
-                        step.burn(rho, internal, values);
-                    if (std::abs(delta) > 0.5 * b.maxEnergyFraction * field(1, q))
+                        step.burn(rho, internal, values, limit);
+                    if (std::abs(delta) > maxHeat * field(1, q))
                         throw Reject("Nuclear heat exceeds burn.maxEnergyFraction");
                     field(1, q) = delta;
                 }
