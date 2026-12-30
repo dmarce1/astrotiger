@@ -48,12 +48,8 @@ struct Diagnostics {
 // components. curlE and curlH include the lapse and shift INSIDE the curl.
 // This is alpha*j - rho*beta. Do not add a second shift or K_ij term.
 inline Vector transportCurrent(Point const &g, Fields f, double rho, Vector curlE, Vector curlH) {
-    double const b2 = dot(f.b, f.b);
-    if (b2 == 0) {
-        return {};
-    }
-    double const parallel = dot(f.b, curlH) - dot(f.e, curlE);
-    return (1 / b2) * (rho * cross(g.electric(f), f.b) + parallel * f.b);
+    return detail::forceFreeCurrent(
+        f, rho, curlE, curlH, [&](Fields const &u) { return g.electric(u); });
 }
 
 class Magnetosphere {

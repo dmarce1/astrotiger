@@ -153,6 +153,10 @@ public:
     }
 
     State flux(State const& left, State const& right, int axis) const {
+        return faceFlux(left, right, axis, depth_, scale_);
+    }
+
+    static State faceFlux(State const& left, State const& right, int axis, double depth, double scale) {
         State result;
         if constexpr (gas) {
             auto const l = fluid(left);
@@ -165,8 +169,8 @@ public:
             std::copy_n(f.begin(), 6, result.begin());
         }
         if constexpr (rad) {
-            auto const f = solveRiemannProblem(light(left), light(right), axis, depth_);
-            for (int a = 0; a < 4; ++a) result[offset + a] = scale_ * f[a];
+            auto const f = solveRiemannProblem(light(left), light(right), axis, depth);
+            for (int a = 0; a < 4; ++a) result[offset + a] = scale * f[a];
         }
         return result;
     }

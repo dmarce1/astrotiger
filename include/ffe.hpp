@@ -43,16 +43,33 @@ constexpr double energy(Fields f) {
     return 0.5 * (dot(f.e, f.e) + dot(f.b, f.b));
 }
 
+namespace detail {
+
+    inline Vector forceFreeCurrent(
+        Fields f, double q, Vector curlE, Vector curlH, auto electric) {
+        double b2 = dot(f.b, f.b);
+        if (b2 < 0x1p-512 || b2 > 0x1p512) [[unlikely]] {
+            if (b2 == 0) {
+                return {};
+            }
+            // With comparable fields and gradients the numerator is cubic.
+            // Outside |B| in [2^-256, 2^256], normalize just the fields.
+            // Both numerator and denominator then acquire the same factor.
+            double const scale = std::scalbn(1., -(std::ilogb(b2) / 2));
+            f = {scale * f.e, scale * f.b};
+            b2 = dot(f.b, f.b);
+        }
+        double const parallel = dot(f.b, curlH) - dot(f.e, curlE);
+        return (1 / b2) * (q * cross(electric(f), f.b) + parallel * f.b);
+    }
+
+}    // namespace detail
+
 // q = div E. The parallel term cancels d(E.B)/dt and is needed even at q=0.
 // No force-free closure exists at a magnetic null. Use a zero current there
 // and remove any electric field in the stage repair.
 inline Vector current(Fields f, double q, Vector curlE, Vector curlB) {
-    double const b2 = dot(f.b, f.b);
-    if (b2 == 0) {
-        return {};
-    }
-    double const parallel = dot(f.b, curlB) - dot(f.e, curlE);
-    return (1 / b2) * (q * cross(f.e, f.b) + parallel * f.b);
+    return detail::forceFreeCurrent(f, q, curlE, curlB, [](Fields const &u) { return u.e; });
 }
 
 struct Corrections {

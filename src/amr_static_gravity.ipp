@@ -1,5 +1,5 @@
-// Included inside problems::static_gravity. This is a mixed leaf source
-// with a uniform auxiliary field, not a composite coarse/fine Laplacian.
+// Included inside problems::static_gravity. Both solvers consume identical
+// leaves. Only the uniform auxiliary path injects and restricts the field.
 // See Stone et al. (2020), section 2.1.5 for volume restriction.
 namespace owners {
 
@@ -52,9 +52,11 @@ struct ComponentVolume {
 // Reconstruct the same row order at each end, as in SlabGas. The finest
 // IsolatedPoisson cuts are on pairs of planes. An entire 2x2x2 restriction
 // stencil is consequently local to one slab, also on odd locality counts.
+template <typename Solver>
 class Transfer {
+    static constexpr bool composite = std::is_same_v<Solver, dist::CompositePoisson>;
     Example const &p_;
-    dist::IsolatedPoisson &field_;
+    Solver &field_;
     std::size_t const me_ = dist::rank(), sites_ = dist::sites();
     std::vector<Patch> const patches_ = layout(p_);
     std::vector<std::size_t> const owners_ =
@@ -81,7 +83,9 @@ class Transfer {
 
     void planes(View view, auto const &visit) const {
         std::size_t offset = 0;
-        int const first = field_.firstPlane(), end = first + field_.planeCount();
+        // Intersect both slab layouts in global level-one coordinates.
+        constexpr int scale = composite ? 2 : 1;
+        int const first = scale * field_.firstPlane(), end = first + scale * field_.planeCount();
         for (std::size_t a = 0; a < patches_.size(); ++a) {
             auto const &[level, box] = patches_[a];
             bool const local = owners_[a] == me_;
@@ -94,7 +98,7 @@ class Transfer {
             }
             std::size_t const area = box.span(1) * box.span(2);
             for (int i = lo; i < hi; ++i) {
-                std::size_t const slab = field_.owner(r * i);
+                std::size_t const slab = field_.owner(r * i / scale);
                 visit(Plane{patches_[a], i, owners_[a], slab,
                     offset + (i - box.lowerBound(0)) * area});
             }
@@ -166,6 +170,13 @@ class Transfer {
 
     // Constant injection preserves the mass represented by the leaf.
     void deposit(std::span<double> grid, Plane const &q, double const *rho) const {
+        if constexpr (composite) {
+            auto cells = q.patch.level ? field_.fineSource() : grid;
+            q.each([&](std::size_t u, int j, int k) {
+                cells[field_.index(q.patch.level, q.i, j, k)] = rho[u];
+            });
+            return;
+        }
         int const r = 2 >> q.patch.level, n = 2 * p_.n;
         int const i = q.i * r - field_.firstPlane();
         q.each([&](std::size_t u, int j, int k) {
@@ -178,21 +189,26 @@ class Transfer {
     }
 
     Field restrictField(Plane const &q, int j, int k) const {
-        if (q.patch.level)
-            return {field_.potential(q.i, j, k), field_.acceleration(q.i, j, k)};
-        Field mean{};
-        for (int x = 2 * q.i; x < 2 * q.i + 2; ++x)
-            for (int y = 2 * j; y < 2 * j + 2; ++y)
-                for (int z = 2 * k; z < 2 * k + 2; ++z) {
-                    mean.phi += 0.125 * field_.potential(x, y, z);
-                    auto const g = field_.acceleration(x, y, z);
-                    for (int d = 0; d < 3; ++d) mean.g[d] += 0.125 * g[d];
-                }
-        return mean;
+        if constexpr (composite) {
+            return {field_.potential(q.patch.level, q.i, j, k),
+                field_.acceleration(q.patch.level, q.i, j, k)};
+        } else {
+            if (q.patch.level)
+                return {field_.potential(q.i, j, k), field_.acceleration(q.i, j, k)};
+            Field mean{};
+            for (int x = 2 * q.i; x < 2 * q.i + 2; ++x)
+                for (int y = 2 * j; y < 2 * j + 2; ++y)
+                    for (int z = 2 * k; z < 2 * k + 2; ++z) {
+                        mean.phi += 0.125 * field_.potential(x, y, z);
+                        auto const g = field_.acceleration(x, y, z);
+                        for (int d = 0; d < 3; ++d) mean.g[d] += 0.125 * g[d];
+                    }
+            return mean;
+        }
     }
 
 public:
-    Transfer(Example const &p, dist::IsolatedPoisson &field, LeafReport &report)
+    Transfer(Example const &p, Solver &field, LeafReport &report)
       : p_(p), field_(field), send_(sites_), receive_(sites_) {
         for (std::size_t a = 0; a < patches_.size(); ++a) {
             if (owners_[a] != me_) continue;
@@ -249,6 +265,10 @@ public:
         // Measure the actual grid before solve() consumes the source.
         long double const h = field_.spacing();
         report.gridMass = std::accumulate(grid.begin(), grid.end(), 0.L) * h * h * h;
+        if constexpr (composite) {
+            auto const fine = field_.fineSource();
+            report.gridMass += std::accumulate(fine.begin(), fine.end(), 0.L) * (h * h * h / 8);
+        }
     }
 
     void evaluate(LeafReport &report) const {
@@ -312,19 +332,31 @@ public:
 
 }    // namespace owners
 
-Errors solveAdaptive(Example const &p) {
-    OCTOII_APEX_PHASE(profile, "static_gravity.solve");
-    amr::distributed::IsolatedPoisson field(2 * p.n, p.length, p.G, p.degree);
+static Errors solveField(Example const &p, auto &field) {
     Errors answer;
     auto &report = answer.adaptive.emplace_back();
     owners::Transfer transfer(p, field, report);
     transfer.fill(report);
     amr::distributed::Result work{};
+    using Clock = std::chrono::steady_clock;
+    auto const started = p.time ? Clock::now() : Clock::time_point{};
     answer.residual = field.solve(work);
+    if (p.time)
+        answer.seconds = std::chrono::duration<double>(Clock::now() - started).count();
     answer.cycles = int(work.poissonCycles);
     report.poissonBytes = work.poissonBytes;
     report.poissonPackets = work.poissonPackets;
     report.outside = field.outsideExpansion();
     transfer.evaluate(report);
     return answer;
+}
+
+Errors solveAdaptive(Example const &p) {
+    OCTOII_APEX_PHASE(profile, "static_gravity.solve");
+    if (p.composite) {
+        amr::distributed::CompositePoisson field(p.n, p.length, p.G, p.degree, p.refined);
+        return solveField(p, field);
+    }
+    amr::distributed::IsolatedPoisson field(2 * p.n, p.length, p.G, p.degree);
+    return solveField(p, field);
 }

@@ -1,0 +1,228 @@
+"""Phase A instrument checks. The orbit and crossing fixtures do not evolve gas."""
+
+import math
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools.supernova.merger_stability import audit, read_rows, require_detached, residuals
+from tools.supernova.merger_stability_history import Stream
+from tools.supernova.merger_stability_profiles import G, SUN, Zone, inventory, remap, resolution_study
+
+A = 2.88e9
+GM = G * 1.6 * SUN
+PERIOD = 2 * math.pi * math.sqrt(A**3 / GM)
+SPEED = math.sqrt(GM / A)
+
+
+def sample(i, time, r, v, boost=0.):
+    row = dict(cycle=i, time_s=time, a_cm=abs(r), primary_mass_g=SUN, secondary_mass_g=.6 * SUN,
+               driving=0, switched_s=0., L1_valid=1, point_mass_L1=0, L1_rho=1.e-5,
+               escaped_g=0., escaped_erg=0., escaped_Jz=0., drive_work_erg=0., drive_dJz=0.,
+               heat_erg=0., mass_g=1.6 * SUN, energy_erg=-1.e50, Jz=5.e50, mass_error_g=0.,
+               energy_error_erg=0., Jz_error=0., He4_g=.02 * SUN, He_dominated_g=.015 * SUN,
+               Ni56_g=0., cells=12, level=1, poisson_width=16, dx_min_cm=5.e8, dense_peak_K=1.e7,
+               He_T_K=1.e7, CO_T_K=1.e7, L1_x=.15 * A, L1_y=0., L1_z=0.)
+    for fuel in ('He', 'CO'):
+        row.update({fuel + '_' + field: 0. for field in ('rho', 'X', 'r_cm', 'x', 'y', 'z')})
+    for star, x in [('primary_', -.375), ('secondary_', .625)]:
+        row.update({star + 'x': x*r.real + boost*time, star + 'y': x*r.imag, star + 'z': 0.,
+                    star + 'vx': x*v.real + boost, star + 'vy': x*v.imag, star + 'vz': 0.})
+    return row
+
+
+def orbit(steps, boost=0.):
+    """One isolated point-mass orbit by kick-drift-kick, no nuclear or drive terms."""
+    dt = PERIOD / steps
+    r, v = complex(A), 1j * SPEED
+    for i in range(steps + 1):
+        row = sample(i, i * dt, r, v, boost)
+        e = .375 * SUN * (.5 * abs(v)**2 - GM / abs(r)) + .8 * SUN * boost**2
+        j = .375 * SUN * (r.conjugate() * v).imag
+        if not i:
+            e0, j0 = e, j
+        row.update(energy_erg=e, Jz=j, energy_error_erg=e - e0, Jz_error=j - j0)
+        yield row
+        v -= .5 * dt * GM * r / abs(r)**3
+        r += dt * v
+        v -= .5 * dt * GM * r / abs(r)**3
+
+
+def switched(rate=100.):
+    # A single circular impulse, equality at the next endpoint, then recede.
+    f = math.sqrt(1 - rate * 1.e5 / A)
+    for i, density in enumerate((1., 9999., 10000., 1.)):
+        v = SPEED * (f if i else 1)
+        row = sample(i, i, complex(A), 1j*v)
+        row.update(L1_rho=density, driving=int(i < 2), switched_s=-1 if i < 2 else 2)
+        row['drive_work_erg'] = .5 * .375 * SUN * (v*v - SPEED*SPEED)
+        row['drive_dJz'] = .375 * SUN * A * (v - SPEED)
+        row['energy_erg'] += row['drive_work_erg']
+        row['Jz'] += row['drive_dJz']
+        yield row
+
+
+class Controls(unittest.TestCase):
+    def test_input(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'binary.csv'
+            for invalid in ('cycle,time_s\n0,nan\n', 'cycle,cycle\n0,0\n',
+                            'cycle,time_s\n0,0\n2,3\n', 'cycle,time_s\n0\n'):
+                path.write_text(invalid)
+                with self.assertRaises(ValueError):
+                    list(read_rows(path))
+
+    def test_period(self):
+        errors = []
+        for n in (128, 256, 512):
+            result = audit(orbit(n), 0., False)
+            errors.append(result['max_relative_separation'])
+            self.assertAlmostEqual(result['phase_turns'], 1., delta=.001)
+            self.assertLess(result['max_axis_drift_cm'], 1.e-5)
+            self.assertLess(result['max_osculating_e'], .002)
+            self.assertLess(result['max_relative_errors']['energy_erg'], 2.e-6)
+            self.assertLess(result['max_relative_errors']['Jz'], 1.e-13)
+        for a, b in zip(errors, errors[1:]):
+            self.assertAlmostEqual(a/b, 4., delta=.02)
+        translated = audit(orbit(512, 3.e7), 0., True)
+        self.assertAlmostEqual(translated['max_relative_separation'], errors[-1])
+        self.assertAlmostEqual(translated['max_axis_drift_cm'] / PERIOD, 3.e7)
+        require_detached(dict(translated, phase_turns=1.))
+        for key, value in [('phase_turns', .99), ('drive_km_s', 50.), ('max_L1_rho', 1.e4),
+                           ('missing_L1_samples', 1), ('fallback_samples', 1)]:
+            with self.assertRaises(ValueError):
+                require_detached({**translated, 'phase_turns': 1., key: value})
+        print('Reduced one-period max |da/a| at 128/256/512 steps:', errors)
+
+    def test_latch(self):
+        for rate in (50., 100.):
+            rows = list(switched(rate))
+            self.assertEqual(audit(rows, rate)['switch_cycle'], 2)
+            for index, key, value in [(1, 'L1_valid', 0), (2, 'L1_rho', 9999.),
+                                      (3, 'driving', 1), (2, 'drive_work_erg', 0.),
+                                      (1, 'drive_dJz', -1.), (3, 'time_s', 2.)]:
+                with self.subTest(index=index, key=key), self.assertRaises(ValueError):
+                    bad = rows.copy()
+                    bad[index] = {**rows[index], key: value}
+                    audit(bad, rate)
+
+    def test_budget(self):
+        first = dict(mass_g=10., energy_erg=-100., Jz=50.)
+        for sign in (-1, 1):
+            row = dict(mass_g=10.5 - sign, escaped_g=sign, atmosphere_delta_g=.5,
+                       energy_erg=-100 + 3 - 4 + 2 + 5*sign, heat_erg=3., drive_work_erg=-4.,
+                       atmosphere_delta_erg=2., escaped_erg=-5*sign,
+                       Jz=50 - 7 - 1 - sign, drive_dJz=-7., atmosphere_delta_Jz=-1.,
+                       escaped_Jz=sign, Jz_error=0., mass_error_g=0., energy_error_erg=0., cycle=1)
+            self.assertEqual(list(residuals(first, row)), [0., 0., 0.])
+            row['escaped_erg'] = 0.
+            with self.assertRaises(ValueError):
+                list(residuals(first, row))
+        rows = list(orbit(8))
+        rows[-1]['heat_erg'] = 1.
+        with self.assertRaises(ValueError):
+            audit(rows, 0., False)
+
+    def test_shell(self):
+        star = [Zone(3.8, 10., 1.e7, 0.), Zone(4., 4., 8.e6, 1.)]
+        fine = inventory(remap(star, .125))
+        coarse = inventory(remap(remap(star, 1.), .125))
+        self.assertAlmostEqual(fine['helium_g'], coarse['helium_g'])
+        self.assertGreater(fine['rich_helium_g'], 0.)
+        self.assertEqual(coarse['rich_helium_g'], 0.)
+        self.assertEqual(fine['peak_K'], 1.e7)
+        study = resolution_study(star, 16., (16, 32, 80))
+        self.assertLess(study['radial_gravity'][-1]['max_shell_dg_over_g'], 1.e-12)
+        self.assertGreater(study['radial_gravity'][0]['max_shell_dg_over_g'], 0.)
+
+    def test_stream(self):
+        history = SimpleNamespace(seeds=np.array([[2., 1.]]), names=['he4'], times=np.arange(4),
+                                  units=(1.e6, 1.e8, 80.), rows=np.zeros((4, 1, 10)))
+        history.rows[:, 0, 0] = [.625*A, .55*A, .45*A, -.3*A]
+        history.rows[:, 0, 3] = -1.e8
+        history.rows[:, 0, 6:8] = [1.e4, 1.e7]
+        history.rows[3, 0, 7] *= 1.3
+        result = audit(switched(), tracers=Stream(history, 4.e8, 5.e8))['stream']
+        self.assertEqual(result['first_crossings_after_release_g'], 2.)
+        self.assertEqual(result['sphere_entry_candidate']['cycle'], 3)
+        self.assertEqual(result['max_tracer_rise_K'], 3.e6)
+        self.assertEqual(result['hot_state']['initial_rho_T'], [1.e4, 1.e7])
+        self.assertEqual(result['hot_state']['rho_T'], [1.e4, 1.3e7])
+        self.assertEqual(sum(result['final_primary_seed_He_by_radius_g']), 0.)
+        history.rows[:, 0, 0] = -.375 * A
+        history.rows[-1, 0, 0] += 5.e8
+        history.rows[:, 0, 7] = 1.e7
+        result = audit(switched(), tracers=Stream(history, 4.e8, 5.e8))['stream']
+        self.assertEqual(result['primary_rich_seed_He_g'], 2.)
+        self.assertEqual(result['initial_primary_seed_He_by_radius_g'], [2., 0., 0., 0., 0.])
+        self.assertEqual(result['final_primary_seed_He_by_radius_g'], [0., 0., 2., 0., 0.])
+        self.assertIsNone(result['sphere_entry_candidate'])
+        self.assertEqual(result['max_tracer_rise_K'], 0.)
+        history.times[-1] = 4
+        with self.assertRaises(ValueError):
+            audit(switched(), tracers=Stream(history, 4.e8, 5.e8))
+
+
+class Restart(unittest.TestCase):
+    def test_checkpoint(self):
+        import h5py
+        from tools.supernova.merger_stability_history import checkpoint
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ('binary.csv', 'tracers.bin'):
+                (root / name).touch()
+            report = audit(switched())
+            with h5py.File(root / 'restart.h5', 'w') as f:
+                f['rho'] = np.zeros((1, 12))
+                f.attrs.update(cycle=3, time=3., dwd_length_cm=1.e8, dwd_driving=0, dwd_switch_time=2.,
+                               dwd_binary_bytes=0, dwd_tracer_bytes=0, dwd_l1_cutoff=1.e4,
+                               dwd_drive_cm_s=-1.e7, dwd_initial_mass=1.6 * SUN / 1.e30,
+                               dwd_initial_energy=-1.e4, dwd_initial_J=5.e4, dwd_atmosphere=0.,
+                               dwd_heat=0., dwd_escaped_mass=0., dwd_escaped_energy=0., dwd_escaped_J=0.,
+                               dwd_drive_work=report['final']['drive_work_erg'] / 1.e46,
+                               dwd_drive_dJ=report['final']['drive_dJz'] / 1.e46)
+            self.assertEqual(checkpoint(root, report), 0.)
+            for key, value in [('dwd_drive_dJ', 0.), ('dwd_drive_cm_s', 0.), ('dwd_burning', 0),
+                               ('dwd_atmosphere', .1), ('dwd_switch_time', 3.), ('dwd_binary_bytes', 4)]:
+                with h5py.File(root / 'restart.h5', 'r+') as f:
+                    before = f.attrs.get(key, 1)
+                    f.attrs[key] = value
+                with self.subTest(field=key), self.assertRaises(ValueError):
+                    checkpoint(root, report)
+                with h5py.File(root / 'restart.h5', 'r+') as f:
+                    f.attrs[key] = before
+
+    def test_compare(self):
+        import h5py
+        from tools.supernova.merger_stability_history import compare
+        with TemporaryDirectory() as a, TemporaryDirectory() as b:
+            a, b = Path(a), Path(b)
+            for root in (a, b):
+                for name in ('primary.data', 'secondary.data', 'binary.csv', 'tracers.bin'):
+                    (root / name).write_bytes(b'abc')
+                with h5py.File(root / 'restart.h5', 'w') as f:
+                    f.attrs['cycle'] = 1
+                    f['rho'] = np.zeros((2, 4))
+                    f['species_modes'] = np.ones((2, 3, 6))
+            compare(a, b)
+            with h5py.File(b / 'restart.h5', 'r+') as f:
+                f['species_modes'][1, 2, 5] = 0.
+            with self.assertRaisesRegex(ValueError, 'species_modes'):
+                compare(a, b)
+            with h5py.File(b / 'restart.h5', 'r+') as f:
+                f['species_modes'][1, 2, 5] = 1.
+                f.attrs['cycle'] = 2
+            with self.assertRaisesRegex(ValueError, 'cycle'):
+                compare(a, b)
+            (b / 'tracers.bin').write_bytes(b'abd')
+            with self.assertRaisesRegex(ValueError, 'tracers.bin'):
+                compare(a, b)
+
+
+if __name__ == '__main__':
+    unittest.main()

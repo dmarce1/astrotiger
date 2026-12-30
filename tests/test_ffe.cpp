@@ -31,6 +31,17 @@ TEST(ForceFree, DriftAndParallelCurrent) {
     EXPECT_NEAR(dot(j, f.e), 0, 1.e-15);
 }
 
+TEST(ForceFree, CurrentRetainsFieldScale) {
+    // Both contributions are linear in s, even when s^3 is out of range.
+    for (double s : {0x1p-520, 0x1p-400, 1., 0x1p400, 0x1p500}) {
+        Fields const f{{0, 0.5 * s, 0}, {s, 0, 0}};
+        auto const j = ffe::current(f, s, {}, {s, 0, 0});
+        EXPECT_EQ(j.x, s);
+        EXPECT_EQ(j.y, 0.);
+        EXPECT_EQ(j.z, -0.5 * s);
+    }
+}
+
 double lineError(int n, bool alfven) {
     std::vector<Fields> u(n), work(n);
     double const dx = 1. / n;
