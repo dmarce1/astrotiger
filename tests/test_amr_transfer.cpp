@@ -41,6 +41,30 @@ void checkSpatialProjection() {
     }
 }
 
+TEST(AmrTransfer, HalfTimeFaceLeavesAllTangentialCoordinatesUnchanged) {
+    auto const check = []<int D>() {
+        using Fixture = Dg<Shape<D, 3>>;
+        auto const powers = referenceModes<D, 3, Degree::total>();
+        for (size_t m = 0; m < powers.size(); ++m) {
+            typename Fixture::Modes unit{};
+            unit[m] = 1;
+            for (int half : {0, 1}) {
+                auto const modes = amr::prolongTime<3, D>(unit, half);
+                auto const nodes = dgSynthesize<double, D, 3>(modes);
+                for (size_t q = 0; q < nodes.size(); ++q) {
+                    auto const x = Fixture::point(q);
+                    double expected = legendre(powers[m][0], .5 * (x[0].x + 2 * half - 1), false);
+                    for (int d = 1; d < D; ++d)
+                        expected *= legendre(powers[m][d], x[d].x, false);
+                    EXPECT_NEAR(nodes[q], expected, kTolerance);
+                }
+            }
+        }
+    };
+    check.template operator()<2>();
+    check.template operator()<3>();
+}
+
 TEST(AmrTransfer, LargeFiniteConstantSurvivesRestriction) {
     auto const check = []<typename T>(T a) {
         for (int child : {0, 1}) {

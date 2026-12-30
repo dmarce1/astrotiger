@@ -138,24 +138,27 @@ typename HydroImpl<I, D, Model>::FaceFlux HydroImpl<I, D, Model>::solve(Interfac
 }
 
 // A space-time face has time first, then all tangential axes in spatial order.
-// Only the coarse side is restricted to the fine space-time rectangle.
+// Space and time may require splitting opposite sides of the same face.
+// Integrate the shared rectangle once, then lift it with opposite signs.
 template <typename I, int D, template <typename, int> class Model>
 typename HydroImpl<I, D, Model>::FaceFlux HydroImpl<I, D, Model>::aderFlux(
-    Interface const& face, int timeChild, RotationSample<order> sample, MassModes* mass) const
+    Interface const &face, int timeChild, int timeDelta, RotationSample<order> sample, MassModes *mass) const
     requires(kAder)
 {
     auto const trace = [&](Cell cell, int sign, bool coarse) {
+        bool const longer = timeChild >= 0 && sign * timeDelta > 0;
         auto const& grid = grids_[cell.patch];
         auto const side = dg::toFace(face.axis + 1, sign);
-        if (!coarse) {
+        if (!coarse && !longer) {
             return grid.template aderTrace<double>(cell.index, side);
         }
         std::array<std::array<double, Grid::kNodeVolume>, Grid::kFieldCount> nodes;
         for (int f = 0; f < Grid::kFieldCount; ++f) {
             auto const q = cell_simd::load<double>(grid.spaceTime_[f], cell.index);
             auto const edge = dgTrace<double, D + 1, order>(side, q);
-            auto const part = timeChild < 0 ? prolongSpatial<order, D>(edge, face.half) :
-                prolong<D, order>(edge, face.half * refinementRatio() + timeChild);
+            auto const part = !coarse ? prolongTime<order, D>(edge, timeChild) :
+                !longer ? prolongSpatial<order, D>(edge, face.half) :
+                          prolong<D, order>(edge, face.half * refinementRatio() + timeChild);
             nodes[f] = dgSynthesize<double, D, order, kSolverQuadrature>(part);
         }
         return nodes;

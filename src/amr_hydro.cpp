@@ -23,6 +23,7 @@
 #include "amr_hydro_vote.hpp"
 #include "amr_moment_sum.hpp"
 #include "amr_parallel.hpp"
+#include "amr_patch_time.hpp"
 #include "amr_simd.hpp"
 #include "amr_transfer.hpp"
 #ifdef OCTOII_CUDA
@@ -63,13 +64,20 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
     if (kick.apply && !(kick.maxAcceleration >= 0 && std::isfinite(kick.maxAcceleration))) {
         throw std::invalid_argument("Invalid AMR acceleration bound");
     }
-    int coarsest = levels_, finest = 0;
-    for (auto const& patch : layout_) {
-        coarsest = std::min(coarsest, patch.level);
-        finest = std::max(finest, patch.level);
-    }
-    if (stepping == TimeStepping::synchronized) {
-        coarsest = finest;
+    bool const patchTime = stepping == TimeStepping::patch;
+    if (patchTime && (!kAder || partition_ || refinementRatio() != 2 ||
+            getOptions().hydro.reconstruction != "modal" || reacting() ||
+            omega_.rotating() || scale_.enabled() || speciesCount_ || kick.apply || kick.recordMass))
+        throw std::invalid_argument("Patch time stepping requires local dyadic modal ADER gas without split sources");
+    int coarsest = 0, finest = 0;
+    if (!patchTime) {
+        coarsest = levels_;
+        for (auto const &patch : layout_) {
+            coarsest = std::min(coarsest, patch.level);
+            finest = std::max(finest, patch.level);
+        }
+        if (stepping == TimeStepping::synchronized)
+            coarsest = finest;
     }
     bool const local = finest > coarsest;
     size_t cellUpdates = 0;
@@ -111,7 +119,7 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
     bool const reuse = carry && std::exchange(*carry, false) && saveSpeeds;
 #ifdef OCTOII_CUDA
     if constexpr (hasTracer && !isAir) {
-        if (!partition_ && (!local || (kAder && speciesCount_ < 2)) &&
+        if (!patchTime && !partition_ && (!local || (kAder && speciesCount_ < 2)) &&
             !scaled && !split && !weno && !omega_.rotating() &&
             !kick.recordMass && refinementRatio() == 2) {
             if (double const accepted = advanceEndpoint(time, finalTime, coarsest, finest); accepted > 0)
@@ -186,7 +194,12 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
                 }
             }
             speeds_[p] = grid.snapshotSpeeds();
+            // After the CFL estimate, reuse one lane for this patch's limit.
+            if constexpr (kAder)
+                if (patchTime) speeds_[p][0] = grid.waveTimeStep(speeds_[p]);
         });
+        if constexpr (kAder)
+            if (patchTime) return rates;
         // Only a completed owner pass has valid speeds. Count work on the
         // full layout and update the frame of remote traces as before.
         for (size_t p = 0; p < size(); ++p) {
@@ -250,8 +263,21 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
     }
     // For a monatomic gas the supercomoving Euler equations have no
     // expansion source. Split the drift integral into r equal parts per level.
-    double const cfl = I::cfl() / rate;
+    double const cfl = patchTime ? 0. : I::cfl() / rate;
     double dt = std::min(finalTime - time, cfl);
+    std::vector<std::uint8_t> bins;
+    if constexpr (kAder) {
+        if (patchTime) {
+            bins.resize(size());
+            auto const interval = hydro_detail::patchInterval(exchange_, bins, finalTime - time,
+                [&](size_t p) { return speeds_[p][0]; });
+            coarsest = 0;
+            finest = interval.depth;
+            dt = interval.dt;
+            for (size_t p = 0; p < size(); ++p)
+                cellUpdates += size_t(region(p).box.volume()) << bins[p];
+        }
+    }
     double drift = dt;
     if (scaled) {
         auto const interval = scale_.step(start, finalTime - time, cfl);
@@ -313,7 +339,8 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
                 });
                 reconstruct(true);
             }
-            attempt(drift, coarsest, finest, start, distributedGpu, kick.recordMass, replayCpu, saveSpeeds);
+            attempt(drift, coarsest, finest, start, distributedGpu, kick.recordMass, replayCpu, saveSpeeds,
+                patchTime ? bins.data() : nullptr);
             if (speciesCount_) {
                 advectSpecies(kick.recordMass, saveSpeeds);
                 if (speciesCount_ > 1)

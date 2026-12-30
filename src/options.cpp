@@ -19,6 +19,7 @@
 #include "nuclear_hydro.hpp"
 #endif
 #include "amr_problem_options.hpp"
+#include "amr_time_options.hpp"
 #include "options.hpp"
 #include "problem_catalog.hpp"
 #include "problems.hpp"
@@ -220,9 +221,11 @@ bool processOptions(int argc, char* argv[]) {
         ("amr.radiationThreshold", po::value<double>(&opts.amr.radiationThreshold),
             "radiation_hydro_3d radiation energy jump (default amr.threshold)")
         ("amr.regridInterval", po::value(&opts.amr.regridInterval),
-            "cycles per regrid (default four fine steps, zero freezes the mesh)")
+            "cycles per regrid (default four fine steps or one patch-time cycle, zero freezes the mesh)")
         ("amr.subcycle", po::value(&opts.amr.subcycle),
             "take amr.ratio fine steps per parent step (default on for supported AMR)")
+        ("amr.patchTime", withDefault(opts.amr.patchTime),
+            "select dyadic timesteps per patch for single-locality CPU ADER hydro")
         ("amr.parallel", withDefault(opts.amr.parallel), "schedule independent patches on HPX workers")
         ("amr.distributed", withDefault(opts.amr.distributed), "distribute AMR patches over HPX localities")
         ("amr.partition", po::value<std::string>()->default_value("level"),
@@ -866,15 +869,7 @@ bool processOptions(int argc, char* argv[]) {
             throw std::invalid_argument("Invalid radiation AMR width, levels or threshold");
         }
     }
-    bool const refined = opts.amr.levels > 0 || opts.amr.radiationLevels > 0;
-    if (!values.count("amr.subcycle"))
-        opts.amr.subcycle = refined && !fld;
-    if (fld && opts.amr.subcycle)
-        throw std::invalid_argument("FLD solves all occupied levels in one synchronized step");
-    opts.amr.regridByFineStep = opts.amr.subcycle && !values.count("amr.regridInterval");
-    if (opts.amr.subcycle && !refined) {
-        throw std::invalid_argument("--amr.subcycle requires --amr.levels > 0");
-    }
+    configureAmrTime(opts, values, fld);
     if (opts.checkpoint.interval < 0) {
         throw std::invalid_argument("--checkpoint.interval must be nonnegative");
     }

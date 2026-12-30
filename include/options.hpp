@@ -126,6 +126,7 @@ struct Options {
         int batchCycles = 0;
         AmrPartition partition = AmrPartition::level;
         bool shadow = false;
+        bool patchTime = false;
     } amr;
 
     struct Hydro {
@@ -297,7 +298,7 @@ struct Options {
         ar & amr.layout & amr.blockSize & amr.levels & amr.ratio & amr.threshold;
         ar & amr.radiationCellsPerAxis & amr.radiationLevels & amr.radiationThreshold;
         ar & amr.regridInterval & amr.subcycle & amr.parallel & amr.distributed & amr.batchCycles;
-        ar & amr.partition & amr.regridByFineStep & amr.shadow;
+        ar & amr.partition & amr.regridByFineStep & amr.shadow & amr.patchTime;
         ar & hydro.reconstruction;
         ar & hydro.fuShuThreshold;
         ar & hydro.integrator & hydro.eos & hydro.abar & hydro.zbar & hydro.densityUnit & hydro.velocityUnit;
