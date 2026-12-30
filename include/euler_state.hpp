@@ -378,7 +378,7 @@ public:
             constexpr bool adc = widen || std::is_same_v<Mask, AdcWeight<T>>;
             constexpr bool normalControl = dimensions > 1 && (!adc || widen);
             using Flag = decltype(vL > vR);
-            auto const solve = [&](Flag normal, EulerState& result) {
+            auto const solve = [&] [[gnu::always_inline]] (Flag normal, EulerState& result) {
                 T sL = min(vL - aL, vRoe - aRoe);
                 T sR = max(vR + aR, vRoe + aRoe);
                 Flag shock(false);

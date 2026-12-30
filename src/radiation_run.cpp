@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "amr_diffusion_run.hpp"
 #include "amr_gaussian_fv.hpp"
 #include "amr_gaussian_moments.hpp"
 #include "amr_gray_slab.hpp"
@@ -774,6 +775,8 @@ void runMarshak(Run const& run) {
 }
 
 void runDiffusion(Run const& run) {
+    if (getOptions().amr.levels || getOptions().amr.layout == "octree")
+        return amr_diffusion::launch(run);
     constexpr int n = kDiffusion.width, order = kDiffusion.order;
     constexpr double tau = 1e4;
     HyperSubgrid<double, 3, n, order, ImexTransport<order>, RadiationState> grid;

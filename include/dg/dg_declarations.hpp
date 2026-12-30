@@ -240,7 +240,21 @@ void contract(T const* input, T* output, int axis = -1) {
 template <int N>
 struct Basis : BasisMatrices<N> {
     using B = BasisMatrices<N>;
-    static constexpr auto fromTaylor = inverse(B::taylor);
+    // Project t^j directly onto the shifted Legendre basis. Inverting the
+    // alternating Taylor coefficients loses precision at high orders.
+    // Hairer & Zbinden (2013), Appendix A, (A.1) and (A.4).
+    static constexpr auto fromTaylor = [] {
+        Matrix<N> result{};
+        for (int j = 0; j < N; ++j) {
+            long double moment = 1.L / (j + 1);
+            result[0][j] = moment;
+            for (int k = 1; k <= j; ++k) {
+                moment = moment * (j - k + 1) / (j + k + 1);
+                result[k][j] = (2 * k + 1) * moment;
+            }
+        }
+        return result;
+    }();
     static constexpr auto fromBernstein = inverse(B::bernstein);
     static constexpr auto fromSubcell = inverse(B::subcell);
     static constexpr auto bernsteinToSubcell = multiply(B::subcell, fromBernstein);
