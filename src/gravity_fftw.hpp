@@ -9,7 +9,7 @@
 namespace gravity::detail {
 
 // FFTW execution is independent between solvers, but its planner and
-// destruction routines access process-wide state. Share this guard with James.
+// destruction routines access process-wide state. All local solvers share this guard.
 inline std::mutex gravityPlanner;
 
 struct DestroyPlan {
@@ -25,7 +25,7 @@ inline Plan makePlan(auto planner, auto... args) {
     std::lock_guard guard(gravityPlanner);
     auto *plan = planner(args..., FFTW_ESTIMATE);
     if (!plan)
-        throw std::runtime_error("Cannot create gravity transform");
+        throw std::runtime_error("Cannot create local FFTW plan");
     return Plan(plan);
 }
 

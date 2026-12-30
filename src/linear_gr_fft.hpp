@@ -5,27 +5,25 @@
 #include <array>
 #include <complex>
 #include <cstddef>
-#include <memory>
 #include <numbers>
 #include <stdexcept>
 #include <vector>
 
 #include <fftw3.h>
 
+#include "gravity_fftw.hpp"
 #include "linear_gr_poisson.hpp"
 
 namespace linear_gr::poisson::detail {
 
-
 struct Fourier::Impl {
     using Complex = std::complex<double>;
-    using Plan = std::unique_ptr<fftw_plan_s, decltype(&fftw_destroy_plan)>;
     int dim, width;
     double unit;
     std::vector<double> real;
     std::vector<Complex> tmp;
     std::array<std::vector<Complex>, 3> modes;
-    Plan forward{nullptr, fftw_destroy_plan}, inverse{nullptr, fftw_destroy_plan};
+    gravity::detail::Plan forward, inverse;
 
     Impl(int d, int n, double length)
       : dim(d), width(n), unit(2 * std::numbers::pi / length) {
@@ -43,11 +41,8 @@ struct Fourier::Impl {
         }
         int const sizes[] = {n, n, n};
         auto *packed = reinterpret_cast<fftw_complex *>(tmp.data());
-        forward.reset(fftw_plan_dft_r2c(d, sizes, real.data(), packed, FFTW_ESTIMATE));
-        inverse.reset(fftw_plan_dft_c2r(d, sizes, packed, real.data(), FFTW_ESTIMATE));
-        if (!forward || !inverse) {
-            throw std::runtime_error("Cannot plan periodic scalar gravity transforms");
-        }
+        forward = gravity::detail::makePlan(fftw_plan_dft_r2c, d, sizes, real.data(), packed);
+        inverse = gravity::detail::makePlan(fftw_plan_dft_c2r, d, sizes, packed, real.data());
     }
 
     // R2C packs the last dimension. Odd derivatives of an even-grid
