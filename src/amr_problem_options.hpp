@@ -215,7 +215,11 @@ inline void checkRadiationFV(std::string const &name, Options const &options, bo
         if (a.levels > 1 || a.ratio != 2)
             throw std::invalid_argument(name + " AMR requires amr.levels<=1 and amr.ratio=2");
     } else if (volumeMomentFV(name) || exchangeSlab(name) || marshakSlab(name) || literatureFV(name)) {
+#ifdef OCTOII_CUDA
+        if (name != "radiation_m1") requireCpu(name);
+#else
         requireCpu(name);
+#endif
         if (options.checkpoint.interval != 0 && options.checkpoint.interval != Options::Checkpoint{}.interval)
             throw std::invalid_argument(name + " AMR does not support periodic checkpoints");
         if (exchangeSlab(name) && options.radiation.grouped())

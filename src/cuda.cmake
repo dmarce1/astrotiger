@@ -15,6 +15,13 @@ if(TARGET ${OCTOII_LOCAL_FFTW})
 endif()
 target_include_directories(astro_cuda PUBLIC ${PROJECT_SOURCE_DIR}/include)
 set_target_properties(astro_cuda PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
+target_sources(astro_cuda PRIVATE src/cuda_radiation_exchange.cu)
+# The strict slab differential compares each stored double. Keep multiply and
+# add separate on both sides of the shared implicit solve.
+set_property(SOURCE src/cuda_radiation_exchange.cu APPEND PROPERTY COMPILE_OPTIONS
+  "$<$<CUDA_COMPILER_ID:NVIDIA>:--fmad=false;--ftz=false;--prec-div=true;--prec-sqrt=true>")
+set_property(SOURCE src/radiation.cpp APPEND PROPERTY COMPILE_OPTIONS
+  "$<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-ffp-contract=off>")
 target_compile_definitions(astro_cuda INTERFACE OCTOII_CUDA)
 set_property(SOURCE src/periodic_radiation.cpp src/amr_radiation_launch.cpp src/m2_transport.cpp src/cuda_radiation.cu
   APPEND PROPERTY COMPILE_DEFINITIONS
@@ -72,6 +79,7 @@ if(BUILD_TESTING)
     tests/test_cuda_mhd_subcycle.cpp tests/test_cuda_species.cpp tests/test_cuda_species_positivity.cpp
     src/periodic_radiation.cpp src/amr_radiation_launch.cpp src/m2_transport.cpp src/m3_slab.cpp src/m2_closure.cpp
     src/m3_closure.cpp src/m4_closure.cpp src/m4_slab.cpp src/constants.cpp src/opacities.cpp src/radiation.cpp src/random.cpp)
+  target_sources(cuda_tests PRIVATE tests/test_cuda_radiation_exchange.cpp)
   target_link_libraries(cuda_tests PRIVATE astro_cuda gravity amr_hydro amr_mhd
     GTest::gtest_main HPX::hpx grid_io ${OCTOII_STACKTRACE_LIBRARY})
   gtest_discover_tests(cuda_tests PROPERTIES ENVIRONMENT "APEX_DISABLE=1" RESOURCE_LOCK gpu)
