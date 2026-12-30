@@ -214,6 +214,44 @@ PacketWork veto(Checks &checks, PacketRestart &run, PacketPlacement const &place
     return w;
 }
 
+constexpr std::uint64_t idLimit = 1ULL << 32;
+
+void exhausted(Checks &checks, PacketRestart &run, PacketPlacement const &placement) {
+    auto const clock = run.clock;
+    auto const epoch = run.data.thermalSteps;
+    PacketWork w;
+    bool rejected = false;
+    try {
+        run.evolveTo(clock.steps + 1, placement, w);
+    } catch (std::overflow_error const &e) {
+        rejected = std::string_view(e.what()) == "MCFLD packet ID space exhausted";
+    } catch (std::exception const &) {
+        // Keep every owner in the test even if one reports the wrong failure.
+    }
+    checks.require(rejected && !w.passes && !w.retries && !w.substeps && !w.accepted &&
+        !w.regrids && run.clock == clock && run.data.nextID == idLimit &&
+        run.data.thermalSteps == epoch, "hard ID exhaustion before transport");
+}
+
+// Reach the boundary from a fresh run without manufacturing a cursor or
+// storing billions of rays. Sixteen dark intervals reserve 16 * 8^3 * 2^19 IDs.
+void darkLimit(Checks &checks, Config c) {
+    c.nx = c.ny = c.nz = 8;
+    c.packetsPerCell = 1u << 19;
+    c.materialOpacity.kramersCoefficient = KramersCoefficient{};
+    c.materialOpacity.scattering = MassOpacity{};
+    c.sphereLuminosity = Power{};
+    auto const mesh = LeafMesh::build(8, true, uniformlyRooted(8), c.maxCells);
+    auto const gas = initial(Leaf{});
+    auto run = PacketRestart::startThermal(c, mesh, dt, sustained::stripe,
+        [&](std::uint32_t) { return gas; });
+    PacketWork w;
+    run.evolveTo(16, sustained::stripe, w);
+    checks.require(run.data.state.census.empty() && run.data.nextID == idLimit &&
+        run.data.thermalSteps == 16 && w.substeps == 16 && !w.regrids, "dark ID reservations");
+    exhausted(checks, run, sustained::stripe);
+}
+
 // Escapes leave holes in the live IDs. A cold start on another owner
 // must issue new IDs above that range even with an empty console.
 void outflow(Checks &checks, Config c) {
@@ -222,38 +260,81 @@ void outflow(Checks &checks, Config c) {
     c.boundary = Boundary::outflow;
     c.packetsPerCell = 32;
     auto const root = LeafMesh::build(1, false, uniformlyRooted(1), c.maxCells);
-    auto const remote = [](Leaf const &) { return 1u; };
+    auto const site = unsigned(d::sites() - 1);
+    auto const remote = [site](Leaf const &) { return site; };
     auto const local = [](Leaf const &) { return 0u; };
     auto run = PacketRestart::startThermal(c, root, dt, remote,
         [&](std::uint32_t i) { return initial(root->leaves[i]); });
     PacketWork w;
     run.evolveTo(1, remote, w);
     auto const &state = run.data.state;
-    if (d::rank()) {
+    if (d::rank() == site) {
         Budget budget;
         budget.sum(state);
         checks.require(state.tally.escaped > Energy{} && !state.census.empty() &&
             state.census.size() < 32 && std::abs(budget.energy) < 1.e-14,
             "outflow loss, energy and sparse birth IDs");
     }
-    auto const file = path + ".escape";
+    auto const file = path + (d::sites() == 1 ? ".escape1" : ".escape");
     run.save(file);
     auto cold = PacketCheckpoint::load(file, c, local);
     cold.evolveTo(2, local, w);
     checks.require(cold.data.nextID == 64 && (d::rank() ||
         (!cold.data.state.census.empty() && cold.data.state.census.back().index >= 32)),
         "escape cursor survives placement change");
-    auto const before = cold.data.state;
-    if (d::rank()) cold.data.nextID += 7 * 32;
-    checks.rejects([&] { cold.evolveTo(3, local, w); }, "differing cursor vote");
-    cold.data.nextID = 1ULL << 32;
-    checks.rejects([&] { cold.evolveTo(3, local, w); }, "exhausted birth IDs");
-    checks.require(cold.clock.steps == 2 && sameState(before, cold.data.state),
-        "unissued histories leave census intact");
-    cold.data.nextID = 64;
+    if (d::sites() > 1) {
+        auto const before = cold.data.state;
+        if (d::rank()) cold.data.nextID += 7 * 32;
+        checks.rejects([&] { cold.evolveTo(3, local, w); }, "differing cursor vote");
+        checks.require(cold.clock.steps == 2 && sameState(before, cold.data.state),
+            "unissued histories leave census intact");
+        cold.data.nextID = 64;
+    }
     cold.evolveTo(3, local, w);
     checks.require(cold.data.nextID == 96, "retry after cursor rejection");
-    checkpointConsole([&] { std::filesystem::remove(file); });
+
+    // Model a long one-leaf outflow with one full range left. Advance the
+    // clock and epoch together so checkEpoch accepts this sparse history.
+    // Use a short flight to retain the final seeded packet at census.
+    auto const endEpoch = idLimit / c.packetsPerCell;
+    cold.clock = {endEpoch - 1, double(endEpoch - 1) * dt, dt, make<Time>(0x1p-20)};
+    cold.data.thermalSteps = endEpoch - 1;
+    cold.data.nextID = idLimit - c.packetsPerCell;
+    cold.save(file);
+    auto last = PacketCheckpoint::load(file, c, remote);
+
+    // Veto the completed range at the resident vote, then retry it in place.
+    PacketWork vetoed;
+    checks.rejects([&] { last.evolveTo(endEpoch, remote, vetoed, 0); }, "last range veto");
+    checks.require(vetoed.substeps == 1 && !vetoed.accepted && last.clock == cold.clock &&
+        last.data.nextID == cold.data.nextID && last.data.thermalSteps == cold.data.thermalSteps,
+        "last range still available after veto");
+    PacketWork accepted;
+    last.evolveTo(endEpoch, remote, accepted);
+    auto const &rays = last.data.state.census;
+    checks.require(last.data.nextID == idLimit && last.data.thermalSteps == endEpoch &&
+        accepted.substeps == 1 && (d::rank() != site ||
+            (!rays.empty() && rays.back().index == UINT32_MAX)), "last legal thermal ID");
+
+    // Compare the full state, including random streams, with clean continuation
+    // from the original checkpoint under the same placement.
+    auto clean = PacketCheckpoint::load(file, c, remote);
+    PacketWork replay;
+    clean.evolveTo(endEpoch, remote, replay);
+    auto const copy = file + ".rejected";
+    clean.save(file);
+    last.save(copy);
+    checkpointConsole([&] {
+        checks.require(sameBytes(file, copy), "last range replay matches clean restart");
+    });
+    auto restored = PacketCheckpoint::load(file, c, local);
+    exhausted(checks, restored, local);
+    restored.save(copy);
+    checkpointConsole([&] {
+        checks.require(sameBytes(file, copy), "exhausted restart unchanged after veto");
+        std::filesystem::remove(copy);
+        std::filesystem::remove(file);
+    });
 }
 
 void checkTraffic(Checks &checks, PacketRestart const &run, PacketWork const &w,
@@ -379,7 +460,8 @@ void exercise(Checks &checks, std::string const &mode) {
             start.momentum[a] += (ref.cellVolume(i) * g.momentum[a]).value();
     }
     if (!cold) {
-        if (writer) outflow(checks, c);
+        if (d::sites() == 1) darkLimit(checks, c);
+        if (writer || d::sites() == 1) outflow(checks, c);
         // Keep the more sensitive marker setting that exposed a different
         // source random stream even when the global energy ledger closed.
         auto sensitive = c;
