@@ -27,6 +27,13 @@ ctest --test-dir build --output-on-failure
 ctest --test-dir build -R '^Dg' --output-on-failure
 ```
 
+On systems with `/var/tmp`, Make and Ninja builds use it for compiler
+temporaries when `TMPDIR` is unset or points to `/tmp` or `/var/tmp` at first
+configuration. Other settings, such as job-specific scratch, stay under
+environment control. Pass `-DOCTOII_COMPILER_TMPDIR=/path/to/scratch` to
+select an existing directory or `-DOCTOII_COMPILER_TMPDIR=` to inherit
+the environment. The build directory stays in place.
+
 For optional GPU builds, solver coverage and CPU comparison tests, see
 [CUDA solvers](CUDA.md). See [local and Slurm launches](docs/cuda_localities.md) for HPX placement per GPU.
 
