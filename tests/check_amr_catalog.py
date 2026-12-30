@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+import amr_catalog_optics
 import amr_catalog_radial
 import amr_catalog_walls
 
@@ -835,7 +836,7 @@ def check_volume_moments(records):
             check_volume_moment(records, prefix, degree)
     check_volume_moment(records, "emitting_sphere", 4)
     check_volume_moment(records, "point_source", 4)
-    for name in ("line_source_m1", "line_source_m4", "crossing_beams_3d_m1"):
+    for name in ("crossing_beams_3d_m1", "single_shadow_3d_m3", "double_shadow_3d_m4"):
         check(not records[name]["distributed_amr"], f"Unexpected AMR route for {name}")
 
 
@@ -912,6 +913,7 @@ def main():
     check_equilibrium_sphere(records)
     check_advected_pulse(records)
     check_radiative_acoustic(records)
+    amr_catalog_optics.check_plane(records, invoke, check)
     amr_catalog_walls.check_slab(records, invoke, check)
     amr_catalog_radial.check_blast(records, invoke, check)
     for prefix in ("ensman_heating", "ensman_cooling"):
