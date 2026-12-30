@@ -89,7 +89,7 @@ def verify(data, records, invoke, check):
                                   "amr.layout": "octree", "amr.blockSize": 2, "run.finalTime": 0.001})
             check(f"problem={name} " in log and "width=8 order=1 " in log and
                   "amr dimensions=3 layout=octree " in log and "relative_l2=" in log, f"Lost MMS alias {name}")
-            fixed(name, "grid.order=1", **{"grid.order": 3})
+            fixed(name, "grid.order 1-4", **{"grid.order": 5})
             fixed(name, "Unsupported --run.mode=", **{"run.mode": name[4:]})
         for method, name in (("rk", "mms_coupled"), ("ader", "mms_hydro")):
             log = invoke("--run.problem=mms", "--grid.cellsPerAxis=8", "--grid.order=2",

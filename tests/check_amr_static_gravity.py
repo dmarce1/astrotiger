@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Independent mixed-leaf checks for the four static isolated gravity drivers.
 
-The adaptive solver prolongs the source onto a uniform 2W grid. Only the
-interior of the refined cube exposes that operator directly. Check it there
-and check analytic fields, source, traffic and integrals on the whole tiling.
-The two uniform controls are physically distinct (W solve vs 2W solve).
+Check analytic fields, source, traffic and integrals on the whole tiling.
+The auxiliary solver exposes the 2W stencil in the fine interior only.
+With --composite recover the full W plus refined block operator from leaf
+values and forces, including flux conservation at every interface.
 """
 
 import argparse
@@ -198,7 +198,7 @@ def reference(label, pos, h):
     return None, field
 
 
-def read_fields(paths, label, n, layout, refined, summary):
+def read_fields(paths, label, n, layout, refined, summary, composite):
     native = layout is None
     sites = len(paths)
     expected = FIELDS + ("" if native and label == "gravity" else "," + EXACT)
@@ -211,8 +211,10 @@ def read_fields(paths, label, n, layout, refined, summary):
     routes = set()
     remote = [0, 0]
     counts = [0, 0]
+    unit = 2 if composite else 1
+    groups = n//unit
     slabs = [owner for owner in range(sites)
-             for _ in range(n//sites + (owner < n % sites))]
+             for _ in range(unit*(groups//sites + (owner < groups % sites)))]
     for rank, path in enumerate(paths):
         with path.open(newline="") as stream:
             data = csv.reader(stream)
@@ -257,7 +259,7 @@ def read_fields(paths, label, n, layout, refined, summary):
     require(counts == [n**3 - refined*n**3//8, refined*n**3], f"missing leaves {counts}")
     if not native:
         checks = dict(width=n, localities=sites, dimensions=3, order=2, degree=DEGREE,
-                      auxiliary_width=2*n, finest_level=int(refined), patches=len(owners),
+                      auxiliary_width=0 if composite else 2*n, finest_level=int(refined), patches=len(owners),
                       cells=sum(counts), coarse_cells=counts[0], fine_cells=counts[1],
                       remote_coarse=remote[0], remote_source=sum(remote), remote_field=sum(remote),
                       transfer_bytes=40*sum(remote), transfer_packets=2*len(routes))
@@ -265,7 +267,7 @@ def read_fields(paths, label, n, layout, refined, summary):
             require(int(summary[key]) == value, f"{label} {key} got {summary[key]}, expected {value}")
         require(len(owners) == (sum(counts)//64 if layout == "octree" else 64), "layout")
         require((summary["layout"], summary["mode"], summary["solver"], summary["field"]) ==
-                (layout, "multipole", "multigrid", "auxiliary"), "wrong solve path")
+                (layout, "multipole", "multigrid", "composite" if composite else "auxiliary"), "wrong solve path")
         close(summary["G"], 1., "G")
         if label == "gravity":
             close(summary["target_mass"], MASS, "target_mass")
@@ -310,6 +312,59 @@ def check_stencil(data, n):
     require(residual < 1.e-8 and math.sqrt(grad/norm) < 2.e-11,
             f"fine operator mismatch {residual} {math.sqrt(grad/norm)}")
     return residual
+
+
+def check_composite(data, n):
+    """Recover missing normal samples from forces, independently of the
+    solver's interpolation. Use these to test the *unrestricted* equations
+    and balance the four measured subface fluxes against each coarse face.
+    Include all exterior faces and edges and both signs of every axis.
+    """
+    jumps = {}
+    residual = rhs = dg = g2 = 0.
+    cut = n//4
+    steps = (STRIDE*n*n, STRIDE*n, STRIDE)
+    for level in (0, 1):
+        h = 1./(n << level)
+        for x in product(range(n), repeat=3):
+            def covered(y):
+                return not level and all(cut <= a < 3*cut for a in y)
+            if covered(x):
+                continue
+            p = level*n**3*STRIDE + sum(a*b for a, b in zip(x, steps))
+            center = data[p+1]
+            lap = 0.
+            for d, step in enumerate(steps):
+                g = data[p+2+d]
+                values = []
+                for sign in (-1, 1):
+                    y = list(x)
+                    y[d] += sign
+                    outside = not 0 <= y[d] < n
+                    if outside or covered(y):
+                        # g = -(phi_plus-phi_minus)/(2h).
+                        neighbor = data[p+1-sign*step] - sign*2*h*g
+                        if level or not outside:
+                            parent = [cut+a//2 for a in x] if level else y
+                            key = (d, sign if level else -sign, *parent)
+                            jumps.setdefault(key, []).append((level, (neighbor-center)*h))
+                    else:
+                        neighbor = data[p+1+sign*step]
+                    values.append(neighbor)
+                    lap += neighbor - center
+                dg += ((values[0]-values[1])/(2*h)-g)**2
+                g2 += g*g
+            f = 4*math.pi*data[p]
+            residual += (lap/h**2-f)**2*h**3
+            rhs += f*f*h**3
+    require(len(jumps) == 6*(n//2)**2, "missing composite interface")
+    for key, faces in jumps.items():
+        require(len(faces) == 5 and sum(l for l, _ in faces) == 4, f"bad face {key}")
+        require(abs(math.fsum(v for _, v in faces)) < 2.e-12/n, f"flux mismatch {key}")
+    require(rhs > 0 and g2 > 0, "vanishing source or force")
+    error = math.sqrt(residual/rhs)
+    require(error < 4.e-11 and math.sqrt(dg/g2) < 1.e-12, f"composite defect {error}")
+    return error
 
 
 def check_restriction(uniform, mixed, n):
@@ -457,6 +512,8 @@ def check_case(args, root, case):
         if case == "gravity":
             options["initial.totalMass"] = MASS
         if not native:
+            if args.composite:
+                options["run.mode"] = "composite"
             options.update({"amr.levels": 1, "amr.ratio": 2, "amr.layout": layout,
                             "amr.threshold": .5 if refined else 2, "amr.partition": "level",
                             "amr.subcycle": "false", "amr.regridInterval": 0})
@@ -496,13 +553,13 @@ def check_case(args, root, case):
             require(files.issuperset(paths), f"{name} missing {set(paths)-files}")
             files.difference_update(paths)
             summary = rows[label]
-            data = read_fields(paths, label, n, layout, refined, summary)
+            data = read_fields(paths, label, n, layout, refined, summary, args.composite)
             if name in ("native", "native2", "uniform", "patch1", "refine"):
                 errors = physics(label, data, n, refined, native, summary)
-                if name == "uniform" and case == "gravity_prism":
+                if not args.composite and name == "uniform" and case == "gravity_prism":
                     uniform[label] = data
                 if name == "patch1":
-                    if case == "gravity_prism":
+                    if not args.composite and case == "gravity_prism":
                         check_restriction(uniform.pop(label), data, n)
                     baseline[label] = data
             else:
@@ -518,6 +575,8 @@ def check_case(args, root, case):
                         close(summary[key], float(value), key, floor=5.e-10)
                 errors = tuple(float(summary[k+"_relative_l2"]) for k in ("phi", "g"))
             defect = check_stencil(data, n) if refined else None
+            if args.composite and refined:
+                print(label, name, "composite_defect", check_composite(data, n), flush=True)
             print(label, name, "L2", *errors, "fine_defect", defect, "residual", summary["residual"],
                   "mass", summary.get("mass"), "remote", summary.get("remote_source"),
                   "bytes", summary.get("transfer_bytes"), "packets", summary.get("transfer_packets"),
@@ -569,6 +628,7 @@ def main():
     parser.add_argument("--launcher", required=True)
     parser.add_argument("--three", required=True)
     parser.add_argument("--case", choices=CASES)
+    parser.add_argument("--composite", action="store_true")
     parser.add_argument("--artifacts", type=Path)
     args = parser.parse_args()
 

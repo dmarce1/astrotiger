@@ -92,7 +92,9 @@ inline void checkBenchmark(std::string const &name, Options const &options) {
         throw std::invalid_argument(name + " AMR requires default radiation settings");
     Mesh const mesh = benchmarkMesh(name);
     int const width = g.cellsPerAxis ? g.cellsPerAxis : mesh.width;
-    if (g.order && g.order != mesh.order)
+    if (mms && (g.order < 0 || g.order > 4))
+        throw std::invalid_argument(name + " AMR requires grid.order 1-4");
+    if (!mms && g.order && g.order != mesh.order)
         throw std::invalid_argument(name + " AMR requires grid.order=" + std::to_string(mesh.order));
     int const block = a.blockSize;
     if (block < 2 || block % 2 || width % block || (!burn && block > 4))
@@ -123,8 +125,8 @@ inline void checkBenchmark(std::string const &name, Options const &options) {
             !(options.initial.totalMass > 0 && std::isfinite(options.initial.totalMass)))
             throw std::invalid_argument("dark_matter AMR requires positive bounded particleCount and totalMass");
     } else if (isolated) {
-        if ((!mode.empty() && mode != "multipole") || options.run.finalTime != 0)
-            throw std::invalid_argument(name + " AMR requires multipole mode and no final time");
+        if ((!mode.empty() && mode != "multipole" && mode != "composite") || options.run.finalTime != 0)
+            throw std::invalid_argument(name + " AMR requires multipole mode (or composite) and no final time");
         if (!std::has_single_bit(unsigned(width)) || width < 16 || width > 128)
             throw std::invalid_argument(name + " AMR requires a power-of-two width in [16,128]");
         if (name == "gravity" && !(options.initial.totalMass > 0 && std::isfinite(options.initial.totalMass)))
