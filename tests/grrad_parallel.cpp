@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -9,6 +10,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <hpx/hpx.hpp>
@@ -53,9 +55,66 @@ void compare(Parallel const &p, std::span<double const> actual, std::vector<doub
     });
 }
 
+void channels(Parallel const &p) {
+    auto const me = p.rank(), n = p.sites();
+    auto const left = (me + n - 1) % n, right = (me + 1) % n;
+    bool rejected = false;
+    try {
+        Parallel const emptySlab({n - 1, 1, 1}, true, false);
+    } catch (std::invalid_argument const &) {
+        rejected = true;
+    }
+    bool correct = true;
+    for (std::size_t round = 0; round < 64; ++round) {
+        if (round % 7 == 0 && me == round % n) {
+            hpx::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        // Vary the length without any votes between exchanges.
+        auto const width = round % 5 == 0 ? 0 : round % 3 == 0 ? 4096 : round;
+        auto const value = [&](std::size_t rank, std::size_t index) {
+            return double(10000 * (n * round + rank) + index);
+        };
+        std::vector<double> data(2 * width);
+        for (std::size_t i = 0; i < data.size(); ++i) data[i] = value(me, i);
+        auto const got = p.faces(std::move(data));
+        correct &= got.size() == 2 * width;
+        for (std::size_t i = 0; correct && i < width; ++i) {
+            correct &= got[i] == value(left, width + i) && got[width + i] == value(right, i);
+        }
+    }
+    bool failed = false;
+    try {
+        // A failed search still exchanges a placeholder before the product vote.
+        p.faces({double(me), double(me)});
+        p.checked([&] {
+            if (me == 0) throw std::runtime_error("failed search");
+        });
+    } catch (std::runtime_error const &) {
+        failed = true;
+    }
+    auto const retry = p.faces({1., 2., 3., 4.});
+    p.checked([&] {
+        if (!rejected || !correct || !failed || retry != std::vector<double>{3., 4., 1., 2.}) {
+            throw std::runtime_error("GR halo order or recovery");
+        }
+        auto const cells = p.shape()[0];
+        if (p.packetOwner(-.125) != p.owner(7 * cells / 8) ||
+            p.packetOwner(1.25) != p.owner(cells / 4) || p.packetOwner(1.) != 0) {
+            throw std::runtime_error("GR periodic packet owner");
+        }
+        try {
+            p.packetOwner(std::numeric_limits<double>::quiet_NaN());
+        } catch (std::invalid_argument const &) {
+            return;
+        }
+        throw std::runtime_error("GR packet accepted NaN");
+    });
+}
+
 void operators(bool gpu) {
     Shape const shape{5, 2, 2};
     Parallel const p(shape, true, gpu);
+    channels(p);
     Vec const dx{0.2, 0.5, 0.5};
     std::array<radiation::FrequencyGroup, 2> const groups{{
         {1, 0, 0}, {std::numeric_limits<double>::infinity(), 0, 0}}};
@@ -166,7 +225,7 @@ void profiles(bool distributed, bool cuda) {
         for (int i = 0; i <= 8; ++i) modes.push_back(prefix + "p" + std::to_string(i));
     }
     for (auto const &mode : modes) {
-        double const stop = mode == "packet" ? .8 : mode == "mcfld" ? .25 : .05;
+        double const stop = mode == "packet" ? 2. : mode == "mcfld" ? .25 : .05;
         std::ostringstream log, reference, actual, repeat;
         if (mode == "mcfld" && distributed) {
             runParallel(mode, 9, stop, log, &reference, true, false);

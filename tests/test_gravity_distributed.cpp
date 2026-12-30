@@ -57,11 +57,14 @@ void fields(int dimensions, int order, Boundary boundary, int n = 8, Method meth
     std::vector<double> initial;
     double mean = 0;
     bool saved = false;
+    auto const density = [](std::size_t i) {
+        return 1.125 + 0.25 * std::cos(0.125 * i) + 0.125 * std::sin(0.75 * i);
+    };
     for (int pass : {0, 1, 2, 3, 0}) {
         auto source = serial.scalarSource();
         for (std::size_t i = 0; i < source.size(); ++i) {
             if (pass == 0)
-                source[i] = 1.125 + 0.25 * std::cos(0.125 * i) + 0.125 * std::sin(0.75 * i);
+                source[i] = density(i);
             else if (pass == 1)
                 source[i] = i == std::size_t(n - 1) ? 1. : 0.;
             else
@@ -117,6 +120,24 @@ void fields(int dimensions, int order, Boundary boundary, int n = 8, Method meth
         rejected = true;
     }
     check(rejected, "Nonfinite source on one owner must fail on all");
+
+    // Reuse the same plan after rejection. Alternate the two-remap grid
+    // solve with a one-remap correction, with no test vote between them.
+    if (method == Method::p3m && boundary == Boundary::periodic && order == 2) {
+        for (int pass = 0; pass < 6; ++pass) {
+            for (std::size_t j = 0; j < rho.size(); ++j) {
+                auto const i = std::size_t(first) * n * nz + j;
+                rho[j] = pass % 2 ? density(i) : double(i == std::size_t(pass));
+            }
+            if (pass % 2) {
+                slab.solve();
+                ok &= slab.background() == mean && std::ranges::equal(slab.potentialSlab(), initial);
+            } else {
+                slab.solveP3mCorrection();
+            }
+        }
+        check(ok, "Stale distributed P3M remap after retry");
+    }
 }
 
 // Exercise the opt-in periodic tree independently of the exact serial

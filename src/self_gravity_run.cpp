@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "binary_components.hpp"
+#include "binary_rotation.hpp"
 #include "euler_state.hpp"
 #include "gravity.hpp"
 #include "literature_gravity.hpp"
@@ -134,6 +135,7 @@ namespace {
 
     struct Budget {
         double mass = 0, energy = 0, angular = 0, work = 0, torque = 0, repair = 0;
+        double frameWork = 0;
     };
 
     struct Evolution {
@@ -355,10 +357,24 @@ namespace {
 
         struct Integrated {
             double mass = 0, kinetic = 0, thermal = 0, binding = 0, rotation = 0;
+            double speed = 0;
             Vec momentum{};
             double shockRadius = 0;
             double peak = 0, center = 0, separation = 0, orbital = 0;
             double omega = 0, outsideMass = 0, outsideAngular = 0, gridAngular = 0;
+            void addGas(Gas const &cell, double dv, bool advancing) {
+                double const k = 0.5 * dv * norm2(cell.getMomentum()) / cell[3];
+                kinetic += k;
+                thermal += dv * cell[4] - k;
+                for (int d = 0; d < 3; ++d)
+                    momentum[d] += dv * cell[d];
+                if (advancing) {
+                    double const normal =
+                        std::max({std::abs(cell[0]), std::abs(cell[1]), std::abs(cell[2])});
+                    speed = std::max(speed,
+                        normal / cell[3] + std::sqrt(gammaGas * cell.getPressure() / cell[3]));
+                }
+            }
             double angular() const {
                 return gridAngular;
             }
@@ -368,7 +384,7 @@ namespace {
             }
         };
 
-        Integrated measure() {
+        Integrated measureGrid(bool advancing) {
             Integrated total;
             components::Pair seed{};
             Vec barycenter{};
@@ -378,17 +394,12 @@ namespace {
                 auto const& cell = u[p];
                 auto x = mesh.point(i, j, k);
                 double const m = dv * cell[3];
-                double const kinetic = 0.5 * dv * norm2(cell.getMomentum()) / cell[3];
                 total.mass += m;
-                total.kinetic += kinetic;
-                total.thermal += dv * cell[4] - kinetic;
                 total.binding += 0.5 * m * solver.potential(i, j, k);
                 total.peak = std::max(total.peak, cell[3]);
                 double const radius2 = norm2(x);
                 if (radius2 < h * h)
                     total.center += cell[3] / 8;
-                for (int d = 0; d < 3; ++d)
-                    total.momentum[d] += dv * cell[d];
                 if (evrard) {
                     double const r = std::sqrt(radius2);
                     int const b = int(r / h);
@@ -398,9 +409,10 @@ namespace {
                             radialMomentum[b] += dv * cell[d] * x[d] / r;
                     }
                 }
-                if (!binary)
+                if (!binary) {
+                    total.addGas(cell, dv, advancing);
                     return;
-                total.rotation += m * frame.centrifugal(x);
+                }
                 x[0] -= frame.axis;
                 Vec const momentum = inertialMomentum(cell, x, m);
                 total.gridAngular += components::crossZ(x, momentum);
@@ -455,14 +467,30 @@ namespace {
             return total;
         }
 
-        double step() const {
-            double speed = 0;
-            for (auto const& cell : u) {
-                double const normal =
-                    std::max({std::abs(cell[0]), std::abs(cell[1]), std::abs(cell[2])});
-                speed = std::max(
-                    speed, normal / cell[3] + std::sqrt(gammaGas * cell.getPressure() / cell[3]));
-            }
+        // The stellar velocities and angular momentum must be measured
+        // before we change the frame. Fuse that change and the remaining
+        // integrals with the CFL sweep. All retries use the same frame.
+        Integrated measureAndTrack(double time, double end) {
+            Integrated total = measureGrid(time < end);
+            if (!binary)
+                return total;
+
+            FrameChange const change(frame.omega, total.separation,
+                time == 0 ? frame.omega : total.omega);
+            frame.omega = change.omega;
+            budget.frameWork += change.work(total.gridAngular);
+            mesh.each([&](std::size_t p, int i, int j, int k) {
+                auto const x = mesh.point(i, j, k);
+                auto &cell = u[p];
+                if (change.delta != 0)
+                    change.apply(cell, x[0] - frame.axis, x[1]);
+                total.rotation += dv * cell[3] * frame.centrifugal(x);
+                total.addGas(cell, dv, time < end);
+            });
+            return total;
+        }
+
+        double step(double speed) const {
             // In particular, a cloud initially at rest can fall through
             // many zones in one acoustic step (Bryan et al. Eq. 91).
             if (!periodic && !binary) {
@@ -484,10 +512,10 @@ namespace {
                     donorFraction[p] = mesh.point(i, 0, 0)[0] > frame.l1;
                 });
             }
-            Integrated const start = measure();
+            budget = {};
+            Integrated const start = measureAndTrack(0, end);
             if (binary && !start.separation)
                 throw std::runtime_error("Could not identify both initial stars");
-            budget = {};
             std::ofstream history;
             if (run.output && !control) {
                 history.exceptions(std::ios::badbit | std::ios::failbit);
@@ -498,16 +526,18 @@ namespace {
                     history << ",compression_radius";
                 if (binary)
                     history << ",separation,accretor_mass,donor_mass,spin_a,spin_d,J_out,dJ_drive,"
-                               "work_drive,J_orb,J_total,J_defect,omega_orb,outside_mass,J_outside";
+                               "work_drive,J_orb,J_total,J_defect,omega_orb,outside_mass,J_outside"
+                               ",omega_frame,work_frame";
                 history << '\n' << std::setprecision(17);
             }
             int steps = 0;
-            double maxEnergy = 0, maxDensity = 0, peakTime = 0, time = 0;
+            double energyDrift = 0, maxEnergy = 0, maxDensity = 0, peakTime = 0, time = 0;
             Integrated current;
             while (true) {
-                current = steps ? measure() : start;
-                double const defect =
-                    current.total() - start.total() + budget.energy - budget.work - budget.repair;
+                current = steps ? measureAndTrack(time, end) : start;
+                energyDrift = current.total() - start.total() + budget.energy - budget.work -
+                    budget.frameWork;
+                double const defect = energyDrift - budget.repair;
                 maxEnergy = std::max(maxEnergy, std::abs(defect));
                 if (current.center > maxDensity) {
                     maxDensity = current.center;
@@ -517,7 +547,7 @@ namespace {
                     history << time / period << ',' << current.mass << ',' << current.kinetic << ','
                             << current.thermal << ',' << current.binding << ',' << current.rotation
                             << ',' << budget.mass << ',' << budget.energy << ',' << budget.repair
-                            << ',' << defect << ',' << defect + budget.repair;
+                            << ',' << defect << ',' << energyDrift;
                     for (double v : current.momentum)
                         history << ',' << v;
                     history << ',' << current.peak << ',' << current.center;
@@ -532,14 +562,15 @@ namespace {
                                 << current.angular() + budget.angular - start.angular() -
                                 budget.torque
                                 << ',' << current.omega << ',' << current.outsideMass << ','
-                                << current.outsideAngular;
+                                << current.outsideAngular << ',' << frame.omega << ','
+                                << budget.frameWork;
                     history << '\n';
                 }
                 if (time >= end)
                     break;
                 bool const drive = driven && time < 2.7 * period;
                 double const stop = drive ? std::min(end, 2.7 * period) : end;
-                double dt = std::min(step(), stop - time);
+                double dt = std::min(step(current.speed), stop - time);
                 double const drag = drive ? -0.01 / period : 0.;
                 Budget const saved = budget;
                 for (int retry = 0;; ++retry) {
@@ -577,8 +608,7 @@ namespace {
                         "energy_repair=%.9g energy_drift=%.9g rho_center=%.9g",
                 steps, current.mass, budget.mass, massError, maxEnergy / scale,
                 budget.repair / scale,
-                (current.total() - start.total() + budget.energy - budget.work) / scale,
-                current.center);
+                energyDrift / scale, current.center);
             if (!(massError < 1.e-8 && maxEnergy < 1.e-6 * scale))
                 throw std::runtime_error("Euler-Poisson mass or energy budget failed");
             if (periodic) {
@@ -590,12 +620,14 @@ namespace {
                 std::printf(
                     " preflight=%d separation=%.9g spin_a=%.9g spin_d=%.9g "
                     "donor_loss=%.9g J_out=%.9g dJ_drive=%.9g J_orb=%.9g J_relative_defect=%.9g "
-                    "omega_orb=%.9g outside_mass=%.9g J_outside=%.9g",
+                    "omega_orb=%.9g outside_mass=%.9g J_outside=%.9g "
+                    "omega_frame=%.9g work_frame=%.9g",
                     control, current.separation, current.spin[0], current.spin[1],
                     start.starMass[1] - current.starMass[1], budget.angular, budget.torque,
                     current.orbital,
                     (current.angular() + budget.angular - start.angular() - budget.torque) /
-                        start.angular(), current.omega, current.outsideMass, current.outsideAngular);
+                        start.angular(), current.omega, current.outsideMass, current.outsideAngular,
+                    frame.omega, budget.frameWork);
                 if (control &&
                     !(std::abs(current.separation / start.separation - 1) < 0.05 &&
                         std::abs(current.starMass[1] / start.starMass[1] - 1) < 0.05))
@@ -836,7 +868,9 @@ void runSelfGravity(Run const& run) {
     Evolution simulation(run);
     if (driven) {
         auto const initial = simulation.u;
+        double const initialOmega = simulation.frame.omega;
         simulation.evolve(0.01, false, true);
+        simulation.frame.omega = initialOmega;
         simulation.u = initial;
         simulation.field(initial);
     }

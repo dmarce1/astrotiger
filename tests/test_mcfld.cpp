@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 
 #include "../src/mcfld/distribution.hpp"
+#include "../src/mcfld/p1_interface.hpp"
 #include "../src/mcfld/radiation_detail.hpp"
 #include "mcfld/core.hpp"
 
@@ -301,8 +302,9 @@ TEST(Mcfld, HybridSlabConservesPacketAndDiffusionEnergy) {
     EXPECT_EQ(diagnostics.escapedRadiation.value(), 0.);
 }
 
-TEST(Mcfld, LeakageUsesTimeRemainingAfterPacketArrival) {
+void checkTimedLeakage(bool p1) {
     auto config = benchmark(2);
+    config.p1Interface = p1;
     config.packetsPerCell = 1;
     config.seed = 24;    // The initial ray reaches the internal x face first at t ~ 0.02783 s.
     for (double const remaining : {0., .04, .12}) {
@@ -323,15 +325,31 @@ TEST(Mcfld, LeakageUsesTimeRemainingAfterPacketArrival) {
         double const accepted = .5 * 8. / 13.;
         double const rate = 4. / 13.;
         double const leaked = accepted * rate * remaining / (1. + .5 * rate * dt.value());
-        EXPECT_NEAR(diagnostics.mcToDiffusion / joule, accepted, 2.e-12);
-        EXPECT_NEAR(diagnostics.diffusionToMc / joule, leaked, 2.e-12);
+        // P1 tallies the entire incident ray and emits the return current
+        // with the source. The net transfer retains the arrival-time moment.
+        if (p1 && remaining == 0.) {
+            ASSERT_EQ(radiation.packets().size(), 1u);
+            EXPECT_NEAR(radiation.packets().front().position[0] / grid.h[0], 1., 1.e-14);
+        }
+        double const returned = p1 ? .5 - accepted : 0.;
+        EXPECT_NEAR(diagnostics.mcToDiffusion / joule, accepted + returned, 2.e-12);
+        EXPECT_NEAR(diagnostics.diffusionToMc / joule, leaked + returned, 2.e-12);
         EXPECT_NEAR(grid.radiation[1] * grid.volume / joule, accepted - leaked, 2.e-11);
         EXPECT_NEAR(totalEnergy(grid) / joule, 1.5, 2.e-11);
     }
 }
 
-TEST(Mcfld, MovingHybridCouplesGasAndPacketMomentum) {
+TEST(Mcfld, LeakageUsesTimeRemainingAfterPacketArrival) {
+    checkTimedLeakage(false);
+}
+
+TEST(Mcfld, P1LeakageUsesTimeRemainingAfterPacketArrival) {
+    checkTimedLeakage(true);
+}
+
+void checkMovingHybrid(bool p1) {
     auto config = benchmark(4);
+    config.p1Interface = p1;
     config.boundary = Boundary::periodic;
     config.hydro = true;
     config.packetsPerCell = 256;
@@ -377,13 +395,22 @@ TEST(Mcfld, MovingHybridCouplesGasAndPacketMomentum) {
     EXPECT_EQ(diagnostics.externalWork.value(), 0.);
 }
 
-TEST(Mcfld, EmbeddedPlaneLeaksIntoSameCellStreamingFragment) {
+TEST(Mcfld, MovingHybridCouplesGasAndPacketMomentum) {
+    checkMovingHybrid(false);
+}
+
+TEST(Mcfld, P1MovingHybridCouplesGasAndPacketMomentum) {
+    checkMovingHybrid(true);
+}
+
+void checkEmbeddedPlane(bool p1, double threshold = 12.) {
     auto config = benchmark(5, 10.);
+    config.p1Interface = p1;
     config.problem = "sphere";
     config.sphereLuminosity = Power{};
     config.length = 5. * metre;
     config.subcellInterface = true;
-    config.diffusionThreshold = 12.;
+    config.diffusionThreshold = threshold;
     config.packetsPerCell = 16;
     config.materialOpacity.model = OpacityModel::kramers;
     config.materialOpacity.kramersCoefficient = KramersCoefficient{};
@@ -395,10 +422,15 @@ TEST(Mcfld, EmbeddedPlaneLeaksIntoSameCellStreamingFragment) {
     }
     Radiation radiation(config);
     radiation.initialize(grid);
+    if (!p1 && threshold > 12.) {
+        EXPECT_FALSE(grid.diffusion[2]);
+        return;
+    }
+    double const fraction = .5 - (threshold - 12.) / 4.;
     ASSERT_TRUE(grid.diffusionRegion[2].cut);
-    EXPECT_NEAR(diffusionFraction(grid, 2), .5, 2.e-14);
+    EXPECT_NEAR(diffusionFraction(grid, 2), fraction, 2.e-14);
     EXPECT_NEAR(grid.radiation[2] / energyDensity, 1., 2.e-14);
-    EXPECT_NEAR(radiationEnergyAverage(grid, 2) / energyDensity, .5, 2.e-14);
+    EXPECT_NEAR(radiationEnergyAverage(grid, 2) / energyDensity, fraction, 2.e-14);
     ASSERT_TRUE(radiation.packets().empty());
 
     auto const initial = totalEnergy(grid);
@@ -413,6 +445,195 @@ TEST(Mcfld, EmbeddedPlaneLeaksIntoSameCellStreamingFragment) {
     EXPECT_TRUE(sameCell);
     EXPECT_GT(diagnostics.diffusionToMc.value(), 0.);
     EXPECT_NEAR((totalEnergy(grid) + diagnostics.externalWork - initial) / joule, 0., 2.e-10);
+}
+
+TEST(Mcfld, EmbeddedPlaneLeaksIntoSameCellStreamingFragment) {
+    checkEmbeddedPlane(false);
+}
+
+TEST(Mcfld, P1EmbeddedPlaneLeaksIntoSameCellStreamingFragment) {
+    checkEmbeddedPlane(true);
+}
+
+TEST(Mcfld, ThinFragmentCanEmitWithoutAPacketSplit) {
+    // Five percent of one cell, centroid-to-interface depth about .346.
+    checkEmbeddedPlane(false, 13.8);
+    checkEmbeddedPlane(true, 13.8);
+}
+
+TEST(Mcfld, P1MidpointSlabMatchesSplitCurrentWithoutReflection) {
+    for (bool const p1 : {false, true}) {
+        SCOPED_TRACE(p1);
+        auto c = benchmark(2);
+        c.p1Interface = p1;
+        c.packetsPerCell = 1;
+        c.seed = 24;
+        Grid grid(c);
+        setCell(grid, 0, .01, 0., 0.);
+        setCell(grid, 1, 1., 0., 6.);
+        Radiation radiation(c);
+        radiation.initialize(grid);
+        auto const initial = totalEnergy(grid);
+        auto const gas = grid.gas;
+        ASSERT_EQ(radiation.packets().size(), 1u);
+        auto const ray = radiation.packets().front();
+        ASSERT_GT(ray.direction[0], 0.);
+        auto const dt = 2. * (grid.h[0] - ray.position[0]) / (c.lightSpeed * ray.direction[0]);
+        ASSERT_LT(c.lightSpeed * dt, grid.h[0]);
+        Diagnostics d;
+        radiation.step(grid, dt, d);
+        ASSERT_EQ(d.radiationRetries, 0);
+        // tau_cell=3, p=8/13, q/dx=4/13 per second. The incident packet
+        // reaches the face halfway through the centered step.
+        double const incident = ray.energy / joule;
+        double const accepted = incident * 8. / 13.;
+        double const rate = dt.value() * 4. / 13.;
+        double const emitted = rate * (.5 + .5 * accepted) / (1. + .5 * rate);
+        double const net = accepted - emitted;
+        double const converted = p1 ? incident : accepted;
+        EXPECT_NEAR(d.mcToDiffusion / joule, converted, 2.e-12);
+        EXPECT_NEAR(d.diffusionToMc / joule, converted - net, 2.e-12);
+        EXPECT_NEAR(grid.radiation[1] * grid.volume / joule, .5 + net, 2.e-12);
+        EXPECT_NEAR((totalEnergy(grid) - initial) / joule, 0., 2.e-12);
+        EXPECT_TRUE(grid.gas == gas);
+        // Only the split mode retains the incident ray in addition to the new packet.
+        ASSERT_EQ(radiation.packets().size(), p1 ? 1u : 2u);
+        if (p1) {
+            EXPECT_NEAR(radiation.packets()[0].energy / joule, incident - net, 2.e-12);
+        }
+    }
+}
+
+TEST(Mcfld, P1OutgoingVacuumHalfRangeMoments) {
+    for (bool const p1 : {false, true}) {
+        SCOPED_TRACE(p1);
+        auto c = benchmark(2);
+        c.p1Interface = p1;
+        c.packetsPerCell = 8192;
+        Grid grid(c);
+        setCell(grid, 0, 0., 0., 0.);
+        setCell(grid, 1, 1., 0., 6.);
+        Radiation radiation(c);
+        radiation.initialize(grid);
+        Diagnostics d;
+        radiation.step(grid, make<Time>(.05), d);
+        ASSERT_EQ(radiation.packets().size(), c.packetsPerCell);
+        double first = 0., second = 0.;
+        for (auto const& packet : radiation.packets()) {
+            double const mu = -packet.direction[0];
+            ASSERT_GT(mu, 0.);
+            first += mu;
+            second += mu * mu;
+        }
+        // Vacuum gives F_n=cE_face/2. The outgoing current PDF is
+        // mu + 1.5 mu^2 for P1 and 2 mu for the legacy isotropic source.
+        EXPECT_NEAR(first / c.packetsPerCell, p1 ? 17. / 24. : 2. / 3., .015);
+        EXPECT_NEAR(second / c.packetsPerCell, p1 ? .55 : .5, .017);
+        EXPECT_EQ(d.mcToDiffusion, Energy{});
+        EXPECT_NEAR(totalEnergy(grid) / joule, 1.5, 2.e-11);
+    }
+}
+
+TEST(Mcfld, P1LeavesStreamingToStreamingCrossingUnchanged) {
+    auto c = benchmark(2);
+    c.p1Interface = true;
+    c.packetsPerCell = 1;
+    c.seed = 24;
+    Grid grid(c);
+    setCell(grid, 0, 1., 0., 0.);
+    setCell(grid, 1, 0., 0., 0.);
+    Radiation radiation(c);
+    radiation.initialize(grid);
+    ASSERT_EQ(radiation.packets().size(), 1u);
+    auto const ray = radiation.packets().front();
+    Diagnostics d;
+    radiation.step(grid, make<Time>(.04), d);
+    ASSERT_EQ(radiation.packets().size(), 1u);
+    auto const& after = radiation.packets().front();
+    EXPECT_EQ(after.cell, 1u);
+    EXPECT_EQ(after.energy, ray.energy);
+    EXPECT_EQ(after.randomState, ray.randomState);
+    EXPECT_EQ(after.direction[0], ray.direction[0]);
+    EXPECT_EQ(d.mcToDiffusion, Energy{});
+    EXPECT_EQ(d.diffusionToMc, Energy{});
+}
+
+TEST(Mcfld, P1ThinFaceBalancesAndRejectsNegativeIntensity) {
+    P1Currents currents;
+    auto const key = P1Currents::face(0, 0, 1, 1);
+    auto& record = currents.entries[key];
+    record.previous = joule;
+    record.previousMoment = .5 * joule;
+    Energy incident{};
+    double arrival = 0.;
+    // At equilibrium q E = p J_in even when p > 1.
+    auto const outward = currents.outgoing(key, 1.5 * joule, 1.5, incident, arrival);
+    EXPECT_EQ(outward, joule);
+    P1Emission const equilibrium(0, outward, incident, 1.5 * joule, arrival, {}, speed,
+        Vec3{1., 0., 0.});
+    EXPECT_DOUBLE_EQ(equilibrium.radial(.25), .25);
+    EXPECT_DOUBLE_EQ(equilibrium.remaining(.75), .75);
+    EXPECT_THROW(currents.outgoing(key, .4 * joule, 1.5, incident, arrival), KineticFace);
+    // Even a positive outgoing current can require negative intensity at mu=1.
+    EXPECT_THROW(P1Emission(0, .1 * joule, joule, .1 * joule, .5, {}, speed,
+        (Vec3{1., 0., 0.})), KineticFace);
+}
+
+TEST(Mcfld, P1InadmissibleCurrentRestoresTheIncidentHistory) {
+    auto c = benchmark(2);
+    c.p1Interface = true;
+    c.packetsPerCell = 1;
+    c.seed = 24;
+    Grid grid(c);
+    setCell(grid, 0, 1., 0., 0.);
+    setCell(grid, 1, 0., 0., 6.);
+    // The empty reservoir moves away at c/2. For an endpoint arrival,
+    // p > 1 and Q = 0, so the computed outgoing current is negative.
+    auto const u = .5 * speed;
+    grid.gas[1].momentum[0] = rho * u;
+    grid.gas[1].energy += .5 * rho * u * u;
+    Radiation radiation(c);
+    radiation.initialize(grid);
+    ASSERT_TRUE(grid.diffusion[1]);
+    ASSERT_EQ(radiation.packets().size(), 1u);
+    auto const ray = radiation.packets().front();
+    auto const initial = totalEnergy(grid);
+    auto const dt = (grid.h[0] - ray.position[0]) / (c.lightSpeed * ray.direction[0]);
+    Diagnostics d;
+    radiation.step(grid, dt, d);
+    EXPECT_FALSE(grid.diffusion[1]);
+    EXPECT_EQ(d.interfaceFallbackCells, 1u);
+    EXPECT_EQ(d.mcToDiffusion, Energy{});
+    EXPECT_EQ(d.diffusionToMc, Energy{});
+    ASSERT_EQ(radiation.packets().size(), 1u);
+    EXPECT_EQ(radiation.packets().front().energy, ray.energy);
+    EXPECT_NEAR((totalEnergy(grid) - initial) / joule, 0., 2.e-12);
+}
+
+TEST(Mcfld, P1AndSplitCpuPulseEnergyBudgets) {
+    for (bool const p1 : {false, true}) {
+        Config c;
+        c.nx = c.ny = c.nz = 4;
+        c.p1Interface = p1;
+        Grid grid(c);
+        initializeProblem(grid, c);
+        Radiation radiation(c);
+        Diagnostics d;
+        radiation.initialize(grid, &d);
+        auto const initial = totalEnergy(grid);
+        for (int step = 0; step < 2; ++step)
+            advanceStep(grid, radiation, c, .02 * (c.length / c.lightSpeed), d);
+        EXPECT_GT(d.mcToDiffusion.value(), 0.);
+        EXPECT_GT(d.diffusionToMc.value(), 0.);
+        EXPECT_NEAR((totalEnergy(grid) - initial) / initial, 0., 1.e-12);
+        auto const prefix = std::string(p1 ? "p1_" : "split_");
+        RecordProperty(prefix + "packets", int(radiation.packets().size()));
+        RecordProperty(prefix + "crossings", int(d.crossings));
+        RecordProperty(prefix + "incoming_erg", std::to_string(d.mcToDiffusion.value()));
+        RecordProperty(prefix + "outgoing_erg", std::to_string(d.diffusionToMc.value()));
+        RecordProperty(prefix + "net_erg",
+            std::to_string((d.mcToDiffusion - d.diffusionToMc).value()));
+    }
 }
 
 TEST(Mcfld, MatchesOriginalCpuInterface) {

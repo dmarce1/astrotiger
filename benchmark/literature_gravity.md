@@ -129,6 +129,26 @@ step in `NAME_history.csv`. Disable both with `--output.enabled=false`.
   A comparison of merger histories requires a much finer mesh and a longer
   integration.
 
+### Tracking the orbital period
+
+After each accepted step, the mesh rotates at the measured orbital
+frequency of the two stars (see below). The axis stays at its SCF location.
+If the two stars can no longer be identified, the frame keeps its last
+rate. Both midpoint stages and all retries use one rate. This tracks
+frequency without forcing the line of centers back to the x axis.
+The stopping time, history time and driving schedule still use the
+**initial** orbital period.
+
+Following [Benítez-Llambay & Masset (2016), Eq. 44](https://arxiv.org/pdf/1602.02359#page=7),
+a change ΔΩ in frame frequency shifts the rotating velocity by
+Δv = (y, −x, 0) ΔΩ, with x and y measured from the rotation axis.
+We adjust the gas energy by the kinetic energy difference so that
+internal energy and inertial momentum are unchanged. Including the
+centrifugal potential, the change in rotating energy is −ΔΩ J_total.
+The history records the new rate in `omega_frame` and the cumulative
+energy change in `work_frame`. The energy defect subtracts this term
+separately from `work_drive` and `energy_repair`.
+
 ### Identifying the two stars
 
 The `synchronized_binary` diagnostic follows
