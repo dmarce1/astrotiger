@@ -114,7 +114,11 @@ def frames(meta, a, grid):
         badge = f"N{meta['n']}   /   PRODUCTION" if production else ("02" if orbit else "01")
         label(d, 1546, 65, badge, 20 if production else 21, MUTED, "rm", True)
         label(d, 905, 128, title, 53, bold=True)
-        stamp = f"{t:08.5f}" if refined else f"{t:05.2f}"
+        if refined and meta["n"] >= 112:
+            stamp = f"{t:.8f}".rstrip("0")
+            stamp += "0"*max(0, 2-len(stamp.split(".")[1]))
+        else:
+            stamp = f"{t:08.5f}" if refined else f"{t:05.2f}"
         label(d, 909, 194, "t = " + stamp, 30, GOLD, bold=True)
         plane = "58-field FO-CCZ4" if production else "Equatorial slice"
         if refined:
@@ -122,6 +126,9 @@ def frames(meta, a, grid):
                 plane = "Next slice at 15.68"
             elif i == 1:
                 plane = "Jump from initial data"
+            elif meta["n"] >= 112:
+                if i+1 < len(indices):
+                    plane = f"Δt = {a['time'][i+1]-t:.8f}".rstrip("0")
             elif 288 <= indices[i] < 328:
                 plane = "8× slower"
         label(d, 1542, 194, plane + ("   ·   grid" if grid else ""), 22, MUTED, "rm")
@@ -148,7 +155,7 @@ def description(meta, a):
     orbit = meta["orbit"]
     track, time = a["track"], a["time"]
     initial, final = a["ray"], a["last"]
-    pos = a["x"]
+    pos = a.get("ray_x", a["x"])
     marks = [s is not None and s["common"] for s in meta["solutions"]]
     area_screen(meta)
     first = time[marks.index(True)]
@@ -216,7 +223,7 @@ def description(meta, a):
 
 def refined_entry(entry, meta, a):
     n = meta["n"]
-    times = a["time"].round(6).tolist()
+    times = a["time"].round(8).tolist()
     entry.update(id=f"black_hole_orbit_n{n}", title=f"Orbital plunge · N{n} production",
                  compareOrbit="black_hole_orbit", orbitLabel=f"N{n}", orbitTimes=times,
                  detail=f"58-field FO-CCZ4 · {2*n}³ with symmetry · QC-0 code units",
@@ -225,6 +232,14 @@ def refined_entry(entry, meta, a):
                  "From 17.64 to 20.09 playback slows eightfold to show the extra snapshots. "
                  "The amber tracks use the full puncture history.",
                  cue=meta["horizonNote"])
+    if n >= 112:
+        fine = np.flatnonzero(np.diff(meta["trackIndex"]) == 1)
+        begin, end = times[fine[0]], times[fine[-1]+1]
+        entry["description"] = (
+            "After the initial slice, the movie jumps to t = 15.68. Playback slows near "
+            f"merger to show every solver step from {begin} to {end}. "
+            f"Each of the {len(times)} frames shows one saved slice. Δt gives the interval "
+            "to the next frame. Amber trails follow every step of the two punctures.")
 
 
 def render(folder, output, fps):

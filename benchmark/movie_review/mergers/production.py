@@ -18,20 +18,27 @@ from render import render
 FPS = Fraction(25, 8)  # One presentation frame per saved slice, including the fine sampling.
 
 
-def epochs(n):
+def recorded_steps(n):
+    """Native step numbers. Count boundaries in integer thousandths of a code unit."""
     if n == 64:
-        return list(range(0, 385, 8))
-    if n not in (80, 96):
+        return list(range(0, 24*n+1, n//2))
+    if n not in (80, 96, 112, 128):
         raise ValueError(f"Unknown production schedule N{n}")
-    return sorted({0, *range(256, 385, 8), *range(288, 329)})
+    steps = {i*(n//16) for i in (0, *range(256, 385, 8), *range(288, 329))}
+    if n >= 112:
+        # dt = 0.98/N. Keep every step from 19.035 through 19.42, inclusively.
+        steps.update(range((19035*n+979)//980, 19420*n//980+1))
+    return sorted(steps)
 
 
 def prepare(run, work, n):
-    with (run/("64.csv" if n == 64 else "dense.csv")).open(newline="") as stream:
+    crop = {112: 71, 128: 80}.get(n)
+    name = "steps.csv" if crop else ("64.csv" if n == 64 else "dense.csv")
+    with (run/name).open(newline="") as stream:
         rows = list(csv.DictReader(stream))
-    indices = epochs(n)
-    stride = 8 if n == 64 else 1
-    if len(rows) != 384//stride + 1:
+    steps = recorded_steps(n)
+    stride = 1 if crop else (n//2 if n == 64 else n//16)
+    if len(rows) != 24*n//stride + 1:
         raise ValueError(f"Incomplete N{n} history")
     track = np.array([[float(row["x"]), float(row["y"])] for row in rows])
     if not np.all(np.isfinite(track)):
@@ -39,21 +46,25 @@ def prepare(run, work, n):
     turns = np.unwrap(np.arctan2(track[:, 1], track[:, 0]))/(2*np.pi)
     np.testing.assert_allclose(turns, [float(row["turns"]) for row in rows], atol=1.e-10, rtol=0)
     for j, row in enumerate(rows):
-        i = stride*j
-        t = float(row["t"])
-        step = i*(n//16)
-        if int(row["step"]) != step or not abs(t-i*.06125) < 1.e-12:
+        step = stride*j
+        if int(row["step"]) != step or not abs(float(row["t"])-step*.98/n) < 1.e-12:
             raise ValueError(f"Wrong N{n} history at index {j}")
-        if i not in indices:
-            continue
-        path = run/"snap"/f"s.{step}"
+    prefix = "c" if crop else "s"
+    if crop and {p.name for p in (run/"snap").glob("c.*")} != {f"c.{step}" for step in steps}:
+        raise ValueError(f"Unexpected or missing central snapshots for N{n}")
+    for step in steps:
+        j = step//stride
+        path = run/"snap"/f"{prefix}.{step}"
+        expected = [n, -n, 2.8/n, 38, float(rows[j]["t"]), *track[j]]
+        if crop:
+            expected.append(crop)
         with path.open("rb") as stream:
-            header = np.fromfile(stream, "=f8", 7)
-        if not np.array_equal(header, [n, -n, 2.8/n, 38, t, *track[j]]):
+            header = np.fromfile(stream, "=f8", len(expected))
+        if not np.array_equal(header, expected):
             raise ValueError(f"Wrong N{n} mesh, time or track in {path}")
         # Only the scratch directory receives links and reduction products.
         (work/path.name).symlink_to(path.resolve(strict=True))
-    return float(rows[0]["adm"]), track, np.array(indices)//stride
+    return float(rows[0]["adm"]), track, np.array(steps)//stride
 
 
 def validate(work, adm, track, selected, run):
@@ -70,7 +81,7 @@ def validate(work, adm, track, selected, run):
         np.testing.assert_allclose([roots[i]["area"] for i in (40, 48)], [40.925, 43.98819],
                                    atol=.001, rtol=0)
     else:
-        if common != list(range(common[0], len(roots))):
+        if not common or common != list(range(common[0], len(roots))):
             raise ValueError("Check gaps in the common horizon detections")
         # Keep the measured trajectory through the gap in saved field snapshots.
         meta["trajectory"] = track.tolist()
@@ -80,13 +91,13 @@ def validate(work, adm, track, selected, run):
             if not np.isfinite(a[key]).all():
                 raise ValueError(f"Nonfinite {key}")
         np.testing.assert_array_equal(a["track"], track[selected])
-        np.testing.assert_allclose(a["time"], np.array(epochs(meta["n"]))*.06125,
+        np.testing.assert_allclose(a["time"], np.array(recorded_steps(meta["n"]))*.98/meta["n"],
                                    atol=1.e-12, rtol=0)
         samples = [(float(a["time"][i]), roots[i]["area"], roots[i]["residual"]) for i in common]
         for sample in samples:
             print("Common sample", *sample)
         if meta["n"] != 64:
-            path = run/f"ah{meta['n']}.csv"
+            path = run/("surfaces.csv" if meta["n"] >= 112 else f"ah{meta['n']}.csv")
             meta["horizonNote"] = horizon_note(path, meta["n"], samples)
     meta["production"] = True
     (work/"surfaces.json").write_text(json.dumps(meta, allow_nan=False))
@@ -116,7 +127,8 @@ def produce(run, output, n=64):
     with tempfile.TemporaryDirectory(dir=output) as tmp:
         work = Path(tmp)
         adm, track, selected = prepare(run, work, n)
-        reduce(work, degree=12, order=6, maxiter=80)
+        initial = run/"snap"/"s.0" if n >= 112 else None
+        reduce(work, degree=12, order=6, maxiter=80, initial=initial)
         validate(work, adm, track, selected, run)
         render(work, work, str(FPS))
         for cut in ("movies", "mesh"):
@@ -129,7 +141,7 @@ def produce(run, output, n=64):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("run", type=Path, help="Production directory containing the history and snap/s.*")
+    parser.add_argument("run", type=Path, help="Production directory containing the history and snap/")
     parser.add_argument("output", type=Path, help="Separate movie bundle directory")
-    parser.add_argument("--n", type=int, choices=(64, 80, 96), default=64)
+    parser.add_argument("--n", type=int, choices=(64, 80, 96, 112, 128), default=64)
     produce(**vars(parser.parse_args()))

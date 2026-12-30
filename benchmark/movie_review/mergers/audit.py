@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from horizon import Horizon
-from measure import Snapshot, area_screen
+from measure import Snapshot, area_screen, snapshots
 
 
 def crosscheck(folder):
@@ -17,7 +17,7 @@ def crosscheck(folder):
         track, wave, t = a["track"], a["wave"], a["time"]
     if len(t) != len(frames) or not np.all(np.isfinite(wave)):
         raise ValueError("Incomplete reduction")
-    paths = sorted(folder.glob("s.[0-9]*"), key=lambda p: int(p.suffix[1:]))
+    paths = snapshots(folder)
     if len(paths) != len(frames):
         raise ValueError("Use all frames for the final check")
     common = [j for j, v in enumerate(frames) if v and v["common"]]

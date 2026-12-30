@@ -11,21 +11,36 @@ from weyl import psi4
 PACK = np.array([[0, 1, 2], [1, 3, 4], [2, 4, 5]])
 
 
+def snapshots(folder):
+    return sorted(folder.glob("[sc].[0-9]*"), key=lambda p: int(p.suffix[1:]))
+
+
 class Snapshot:
     def __init__(self, path):
         with open(path, "rb") as f:
             n, lo, self.h, self.L, self.t, px, py = np.fromfile(f, "=f8", 7)
             self.n, self.orbit = int(n), bool(lo < 0)
             self.track = np.array([px, py, 0.])
-            self.raw = np.fromfile(f, "=f4").reshape(int(n), int(n), int(n-lo), 15)
-        q = np.arange(-n, n) + .5
+            # A central recording retains the full coordinate map. Only its
+            # stored index range changes. There are no padding or ghost cells.
+            cropped = Path(path).name.startswith("c.")
+            m = np.fromfile(f, "=f8", count=1).item() if cropped else n
+            if not (1 < m <= n and int(m) == m) or (cropped and lo != -n):
+                raise ValueError(f"Invalid recorded domain in {path}")
+            self.m = int(m)
+            nx = 2*self.m if self.orbit else self.m
+            shape = (self.m, self.m, nx, 15)
+            if Path(path).stat().st_size != f.tell() + 4*np.prod(shape):
+                raise ValueError(f"Incorrect snapshot size in {path}")
+            self.raw = np.memmap(f, dtype="=f4", mode="r", offset=f.tell(), shape=shape)
+        q = np.arange(-self.m, self.m) + .5
         self.x = self.h*q + (self.L-n*self.h)*(q/n)**9
 
     def fetch(self, i, j, k):
         """Signed cell indices. Restore vectors and both tensors before interpolation."""
         fx = (j if self.orbit else i) < 0
         fy, fz = j < 0, k < 0
-        I = np.where(fx, -1-i, i) + (self.n if self.orbit else 0)
+        I = np.where(fx, -1-i, i) + (self.m if self.orbit else 0)
         a = self.raw[np.where(fz, -1-k, k), np.where(fy, -1-j, j), I]
         for ij, flip in ((1, fx ^ fy), (2, fx ^ fz), (4, fy ^ fz)):
             a[..., 2+ij::6] *= np.where(flip, -1., 1.)[..., None]
@@ -44,7 +59,7 @@ class Snapshot:
             den = diff - dx
             dw = (w + diff*dw) / den
             w *= diff / den
-        return ids-self.n, w, dw
+        return ids-self.m, w, dw
 
     def fields(self, points, order=4):
         (i, x, dx), (j, y, dy), (k, z, dz) = [self.weights(r, order) for r in points.T]
@@ -60,24 +75,26 @@ class Snapshot:
 
     def observe(self, radius):
         ir = np.searchsorted(self.x, radius)
+        if ir < 3 or ir+3 > len(self.x):
+            raise ValueError("Curvature stencil outside recorded grid")
         k = np.arange(ir-3, ir+3)
         j = np.arange(-3, 3)
-        a = self.fetch(j[None, None, :], j[None, :, None], (k-self.n)[:, None, None])
+        a = self.fetch(j[None, None, :], j[None, :, None], (k-self.m)[:, None, None])
         z = self.x[k]
         r = .5*(z[2]+z[3])
-        v = psi4(self.x[j+self.n], self.x[j+self.n], z, a[..., :14])
+        v = psi4(self.x[j+self.m], self.x[j+self.m], z, a[..., :14])
         return r, v.real, v.imag
 
     def plane(self):
-        j = np.arange(-self.n, self.n)
-        q = self.x[self.n]/self.x[self.n+1]
+        j = np.arange(-self.m, self.m)
+        q = self.x[self.m]/self.x[self.m+1]
         a, b = (self.fetch(j[None, :], j[:, None], np.array(k)) for k in (0, 1))
         return ((a - q*q*b)/(1-q*q))[..., [14, 1, 0]]
 
     def mass(self):
         """Independent source integral using stored W and A on the initial slice."""
-        if self.t != 0.:
-            raise ValueError("Need initial data for the ADM estimate")
+        if self.t != 0. or self.m != self.n:
+            raise ValueError("Need full initial data for the ADM estimate")
         if not self.orbit:
             return 1.
         x = self.x[self.n:]
@@ -158,11 +175,22 @@ def solve_sequence(paths, degree, order, individual_limit=.02, maxiter=65):
     return solutions
 
 
-def reduce(folder, degree=None, order=4, radius=None, every=1, maxiter=65):
-    paths = sorted(folder.glob("s.[0-9]*"), key=lambda p: int(p.suffix[1:]))[::every]
+def reduce(folder, degree=None, order=4, radius=None, every=1, maxiter=65, initial=None):
+    paths = snapshots(folder)[::every]
     first = Snapshot(paths[0])
     if first.t != 0. or len(paths) < 2:
         raise ValueError("Need an initial frame and evolution")
+    full = Snapshot(initial) if initial else first
+    if initial:
+        m, n = first.m, first.n
+        if (full.n, full.h, full.L, full.t, full.orbit) != (n, first.h, first.L, 0., True):
+            raise ValueError("Wrong initial grid")
+        np.testing.assert_array_equal(first.track, full.track)
+        np.testing.assert_array_equal(first.x, full.x[n-m:n+m])
+        for slab, reference in zip(first.raw, full.raw[:m, :m, n-m:n+m], strict=True):
+            if not np.array_equal(slab, reference):
+                raise ValueError("Initial crop differs from the native fields")
+        print("Initial crop matches all 15 fields", m, n)
     orbit = first.orbit
     models = solve_sequence(paths, degree or (6 if orbit else 12), order, maxiter=maxiter)
     wave, track, time, plane = [], [], [], []
@@ -180,11 +208,11 @@ def reduce(folder, degree=None, order=4, radius=None, every=1, maxiter=65):
     if not idx:
         raise ValueError("No verified common horizon in these data")
     print("Resolved common", time[idx[0]], "through", time[idx[-1]], "frames", len(idx))
-    summary = dict(orbit=orbit, mass=first.mass(), n=first.n, h=first.h, edge=first.L,
+    summary = dict(orbit=orbit, mass=full.mass(), n=first.n, h=first.h, edge=first.L,
                    degree=degree or (6 if orbit else 12), order=order, solutions=models)
     (folder/"surfaces.json").write_text(json.dumps(summary, allow_nan=False))
     np.savez(folder/"frames.npz", time=time, track=track, wave=wave, plane=plane, x=first.x,
-             ray=first.raw[0, 0, :, -1], last=a.raw[0, 0, :, -1])
+             ray=full.raw[0, 0, :, -1], ray_x=full.x, last=a.raw[0, 0, :, -1])
 
 
 if __name__ == "__main__":
