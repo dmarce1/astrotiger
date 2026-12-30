@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "dust_thermal.hpp"
+#include "dust_thermal_linear.hpp"
 
 namespace dust {
 
@@ -69,63 +70,9 @@ void ThermalSystem::pressure(double dt) {
     });
 }
 
-namespace {
-
-using Real = long double;
-using Array = std::vector<Real>;
-
-Real dot(Array const &x, Array const &y) {
-    Real sum = 0;
-    for (std::size_t i = 0; i < x.size(); ++i) sum += x[i] * y[i];
-    return sum;
-}
-
-// BiCGSTAB on the diagonally scaled Jacobian. For one dust cell or one
-// radiation cell this is identity minus a low-rank matrix. Crossing cell
-// boundaries on nonnested grids does not require a dense global matrix.
-void linearSolve(Array const &rhs, Array &x, std::array<Array, 4> &work, auto const &apply) {
-    auto const n = rhs.size();
-    auto &[r, p, v, t] = work;
-    r = rhs;
-    p.assign(n, 0);
-    v.assign(n, 0);
-    t.resize(n);
-    x.assign(n, 0);
-    Real rho = 1, alpha = 1, omega = 1;
-    Real const tol = 1.e-28L * dot(rhs, rhs);
-    if (!tol) return;
-    for (int iter = 0; iter < 256; ++iter) {
-        Real const next = dot(rhs, r);
-        if (!next || !omega) break;
-        Real const beta = next / rho * alpha / omega;
-        for (std::size_t i = 0; i < n; ++i)
-            p[i] = r[i] + beta * (p[i] - omega * v[i]);
-        rho = next;
-        apply(p, v);
-        Real const scale = dot(rhs, v);
-        if (!scale) break;
-        alpha = rho / scale;
-        for (std::size_t i = 0; i < n; ++i) {
-            r[i] -= alpha * v[i];
-            x[i] += alpha * p[i];
-        }
-        if (dot(r, r) <= tol) return;
-        apply(r, t);
-        Real const norm = dot(t, t);
-        if (!norm) break;
-        omega = dot(t, r) / norm;
-        for (std::size_t i = 0; i < n; ++i) {
-            r[i] -= omega * t[i];
-            x[i] += omega * r[i];
-        }
-        if (dot(r, r) <= tol) return;
-    }
-    throw std::runtime_error("Dust thermal linear solve stalled");
-}
-
-}    // namespace
-
 void ThermalSystem::heat(double dt) {
+    using thermal_detail::Array;
+    using thermal_detail::Real;
     auto const bins = m_.bins(), groups = m_.groups();
     auto const n = dust.size(), r = light.size();
     Real const step = Real(dt) * m_.c(), ratio = m_.ratio();
@@ -337,7 +284,7 @@ void ThermalSystem::heat(double dt) {
         }
         previous = error;
         halvings = 0;
-        linearSolve(rhs, delta, krylov_, [&](Array const &x, Array &y) {
+        thermal_detail::linearSolve(rhs, delta, krylov_, [&](Array const &x, Array &y) {
             std::fill(de.begin(), de.end(), 0);
             visit([&](auto i, auto j, Real, Real w, Real b, Real slope, Real logSlope) {
                 de[j] += w * tangent(j, b, slope, logSlope) * x[i];
@@ -360,12 +307,25 @@ void ThermalSystem::heat(double dt) {
                 if (diag[set.pivot] >= 64) y[set.pivot] = set.response / set.scale;
         });
         if (variable) krylov_[0] = u;
-        Real damping = 1;
-        for (std::size_t i = 0; i < n; ++i)
-            if (delta[i] < -u[i] && u[i] > 0)
-                damping = std::min(damping, -.9L * u[i] / delta[i]);
-        for (std::size_t i = 0; i < n; ++i)
-            u[i] = std::max(0.L, u[i] + damping * delta[i]);
+        // A cooling grain must not stall the other rows. Limit large
+        // heating steps too, since emission grows as T^4. Let cold grains
+        // start at the set's blackbody scale, then limit growth to a
+        // factor of two so a rejected overshoot cannot repeat indefinitely.
+        for (std::size_t i = 0; i < n; ++i) {
+            Real trial = u[i] + delta[i];
+            if (delta[i] > u[i] && parent[i] != none) {
+                Real upper = 2 * u[i];
+                if (!iter || !u[i]) {
+                    Real const energy = std::max(0.L, sets[parent[i]].budget) / ratio;
+                    Real const temp = std::sqrt(std::sqrt(energy / m_.aR()));
+                    auto const k = material(i % bins);
+                    Real const heat = caloric ? m_.energy(k, temp) : m_.cv(k) * temp;
+                    upper = std::max(upper, dust[i].rho * heat);
+                }
+                trial = std::min(trial, upper);
+            }
+            u[i] = std::max(.1L * u[i], trial);
+        }
     }
     throw std::runtime_error("Dust temperature did not converge");
 }
