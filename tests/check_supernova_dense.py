@@ -91,6 +91,22 @@ class DenseReplay(unittest.TestCase):
         self.assertAlmostEqual(a.frozen_s, .005)
         self.assertAlmostEqual(a.x["c12"], b.x["c12"], delta=1.e-11)
 
+    def test_integer_clock(self):
+        epoch = 2**62
+        cold = [(np.uint64(epoch+i), 1.e6, 1.e6) for i in (0, 2, 1)]
+        self.assertEqual(replay(cold[:2], CO, freeze_cold=True).frozen_s, 2.)
+        with self.assertRaisesRegex(ValueError, "increasing times"):
+            replay(cold, CO, freeze_cold=True)
+
+    def test_unsigned_expansion(self):
+        # At the 100 MK helium crossing the density has fallen to 6e6.
+        path = [(0., np.uint32(8_000_000), 5.e7), (1., np.uint32(4_000_000), 1.5e8)]
+        fuel = {"he4": 1.}
+        result = replay(path, fuel, freeze_cold=True)
+        control = replay([(.5, 6.e6, 1.e8), (1., 4.e6, 1.5e8)], fuel)
+        self.assertEqual(result.frozen_s, .5)
+        self.assertEqual(result.x, control.x)
+
     def test_compressed_fuel(self):
         # Same constant-density control, before a hot burn.
         path = bath(temp=6.e8)

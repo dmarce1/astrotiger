@@ -128,6 +128,8 @@ class _StrongNetwork:
         exponent = self.fits @ (1., 1 / t, 1 / c, c, t, t * c * c, math.log(t))
         np.exp(exponent, out=exponent)
         reduced = np.add.reduceat(exponent, self.starts)
+        # Direct callers can supply fixed-width densities whose square wraps.
+        rho = float(rho)
         rho2 = rho * rho
         return reduced * self.symmetry * np.take((1., rho, rho2, rho2 * rho), self.power)
 
@@ -188,6 +190,18 @@ def _advance(net, y, start, end, rtol, dt):
     return x
 
 
+def _replay_knot(sample):
+    # Subtract in a signed type, keeping integer clock ticks exact above 2**53.
+    time, rho, temp = sample
+    if isinstance(time, np.integer):
+        time = int(time)
+    if isinstance(rho, np.integer):
+        rho = float(rho)
+    if isinstance(temp, np.integer):
+        temp = float(temp)
+    return time, rho, temp
+
+
 def postprocess(history, initial, rtol=1.e-7, *, freeze_cold=False):
     """Return final X by isotope from (seconds, g/cm³, K) knots and initial X."""
     if not 1.e-11 <= rtol <= 1.e-4:
@@ -198,11 +212,12 @@ def postprocess(history, initial, rtol=1.e-7, *, freeze_cold=False):
     previous = None
     segments = 0
     cutoff = 1.e7
-    for time, rho, temp in history:
+    for sample in history:
+        current = _replay_knot(sample)
+        time, rho, temp = current
         if (not math.isfinite(time) or not 0. < rho <= 1.e8 or not 0. < temp <= 6.e9
                 or (temp < cutoff and not freeze_cold)):
             raise ValueError(f"Outside fixed-Ye replay domain at t={time}, rho={rho}, T={temp}")
-        current = time, rho, temp
         if previous is not None:
             segments += 1
             t0, d0, k0 = previous

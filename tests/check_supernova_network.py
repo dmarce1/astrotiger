@@ -36,6 +36,41 @@ class ReplayChecks(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertAlmostEqual(flux[net.reactions[name]] / value, 1., delta=5.e-8)
 
+    def test_integer_density(self):
+        # The uint32 square wraps to zero, suppressing triple-alpha burning.
+        net = network()
+        rho = np.uint32(2**23)
+        triple = net.reactions["He4_He4_He4_to_C12"]
+        expected = net.coefficients(float(rho), 1.e9)[triple]
+        self.assertGreater(expected, 0.)
+        with self.subTest(case="coefficient"):
+            self.assertEqual(net.coefficients(rho, 1.e9)[triple], expected)
+
+        def burn(density):
+            return postprocess([(0., density, 1.e9), (1.e-6, density, 1.e9)], {"he4": 1.})
+
+        control = burn(float(rho))
+        self.assertLess(control["he4"], 1.)
+        self.assertEqual(burn(rho), control)
+
+    def test_integer_history(self):
+        fuel = {"o16": 1.}
+        epoch = 2**62
+        cold = [(np.uint64(epoch+i), 1.e7, 1.e6) for i in (0, 2, 1)]
+        with self.assertRaisesRegex(ValueError, "strictly increasing"):
+            postprocess(cold, fuel, freeze_cold=True)
+
+    def test_unsigned_cooling(self):
+        from scipy.integrate import solve_ivp
+
+        epoch = 2**62
+        knots = [(np.uint64(epoch), 1.e7, np.uint32(11_000_000)),
+                 (np.uint64(epoch+1), 1.e7, np.uint32(9_000_000))]
+        with patch("tools.supernova.network.solve_ivp", wraps=solve_ivp) as integrate:
+            postprocess(knots, {"o16": 1.}, freeze_cold=True)
+            integrate.assert_called_once()
+            self.assertEqual(integrate.call_args.args[1], (0., .5))
+
     def test_inverse_and_jacobian(self):
         net = network()
         rates = net.coefficients(1.e7, 4.e9)

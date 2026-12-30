@@ -13,7 +13,7 @@ from scipy.integrate import solve_ivp
 from scipy.interpolate import CubicSpline
 from scipy.sparse import bmat, csr_matrix
 
-from .network import _read, network
+from .network import _read, _replay_knot, network
 
 
 _K = Boltzmann * 1.e7  # erg/K
@@ -257,7 +257,9 @@ def _replay(history, initial, rtol=1.e-7, max_step=math.inf, freeze_cold=False,
     cutoff = 1.e8 if "he4" in fuel else _HOT
     pristine = freeze_cold
     previous = None
-    for time, rho, temp in history:
+    for sample in history:
+        current = _replay_knot(sample)
+        time, rho, temp = current
         if (not math.isfinite(time) or not 0. < rho <= _UPPER or not 0. < temp <= 6.e9
                 or ((temp < 1.e7 or rho < 25.) and not (pristine and temp <= cutoff))):
             raise ValueError(f"Outside dense replay domain at t={time}, rho={rho}, T={temp}")
@@ -265,11 +267,11 @@ def _replay(history, initial, rtol=1.e-7, max_step=math.inf, freeze_cold=False,
             raise ValueError("Cold helium freeze requires rho <= 1e7")
         if previous is None:
             start = time
-            previous = time, rho, temp
+            previous = current
             pristine = pristine and temp <= cutoff
             continue
         t0, rho0, temp0 = previous
-        previous = time, rho, temp
+        previous = current
         dt = time - t0
         if not 0. < dt or time - start > 100.:
             raise ValueError("Require increasing times spanning at most 100 s")
