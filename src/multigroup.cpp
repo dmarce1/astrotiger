@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <numeric>
 #include <span>
@@ -437,6 +438,45 @@ int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas,
         return lowSpeed(state, gas, rho, mu, gamma, dt, ratio, slab, updated);
     }
     throw std::logic_error("Grouped M4 requires full Comptonization");
+}
+
+template <int rank>
+int MultigroupExchange<rank>::exchangeSeparate(std::span<Moments> state, Gas const &gas,
+    MultigroupStep const &step, bool slab, Gas *updated, std::span<double> electrons,
+    std::span<double> positrons) {
+    if (!full() || !model_.leptonTransport || model_.positronium || model_.cutoff != 0) {
+        throw std::invalid_argument("Separate charges require two-photon kinetic transport");
+    }
+    auto const stride = groups_.size() + 2 * model_.freeBins();
+    if (stride > kernel_.matrix.max_size() / stride) {
+        throw std::length_error("Too many groups for separate lepton exchange");
+    }
+    // A transverse kinetic current can cancel the background momentum
+    // in the totals. Slab closure requires axial symmetry of each shell.
+    if (slab && electrons.size() == model_.bins() && positrons.size() == model_.bins()) {
+        for (auto species : {electrons, positrons}) {
+            for (std::size_t k = 1; k < model_.freeBins() && slab; ++k) {
+                Moments u;
+                for (std::size_t f = 0; f < u.size(); ++f) {
+                    u[f] = species[model_.index(k, f)];
+                }
+                slab = angular::axial(u);
+            }
+        }
+    }
+    auto const less = std::less<double const *>{};
+    if (state.size() != groups_.size() || !leptons::admissible(electrons, model_, slab) ||
+        !leptons::admissible(positrons, model_, slab) ||
+        (less(electrons.data(), positrons.data() + positrons.size()) &&
+            less(positrons.data(), electrons.data() + electrons.size()))) {
+        throw std::invalid_argument("Expected disjoint, admissible electron and positron states");
+    }
+    auto const &[rho, mu, gamma, dt, ratio] = step;
+    if (updated && dt == 0) {
+        return 0;
+    }
+    return angular::exchange<rank, true>(state, gas, rho, mu, gamma, dt, ratio, slab, updated,
+        groups_, thermal_, work_, kernel_.matrix, angular_.front(), electrons, model_, positrons);
 }
 
 template <int rank>

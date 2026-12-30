@@ -190,7 +190,7 @@ private:
                     }
                 }
                 auto const flux = [&](int l, int r) {
-                    return solveRiemannProblem(faces[l].hi, faces[r].lo, axis,
+                    return solveFVRiemannProblem(faces[l].hi, faces[r].lo, axis,
                         shocks.face(base + l * stride, base + r * stride, axis));
                 };
                 State const first = wrap ? flux(n - 1, 0) :

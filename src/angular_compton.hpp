@@ -283,8 +283,9 @@ inline void assemble(auto& cache, auto const& bands, std::span<Ray const> rays, 
 // Eliminate the coupled lab photon counts at fixed angular shapes. A single
 // energy solve per iterate, independent of the number of quadrature rays.
 // Within-band transfers cancel here but remain in the higher moments.
+template <bool separate = false>
 inline void energies(auto& matrix, auto& cache, auto const& work, auto const& bands,
-    double step, double unit, std::span<double const> initial) {
+    double step, double unit, auto const &initial) {
     auto& rows = cache.counts;
     auto const n = bands.size(), stride = rows.size();
     for (std::size_t i = 0; i < n; ++i) {
@@ -298,9 +299,16 @@ inline void energies(auto& matrix, auto& cache, auto const& work, auto const& ba
         auto const& bin = cache.leptons[k];
         auto* row = matrix.data() + (n + k) * stride;
         // eliminate() includes these transfers in the donor diagonal.
-        for (std::size_t l = 0; l < initial.size(); ++l) {
-            row[n + l] = cache.transitions.empty() ? 0 :
-                step * cache.transitions[k * initial.size() + l];
+        // One charge-blind recoil table, two diagonal blocks. There
+        // are no electron-to-positron transitions.
+        auto const size = separate ? initial.size() / 2 : initial.size();
+        auto const first = separate && k >= size ? size : 0;
+        if constexpr (separate) {
+            std::fill_n(row + n + (size - first), size, 0.);
+        }
+        for (std::size_t l = 0; l < size; ++l) {
+            row[n + first + l] = cache.transitions.empty() ? 0 :
+                step * cache.transitions[(k - first) * size + l];
         }
         row[n + k] = 1;
         rows[n + k].energy = unit * initial[k];
@@ -309,7 +317,7 @@ inline void energies(auto& matrix, auto& cache, auto const& work, auto const& ba
         // so the remaining implicit transfers have positive pivots.
         double const extra = bin.extra > 0 ? bin.extra / (bin.decay + bin.extra) : 0;
         for (std::size_t i = 0; i < n; ++i) {
-            matrix[i * stride + n + k] = step * cache.injection[k * n + i];
+            matrix[i * stride + n + k] = step * cache.injection[(k - first) * n + i];
             double const gain = step * cache.output[k * n + i];
             row[i] = gain * (1 - extra);
             rows[i].energy += gain * extra * unit * cache.abundance[k];
@@ -320,16 +328,26 @@ inline void energies(auto& matrix, auto& cache, auto const& work, auto const& ba
     }
 }
 
-template <int rank>
+template <int rank, bool separate = false>
 int exchange(std::span<typename MultigroupExchange<rank>::Moments> state,
     typename MultigroupExchange<rank>::Gas const& gas, double rho, double mu, double gamma,
     double dt, double ratio, bool slab, typename MultigroupExchange<rank>::Gas* updated,
     auto const& groups, auto const& bands, auto& work, auto& matrix, auto& cache,
-    std::span<double> bins, PairModel const& model) {
-    auto abundance = bins.first(model.leptonTransport ? model.counts() : bins.size());
-    auto flux = bins.subspan(abundance.size());
+    std::span<double> bins, PairModel const &model, std::span<double> plus = {}) {
+    auto const size = model.leptonTransport ? model.counts() : bins.size();
+    auto &z = cache.abundance;
+    auto const abundance = leptons::gather<separate>(z, bins.first(size), plus.first(separate ? size : 0));
+    auto const minusFlux = bins.subspan(size);
+    auto const plusFlux = plus.subspan(separate ? size : 0);
+    auto const flux = [&] {
+        if constexpr (!separate) {
+            if (!model.leptonTransport) {
+                return minusFlux;
+            }
+        }
+        return leptons::gather<separate>(cache.flux, minusFlux, plusFlux);
+    }();
     if (model.leptonTransport) {
-        cache.flux.assign(flux.begin(), flux.end());
         cache.trialFlux.assign(flux.size(), 0.);
         cache.fluxRate.assign(flux.size(), 0.);
     }
@@ -338,16 +356,29 @@ int exchange(std::span<typename MultigroupExchange<rank>::Moments> state,
         throw std::invalid_argument("Relativistic gas requires 1 < gamma <= 2");
     }
     auto const c = getCodeConstants();
-    double const b = abundance.empty() ? 0 : pairMassUnit(mu, c);
-    auto& z = cache.abundance;
-    z.assign(abundance.begin(), abundance.end());
+    double const b = z.empty() ? 0 : pairMassUnit(mu, c);
     auto& trial = cache.trial;
     trial.resize(z.size());
     cache.leptons.resize(z.size());
     auto const mix0 = leptons::mixture(z, model, b, gamma);
-    auto const initial = leptons::background(gas, rho, c.c, mix0, model, bins, b);
-    auto const original = model.leptonTransport ?
-        leptons::stress(abundance, flux, model, b) : leptons::State{};
+    auto const stress = [&](std::span<double const> counts, std::span<double const> angles) {
+        if constexpr (separate) {
+            auto u = leptons::stress(counts, angles, model, .5 * b);
+            auto const v = leptons::stress(counts.subspan(size), angles.subspan(minusFlux.size()),
+                model, .5 * b);
+            for (int i = 0; i < 4; ++i) {
+                u[i] += v[i];
+            }
+            return u;
+        } else {
+            return model.leptonTransport ? leptons::stress(counts, angles, model, b) : leptons::State{};
+        }
+    };
+    auto const original = stress(z, cache.flux);
+    auto initial = comptonGas(gas, rho, c.c, mix0.mass);
+    if (model.leptonTransport) {
+        leptons::subtract(initial, original);
+    }
     auto material = initial;
     double const rest = kompaneets::electronTemperature(c);
     double const unit = rho * sqr(c.c) / ratio;
@@ -425,15 +456,15 @@ int exchange(std::span<typename MultigroupExchange<rank>::Moments> state,
             double const w = material[3] / fluid.rho;
             double const properTime =
                 model.positronium ? getUnits().code2s() * ratio / (c.c * w) : 0.;
-            pairs::assemble(cache, bands, work, rays, slab, rest, theta, w, chi, ratio, b,
+            pairs::assemble<separate>(cache, bands, work, rays, slab, rest, theta, w, chi, ratio, b,
                 model, density, properTime, beta);
             if (model.cooling) {
-                pairs::cool(cache, bands, work, rays, moments, beta, slab, rest,
+                pairs::cool<separate>(cache, bands, work, rays, moments, beta, slab, rest,
                     model.leptonTransport ? chi * w : chi, b, model.gammas, model.leptonTransport);
             }
         }
-        double const countUnit = 2 * b / rest;
-        energies(matrix, cache, work, bands, step, countUnit, abundance);
+        double const countUnit = (separate ? b : 2 * b) / rest;
+        energies<separate>(matrix, cache, work, bands, step, countUnit, abundance);
         bool done = true;
         double maxLoss = 0;
         for (std::size_t k = 0; k < z.size(); ++k) {
@@ -441,9 +472,10 @@ int exchange(std::span<typename MultigroupExchange<rank>::Moments> state,
             trial[k] = rows[n + k].energy / countUnit;
             done &= std::abs(trial[k] - z[k]) <= 3e-13 * trial[k];
             maxLoss = std::max(maxLoss, bin.decay);
+            auto const shellIndex = separate && k >= size ? k - size : k;
             bin.rate = -bin.decay * trial[k];
             for (std::size_t g = 0; g < n; ++g) {
-                bin.rate += cache.injection[k * n + g] * rows[g].energy / countUnit;
+                bin.rate += cache.injection[shellIndex * n + g] * rows[g].energy / countUnit;
             }
         }
 
@@ -451,12 +483,13 @@ int exchange(std::span<typename MultigroupExchange<rank>::Moments> state,
             for (std::size_t k = 0; k < z.size(); ++k) {
                 auto& bin = cache.leptons[k];
                 double loss = bin.decay;
-                for (std::size_t l = 0; l < z.size(); ++l) {
-                    double const rate = cache.transitions[k * z.size() + l];
+                auto const first = separate && k >= size ? size : 0;
+                for (std::size_t l = 0; l < size; ++l) {
+                    double const rate = cache.transitions[(k - first) * size + l];
                     loss += rate;
                     double const flow = rate * trial[k];
                     bin.rate -= flow;
-                    cache.leptons[l].rate += flow;
+                    cache.leptons[first + l].rate += flow;
                 }
                 maxLoss = std::max(maxLoss, loss);
             }
@@ -464,10 +497,13 @@ int exchange(std::span<typename MultigroupExchange<rank>::Moments> state,
 
         // Positive angular splitting with the updated energy and pair counts.
         if (model.leptonTransport) {
-            done &= leptons::updateFlux(cache, model, flux, n, countUnit, step, ratio, maxLoss);
+            double const pairUnit = 2 * b / rest;
+            done &= leptons::updateFlux(cache, model, minusFlux, n, pairUnit, step, ratio, maxLoss);
+            if constexpr (separate) {
+                done &= leptons::updateFlux<true>(cache, model, plusFlux, n, pairUnit, step, ratio, maxLoss);
+            }
         }
-        auto const shell = model.leptonTransport ?
-            leptons::stress(trial, cache.trialFlux, model, b) : leptons::State{};
+        auto const shell = stress(trial, cache.trialFlux);
         auto next = initial;
         for (int d = 0; d < 3; ++d) {
             next[d] += original[d] - shell[d];

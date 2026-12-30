@@ -10,6 +10,9 @@
 #include <string_view>
 #include <vector>
 
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+#include "amr_static_gravity.hpp"
+#endif
 #include "gravity.hpp"
 #include "literature_gravity.hpp"
 #include "options.hpp"
@@ -210,6 +213,26 @@ void runLiteratureGravity(Run const& run) {
     auto const& mode = opts.run.mode;
     if (!mode.empty() && mode != "multipole" && mode != "james")
         throw std::invalid_argument("Static gravity mode must be james or multipole");
+    if (opts.amr.levels > 0) {
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+        // Keep native case order and G = 1. Each comparison is an
+        // independent isolated solve with its own physical source.
+        auto const solve = [&](std::string const &label) {
+            static_gravity::runAdaptive(opts, label, run.width, 1.);
+        };
+        if (run.name == "binary_potential") {
+            solve("binary_potential_single");
+            solve("binary_potential_oblique");
+        } else if (run.name == "gravity_prism") {
+            solve("gravity_prism_cube");
+            solve("gravity_prism_translated");
+        }
+        solve(std::string(run.name));
+        return;
+#else
+        throw std::invalid_argument("Adaptive static gravity requires OCTOII_DISTRIBUTED_GRAVITY=ON");
+#endif
+    }
     double const length = opts.grid.boxLength;
     gravity::Options config;
     config.method = opts.gravity.solver;

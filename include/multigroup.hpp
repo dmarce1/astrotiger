@@ -175,7 +175,21 @@ public:
         exchange(state, gas, step, slab, nullptr, bins);
     }
 
+    // CPU kinetic transport with independent charges. Each span uses the
+    // ordinary single-species PairModel layout. Electrons exclude the
+    // neutral comoving background. No bound states or three-photon channels.
+    int solveSeparate(std::span<Moments> state, Gas &gas, MultigroupStep const &step,
+        bool slab, std::span<double> electrons, std::span<double> positrons) {
+        return exchangeSeparate(state, gas, step, slab, &gas, electrons, positrons);
+    }
+    void stageRateSeparate(std::span<Moments> state, Gas const &gas, MultigroupStep const &step,
+        bool slab, std::span<double> electrons, std::span<double> positrons) {
+        exchangeSeparate(state, gas, step, slab, nullptr, electrons, positrons);
+    }
+
 private:
+    int exchangeSeparate(std::span<Moments>, Gas const &, MultigroupStep const &, bool, Gas *,
+        std::span<double>, std::span<double>);
     PairModel model_;
     struct Work {
         Moments initial, state;
