@@ -2,6 +2,7 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -249,19 +250,43 @@ void Parallel::advanceCoupled(Transport &tr, Vec const &dx, double dt, std::span
     std::span<double const> u, std::span<Cell> next, std::span<double> updated,
     Opacity const &opacity, bool fixed, fo_ccz4::Parameters const &gravity,
     std::span<radiation::FrequencyGroup const> groups) const {
-    bool const implicit = groups.empty() && !tr.pn() && tr.degree() == 1;
+    coupled(tr, dx, dt, current, u, next, updated, opacity, fixed, gravity, groups);
+}
+
+void Parallel::advanceCoupled(Transport &tr, Vec const &dx, double dt, std::span<Cell const> current,
+    std::span<double const> u, std::span<Cell> next, std::span<double> updated,
+    PairCurrent const &pairs, bool fixed, fo_ccz4::Parameters const &gravity,
+    std::span<radiation::FrequencyGroup const> groups) const {
+    coupled(tr, dx, dt, current, u, next, updated, pairs, fixed, gravity, groups);
+}
+
+template <class Model>
+void Parallel::coupled(Transport &tr, Vec const &dx, double dt, std::span<Cell const> current,
+    std::span<double const> u, std::span<Cell> next, std::span<double> updated,
+    Model const &model, bool fixed, fo_ccz4::Parameters const &gravity,
+    std::span<radiation::FrequencyGroup const> groups) const {
+    constexpr bool pairs = std::is_same_v<Model, PairCurrent>;
+    constexpr std::size_t fields = 5 + pairs;
+    auto const &opacity = detail::grayOpacity(model);
+    bool const implicit = !pairs && groups.empty() && !tr.pn() && tr.degree() == 1;
     bool const exchangeActive = opacity.absorption || opacity.scattering;
     std::vector<fo_ccz4::State> geometry;
     std::vector<Material> matter;
-    std::vector<State> gain(count);
+    std::vector<State> gain(pairs ? 0 : count);
     std::vector<Moments> stress(fixed ? 0 : count);
     Evaluation gas;
     Grid g{};
-    std::vector<double> conserved(5 * count), trial(conserved.size());
+    std::vector<double> conserved(fields * count), trial(conserved.size());
     checked([&] {
         if (current.size() != count || next.size() != count || current.data() == next.data() ||
             tr.degree() == 0 || (exchangeActive && !groups.empty())) {
             throw std::invalid_argument("Invalid coupled GR radiation mesh or closure");
+        }
+        if constexpr (pairs) {
+            if (device()) {
+                throw std::invalid_argument("Coupled GR pair evolution requires CPU transport");
+            }
+            model.validate(count, u, updated);
         }
         if (!fixed) gravity.validate();
         if (implicit && exchangeActive) {
@@ -269,7 +294,7 @@ void Parallel::advanceCoupled(Transport &tr, Vec const &dx, double dt, std::span
         }
         geometry.reserve(count);
         if (exchangeActive && !implicit) matter.reserve(count);
-        g.fields = 5;
+        g.fields = fields;
         g.bands = g.nodes = 1;
         g.points = count;
         g.split = ranks > 1;
@@ -287,18 +312,26 @@ void Parallel::advanceCoupled(Transport &tr, Vec const &dx, double dt, std::span
         for (std::size_t i = 0; i < count; ++i) {
             auto const &cell = current[i];
             geometry.push_back(cell.geometry);
-            valencia::Point const point(cell.geometry, cell.gas, opacity.gamma);
+            auto const point = detail::gasPoint(model, cell.geometry, cell.gas, i);
             if (exchangeActive && !implicit) {
                 // stage validates each material before evaluating the CPU or GPU source.
                 matter.push_back(detail::thermalMaterial(opacity, Frame(cell.geometry), point.primitive));
             }
             auto const source = valencia::sources(cell.geometry, point);
-            std::copy(source.begin(), source.end(), gas.source.begin() + 5 * i);
-            std::copy(cell.gas.begin(), cell.gas.end(), conserved.begin() + 5 * i);
+            std::copy(source.begin(), source.end(), gas.source.begin() + fields * i);
+            std::copy(cell.gas.begin(), cell.gas.end(), conserved.begin() + fields * i);
+            if constexpr (pairs) {
+                // Zero geometric source. Send Q and its x flux in the existing gas trace.
+                conserved[fields * i + 5] = model.current[i];
+            }
             for (int d = 0; d < 3; ++d) {
                 if (global[d] > 1) {
                     auto const f = point.flux(cell.geometry, cell.gas, d);
-                    std::copy(f.begin(), f.end(), gas.flux.begin() + 15 * i + 5 * d);
+                    auto const offset = fields * (3 * i + d);
+                    std::copy(f.begin(), f.end(), gas.flux.begin() + offset);
+                    if constexpr (pairs) {
+                        gas.flux[offset + 5] = model.flux(i, point, cell.geometry, d);
+                    }
                 }
             }
         }
@@ -307,9 +340,9 @@ void Parallel::advanceCoupled(Transport &tr, Vec const &dx, double dt, std::span
     stage(tr, {1, 1, 1}, dx, dt, false, geometry, u, updated, matter, groups, gain, stress,
         fixed ? nullptr : &gravity, speed);
     std::copy(speed.begin(), speed.end(), g.speed);
-    for (std::size_t i = 0; i < count; ++i) {
-        gas.source[5 * i + valencia::tau] += gain[i][0];
-        for (int k = 0; k < 3; ++k) gas.source[5 * i + k] += gain[i][k + 1];
+    for (std::size_t i = 0; i < gain.size(); ++i) {
+        gas.source[fields * i + valencia::tau] += gain[i][0];
+        for (int k = 0; k < 3; ++k) gas.source[fields * i + k] += gain[i][k + 1];
     }
     checked([&] { gas.run(*this, g, conserved, trial); });
 
@@ -328,9 +361,12 @@ void Parallel::advanceCoupled(Transport &tr, Vec const &dx, double dt, std::span
             auto const &metric = geometry[i];
             auto &cell = next[i];
             cell.geometry = metric;
-            std::copy_n(trial.data() + 5 * i, 5, cell.gas.begin());
+            std::copy_n(trial.data() + fields * i, 5, cell.gas.begin());
+            if constexpr (pairs) {
+                model.next[i] = trial[fields * i + 5];
+            }
             if (!fixed) {
-                valencia::Point const point(metric, current[i].gas, opacity.gamma);
+                auto const point = detail::gasPoint(model, metric, current[i].gas, i);
                 auto rate = fo_ccz4::rhs(metric, {}, gravity);
                 valencia::addMatter(rate, point, gravity);
                 addMatter(rate, metric, Frame(metric), stress[i], gravity);
@@ -377,7 +413,7 @@ void Parallel::advanceCoupled(Transport &tr, Vec const &dx, double dt, std::span
                 std::copy_n(updated.data() + 4 * i, 4, rad.begin());
                 Frame(cell.geometry).m1(rad);
             }
-            valencia::Point const recovered(cell.geometry, cell.gas, opacity.gamma);
+            detail::gasPoint(model, cell.geometry, cell.gas, i, true);
         }
     });
 }

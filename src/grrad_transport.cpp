@@ -2,8 +2,10 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <type_traits>
 
 #include "grrad_boost.hpp"
+#include "grrad_pair.hpp"
 #include "grrad_spectrum.hpp"
 #include "grrad_transport.hpp"
 #include "grrad_validated.hpp"
@@ -508,17 +510,36 @@ void advanceCoupled(Transport &transport, Shape shape, Vec const &dx, double dt,
     std::span<Cell const> current, std::span<double const> radiation, std::span<Cell> next,
     std::span<double> updated, Opacity const &opacity, bool fixedMetric,
     fo_ccz4::Parameters const &gravity, std::span<radiation::FrequencyGroup const> groups) {
+    transport.coupled(shape, dx, dt, current, radiation, next, updated, opacity,
+        fixedMetric, gravity, groups);
+}
+
+void advanceCoupled(Transport &transport, Shape shape, Vec const &dx, double dt,
+    std::span<Cell const> current, std::span<double const> radiation, std::span<Cell> next,
+    std::span<double> updated, PairCurrent const &pairs, bool fixedMetric,
+    fo_ccz4::Parameters const &gravity, std::span<radiation::FrequencyGroup const> groups) {
+    transport.coupled(shape, dx, dt, current, radiation, next, updated, pairs,
+        fixedMetric, gravity, groups);
+}
+
+template <class Model>
+void Transport::coupled(Shape shape, Vec const &dx, double dt, std::span<Cell const> current,
+    std::span<double const> radiation, std::span<Cell> next, std::span<double> updated,
+    Model const &model, bool fixedMetric, fo_ccz4::Parameters const &gravity,
+    std::span<radiation::FrequencyGroup const> groups) {
+    constexpr bool pairs = std::is_same_v<Model, PairCurrent>;
+    auto const &opacity = detail::grayOpacity(model);
     Mesh const mesh(shape, dx, dt);
     if (current.data() == next.data() || current.size() != mesh.cells || next.size() != mesh.cells) {
         throw std::invalid_argument("Invalid coupled radiation mesh");
     }
-    if (transport.degree() == 0) {
+    if (degree() == 0) {
         throw std::invalid_argument("Gas momentum evolution requires at least a dipole");
     }
     if (!fixedMetric) {
         gravity.validate();
     }
-    bool const implicit = groups.empty() && !transport.pn() && transport.degree() == 1;
+    bool const implicit = !pairs && groups.empty() && !pn() && degree() == 1;
     bool const exchangeActive = opacity.absorption != 0 || opacity.scattering != 0;
     if (exchangeActive && !groups.empty()) {
         throw std::invalid_argument("Gray opacity cannot be applied to frequency groups");
@@ -526,7 +547,11 @@ void advanceCoupled(Transport &transport, Shape shape, Vec const &dx, double dt,
     if (exchangeActive) detail::validateOpacity(opacity.absorption, opacity.scattering);
     double const factor = groups.empty() ? 0 : spectralFactor(groups);
     double maxDrift = 0;
-    std::size_t const width = transport.fields() * std::max<std::size_t>(1, groups.size());
+    std::size_t const width = fields() * std::max<std::size_t>(1, groups.size());
+    if constexpr (pairs) {
+        model.validate(mesh.cells, radiation, updated);
+        std::ranges::copy(model.current, model.next.begin());
+    }
     initialize(mesh.cells, width, radiation, updated);
     std::ranges::copy(current, next.begin());
     Vec speed{};
@@ -548,7 +573,7 @@ void advanceCoupled(Transport &transport, Shape shape, Vec const &dx, double dt,
         auto const &g = current[i].geometry;
         auto const &u = current[i].gas;
         Frame const frame(g);
-        valencia::Point const gas(g, u, opacity.gamma);
+        auto const gas = detail::gasPoint(model, g, u, i);
         Shape left, right;
         mesh.neighbors(i, left, right);
         State gain{};
@@ -557,7 +582,7 @@ void advanceCoupled(Transport &transport, Shape shape, Vec const &dx, double dt,
             medium = detail::thermalMaterial(opacity, frame, gas.primitive);
             detail::validateThermal(medium);
         }
-        auto const stress = transport.updateCell(frame, i, dt, medium, radiation, updated, gain,
+        auto const stress = updateCell(frame, i, dt, medium, radiation, updated, gain,
             groups, left, right, mesh.halfCourant);
         auto local = valencia::sources(g, gas);
         local[valencia::tau] += gain[0];
@@ -582,6 +607,12 @@ void advanceCoupled(Transport &transport, Shape shape, Vec const &dx, double dt,
             }
             double const c = mesh.halfCourant[d];
             viscosity(radiation, updated, i, j, width, speed[d] * c);
+            if constexpr (pairs) {
+                viscosity(model.current, model.next, i, j, 1, speed[d] * c);
+                double const flux = c * model.flux(i, gas, g, d);
+                model.next[j] += flux;
+                model.next[left[d]] -= flux;
+            }
             auto const f = gas.flux(g, u, d);
             for (std::size_t k = 0; k < u.size(); ++k) {
                 double const jump = c * speed[d] * (current[j].gas[k] - u[k]);
@@ -614,7 +645,7 @@ void advanceCoupled(Transport &transport, Shape shape, Vec const &dx, double dt,
                 Frame(cell.geometry).m1(rad);
             }
         }
-        valencia::Point const recovered(cell.geometry, cell.gas, opacity.gamma);
+        detail::gasPoint(model, cell.geometry, cell.gas, i, true);
     }
 }
 

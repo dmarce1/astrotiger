@@ -147,8 +147,7 @@ void spectrumRate(Parallel const &domain, Transport const &tr, std::span<Cell co
         mu, gamma, diagonalDt, bins);
 }
 
-// One FV step. A pair-bearing fluid needs composition-aware hydrodynamics
-// and must use the separate local exchange interface above.
+// One pair-free FV step. Use PairCurrent below for thermal pair chemistry.
 template <int rank>
 void advanceSpectral(Parallel const &domain, Transport &tr, Vec const &dx, double dt,
     std::span<Cell const> current, std::span<double const> radiation, std::span<Cell> next,
@@ -165,6 +164,25 @@ void advanceSpectral(Parallel const &domain, Transport &tr, Vec const &dx, doubl
         Opacity{0, 0, 1, gamma}, fixedMetric, gravity, solver.groups());
     if (dt != 0) {
         exchangeSpectrum(domain, tr, next, updated, solver, scratch, mu, gamma, dt);
+    }
+}
+
+// Thermal pairs share the fluid velocity. Each site solves its own complete
+// spectra, with collective failure before returning the trial to the caller.
+template <int rank>
+void advanceSpectral(Parallel const &domain, Transport &tr, Vec const &dx, double dt,
+    std::span<Cell const> current, std::span<double const> radiation, std::span<Cell> next,
+    std::span<double> updated, radiation::MultigroupExchange<rank> &solver,
+    std::span<typename radiation::MultigroupExchange<rank>::Moments> scratch,
+    PairCurrent const &pairs, bool fixedMetric = true, fo_ccz4::Parameters const &gravity = {}) {
+    domain.checked([&] { detail::checkPairSpectrum(tr, solver, scratch.size()); });
+    domain.advanceCoupled(tr, dx, dt, current, radiation, next, updated, pairs,
+        fixedMetric, gravity, solver.groups());
+    if (dt != 0) {
+        domain.checked([&] {
+            detail::collideSpectrum<true>(tr, dt, next, updated, solver, scratch,
+                pairs.eos.mu, pairs.eos.gamma, pairs.next);
+        });
     }
 }
 

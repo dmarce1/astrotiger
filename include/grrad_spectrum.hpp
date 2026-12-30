@@ -7,6 +7,7 @@
 #include <stdexcept>
 
 #include "grrad.hpp"
+#include "grrad_pair.hpp"
 #include "grrad_transport.hpp"
 #include "multigroup.hpp"
 #include "valencia.hpp"
@@ -94,10 +95,71 @@ valencia::Conserved spectrumRate(Frame const &frame, radiation::MultigroupExchan
     return {packed[1], packed[2], packed[3], 0, packed[0]};
 }
 
+namespace detail {
+
+template <int rank>
+void checkPairSpectrum(Transport const &transport, radiation::MultigroupExchange<rank> const &solver,
+    std::size_t bands) {
+    if (!solver.full() || transport.pn() || transport.degree() != rank ||
+        bands != solver.groups().size() || !solver.pairGammas().empty() ||
+        solver.pairModel().bins() != 1) {
+        throw std::invalid_argument("Expected matching GR moments, scratch and thermal free pairs");
+    }
+}
+
+// Convert Q to the comoving abundance only for the duration of the solve.
+// D is unchanged and the conservative gas update already includes pair rest energy.
+template <bool pairs, int rank>
+void collideSpectrum(Transport const &transport, double dt, std::span<Cell> next,
+    std::span<double> updated, radiation::MultigroupExchange<rank> &solver,
+    std::span<typename radiation::MultigroupExchange<rank>::Moments> scratch,
+    double mu, double gamma, std::span<double> current = {}) {
+    auto const groups = solver.groups();
+    if (dt == 0) {
+        return;
+    }
+    std::size_t const fields = transport.fields();
+    for (Cell &cell : next) {
+        Frame const frame(cell.geometry);
+        for (std::size_t b = 0; b < groups.size(); ++b) {
+            transport.unpack(frame, updated.subspan(b * fields, fields), scratch[b]);
+        }
+        if constexpr (pairs) {
+            double const d = cell.gas[valencia::mass];
+            double z = current.front() / d;
+            // The full solve commits only on convergence. On iteration failure
+            // halve the remaining source intervals locally, keeping the accepted
+            // state. Input and realizability errors propagate without retry.
+            double step = dt;
+            int cuts = 0;
+            for (int left = 1; left != 0;) {
+                try {
+                    exchangeSpectrum(frame, solver, scratch, cell.gas, mu, gamma, step, {&z, 1});
+                    --left;
+                } catch (std::runtime_error const &) {
+                    step *= .5;
+                    if (++cuts > 4 || !(step * frame.adm.lapse > 0)) throw;
+                    left *= 2;
+                }
+            }
+            current.front() = d * z;
+            current = current.subspan(1);
+        } else {
+            exchangeSpectrum(frame, solver, scratch, cell.gas, mu, gamma, dt);
+        }
+        for (std::size_t b = 0; b < groups.size(); ++b) {
+            transport.pack(frame, scratch[b], updated.subspan(b * fields, fields));
+        }
+        updated = updated.subspan(fields * groups.size());
+    }
+}
+
+} // namespace detail
+
 // One operator-split multi-band step for a gamma-law Valencia fluid. The
 // source and the transport use exactly the same frequency grid. Supply one
-// band block of scratch per worker, reused for every cell. Pair chemistry
-// needs its own material EOS and is available via exchangeSpectrum above.
+// band block of scratch per worker, reused for every cell. For pair chemistry
+// use the PairCurrent overload below.
 template <int rank>
 void advanceSpectral(Transport &transport, Shape shape, Vec const &dx, double dt,
     std::span<Cell const> current, std::span<double const> radiation, std::span<Cell> next,
@@ -111,21 +173,22 @@ void advanceSpectral(Transport &transport, Shape shape, Vec const &dx, double dt
     }
     advanceCoupled(transport, shape, dx, dt, current, radiation, next, updated,
         Opacity{0, 0, 1, gamma}, fixedMetric, gravity, groups);
-    if (dt == 0) {
-        return;
-    }
-    std::size_t const fields = transport.fields();
-    for (Cell &cell : next) {
-        Frame const frame(cell.geometry);
-        for (std::size_t b = 0; b < groups.size(); ++b) {
-            transport.unpack(frame, updated.subspan(b * fields, fields), scratch[b]);
-        }
-        exchangeSpectrum(frame, solver, scratch, cell.gas, mu, gamma, dt);
-        for (std::size_t b = 0; b < groups.size(); ++b) {
-            transport.pack(frame, scratch[b], updated.subspan(b * fields, fields));
-        }
-        updated = updated.subspan(fields * groups.size());
-    }
+    detail::collideSpectrum<false>(transport, dt, next, updated, solver, scratch, mu, gamma);
+}
+
+// Explicit periodic FV and optional FO-CCZ4 followed by implicit local
+// production, annihilation and Compton exchange. Swap all three buffers together.
+template <int rank>
+void advanceSpectral(Transport &transport, Shape shape, Vec const &dx, double dt,
+    std::span<Cell const> current, std::span<double const> radiation, std::span<Cell> next,
+    std::span<double> updated, radiation::MultigroupExchange<rank> &solver,
+    std::span<typename radiation::MultigroupExchange<rank>::Moments> scratch,
+    PairCurrent const &pairs, bool fixedMetric = true, fo_ccz4::Parameters const &gravity = {}) {
+    detail::checkPairSpectrum(transport, solver, scratch.size());
+    advanceCoupled(transport, shape, dx, dt, current, radiation, next, updated, pairs,
+        fixedMetric, gravity, solver.groups());
+    detail::collideSpectrum<true>(transport, dt, next, updated, solver, scratch,
+        pairs.eos.mu, pairs.eos.gamma, pairs.next);
 }
 
 } // namespace grrad

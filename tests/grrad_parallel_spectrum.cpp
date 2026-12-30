@@ -225,6 +225,61 @@ void testSpectral(Parallel const &domain) {
             }
         }
     });
+
+    if (domain.device()) return;
+
+    // One extra conserved field crosses each material face, including
+    // the ragged partition seam. Reject a bad extent before exchanging traces.
+    ThermalPairs const eos(mu, gamma);
+    std::vector<double> q(total), local(size), trial(size);
+    domain.checked([&] {
+        for (std::size_t i = 0; i < total; ++i) {
+            auto &cell = all[i];
+            double const z = .01 * (1 + i);
+            Vec const v = frame.toCoord({.08 + .01 * i, -.05, .12});
+            cell.gas = eos.fromPrimitive(cell.geometry,
+                {rho, v, rho * (gamma - 1) * heat * (1 + z)}, z);
+            q[i] = cell.gas[valencia::mass] * z;
+        }
+        for (std::size_t i = 0; i < size; ++i) {
+            current[i] = all[index(domain, i)];
+            local[i] = q[index(domain, i)];
+        }
+    });
+    rejected = false;
+    try {
+        auto const bad = std::span(local).subspan(domain.rank() == 0 ? 1 : 0);
+        advanceSpectral(domain, tr, dx, dt, current, u, next, out, solver, scratch,
+            PairCurrent{eos, bad, trial});
+    } catch (std::exception const &) {
+        rejected = true;
+    }
+    domain.checked([&] {
+        if (!rejected) throw std::runtime_error("Missing collective pair layout rejection");
+    });
+    for (bool fixed : {true, false}) {
+        advanceSpectral(domain, tr, dx, dt, current, u, next, out, solver, scratch,
+            PairCurrent{eos, local, trial}, fixed);
+        domain.checked([&] {
+            std::vector<Cell> reference(total);
+            std::vector<double> result(global.size()), expected(total);
+            advanceSpectral(tr, shape, dx, dt, all, global, reference, result, solver, scratch,
+                PairCurrent{eos, q, expected}, fixed);
+            for (std::size_t i = 0; i < size; ++i) {
+                auto const k = index(domain, i);
+                compare(trial[i], expected[k], 2.e-13 * rho);
+                for (std::size_t j = 0; j < width; ++j) {
+                    compare(out[width * i + j], result[width * k + j], 2.e-10 * bb);
+                }
+                for (int j = 0; j < 5; ++j) {
+                    compare(next[i].gas[j], reference[k].gas[j], 2.e-14 * rho);
+                }
+                for (std::size_t j = 0; j < next[i].geometry.size(); ++j) {
+                    compare(next[i].geometry[j], reference[k].geometry[j], 1.e-13);
+                }
+            }
+        });
+    }
 }
 
 } // namespace grrad
