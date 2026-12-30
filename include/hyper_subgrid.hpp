@@ -30,6 +30,7 @@
 #include "cuda_hydro.hpp"
 #endif
 #include "cuda_radiation.hpp"
+#include "detonation.hpp"
 #include "dg/dg_m1.hpp"
 #include "dg/dg_transforms.hpp"
 #include "euler_moments.hpp"
@@ -297,7 +298,8 @@ private:
     struct NoHeat {};
     [[no_unique_address]] std::conditional_t<kReactive, double, NoHeat> sourceHeat_{};
 
-    double halfSourceStep(double step, int substeps = 0) requires(kReactive) {
+    double halfSourceStep(double step, int substeps = 0,
+        [[maybe_unused]] detonation::Patch guard = {}) requires(kReactive) {
         double heat = 0.;
         if constexpr (kAbel) {
             heat = abel::react<dimensionCount, modeCount, degree, InvalidMean>(
@@ -323,7 +325,7 @@ private:
 #ifdef OCTOII_REACTIVE_HYDRO
         if constexpr (kHelmholtz) {
             heat = nuclear::react<dimensionCount, modeCount, degree, InvalidMean>(
-                np1State_, species_, 0.5 * step, substeps != 0);
+                np1State_, species_, 0.5 * step, substeps != 0, guard);
             // The source may not erase gas modes to rescue its own failed solve.
             checkPlasma(np1State_, interior, species_, [](auto, auto const&) { throw InvalidMean(); });
         }

@@ -1,0 +1,207 @@
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <cmath>
+#include <cstdlib>
+#include <iomanip>
+#include <iostream>
+#include <stdexcept>
+#include <string_view>
+
+#include "planar_detonation.hpp"
+
+namespace {
+
+using namespace detonation;
+
+void require(bool condition, char const *message) {
+    if (!condition)
+        throw std::runtime_error(message);
+}
+
+template <typename T>
+T number(std::string_view text) {
+    T value;
+    auto const end = text.data() + text.size();
+    auto const [ptr, error] = std::from_chars(text.data(), end, value);
+    if (ptr != end || error != std::errc{})
+        throw std::invalid_argument("Invalid numeric input");
+    return value;
+}
+
+void checks() {
+    Policy const policy{};
+    require(policy.hot(4.e8, 0.98, 0.02) && !policy.hot(4.e8, 0, 0.5) &&
+        policy.hot(2.e9, 0, 0.5) && !policy.hot(2.e9, 0, 0), "Fuel tagging");
+    require(shock(1, 2, 1, 0) && shock(2, 1, 1, 0) && !shock(1, 2, 0, 1) &&
+        !shock(2, 1, 0, 0) && !shock(1, 1.1, 1, 0), "Shock identification");
+    std::array<double, 2> x{2., 0.}, scratch;
+    int calls = 0;
+    auto solve = [&](double dt, auto values) {
+        require(values[0] == 2 && values[1] == 0, "Trial leaked into retry");
+        ++calls;
+        values[0] -= dt;
+        values[1] += dt;
+        return 4 * dt;
+    };
+    auto const blocked = burn(1, 0.25, policy.fraction, true, 2, 4, x, scratch, solve);
+    require(!calls && !blocked.elapsed && !blocked.heat && !x[1], "Shock burning");
+    auto const hot = burn(1, 0.25, policy.fraction, false, 2, 4, x, scratch, solve);
+    require(calls > 1 && hot.heat > 0 && hot.heat <= 0.1 && hot.heat == 4 * x[1] &&
+        x[0] + x[1] == 2, "Heat and composition limit");
+    x = {2, 0};
+    auto const slow = burn(0.001, 0.25, policy.fraction, false, 2, 4, x, scratch, solve);
+    require(slow.elapsed == 0.001 && slow.heat == 0.004, "Unrestricted burn");
+    x = {2, 0};
+    auto const conversion = burn(1, 0.25, policy.fraction, false, 2, 1.e6, x, scratch, solve);
+    require(x[1] <= 0.05 && x[1] == conversion.elapsed, "Mass conversion limit");
+    for (auto const fuel : {Fuel::carbonOxygen, Fuel::helium, Fuel::polluted}) {
+        Problem p{fuel, Start::gradient, fuel == Fuel::carbonOxygen ? 1.e5 : 7.e6, 8};
+        p.adaptive = true;
+        Planar run(p);
+        for (int i = 0; i < 4; ++i)
+            run.step();
+        auto const e = run.errors();
+        require(run.splits && run.nuclearHeat() > 0 && std::abs(e.mass) < 1.e-12 &&
+            std::abs(e.marker) < 1.e-12 && std::abs(e.energy) < 1.e-12, "Reactive AMR balance");
+    }
+}
+
+// Interpolate the outermost P=2 P0 crossing. A compressive shock must
+// independently be present near this location to qualify a passage.
+double position(Planar const &run) {
+    auto const cells = run.profile();
+    double const p = 2 * run.ambient.pressure;
+    for (std::size_t i = cells.size() - 1; i > 0; --i) {
+        auto const &a = cells[i - 1];
+        auto const &b = cells[i];
+        if (a.gas.pressure > p && b.gas.pressure <= p)
+            return run.spacing() * std::lerp(a.center(), b.center(),
+                (a.gas.pressure - p) / (a.gas.pressure - b.gas.pressure));
+    }
+    return 0;
+}
+
+struct Sample {
+    double time, front, heat, lag, specific, original;
+    bool compressed;
+    nuclear::Fractions ash;
+};
+
+Sample measure(Problem const &p, Planar const &run, double front) {
+    Sample s{run.time, front, run.nuclearHeat(), front, 0., 0., false, {}};
+    double mass = 0;
+    auto const he = isotope(2, 4), c = isotope(6, 12), o = isotope(8, 16);
+    for (auto const &a : run.profile()) {
+        double const behind = front - a.center() * run.spacing();
+        if (a.veto && std::abs(behind) < 4 * run.spacing())
+            s.compressed = true;
+        if (behind < 0 || behind > 1.5 * p.radius)
+            continue;
+        if (a.original < 0.01 && a.released > 1.e17 &&
+            (p.carbon() ? a.x[c] < 0.25 : a.x[he] < 0.75))
+            s.lag = std::min(s.lag, behind);
+        if (behind < 0.5 * p.radius)
+            continue;
+        double const m = a.rho() * a.width;
+        mass += m;
+        s.specific += m * a.released;
+        s.original += m * a.original;
+        for (std::size_t j = 0; j < a.x.size(); ++j)
+            s.ash[j] += m * a.x[j];
+    }
+    require(mass > 0, "Empty post-shock sample");
+    for (double &value : s.ash)
+        value /= mass;
+    s.specific /= mass;
+    s.original /= mass;
+    std::cout << "probe x=" << s.front << " t=" << s.time << " heat=" << s.heat
+              << " shock=" << s.compressed
+              << " lag_R=" << s.lag / p.radius << " seed=" << s.original
+              << " q=" << s.specific << " Abar=" << plasma(s.ash).abar
+              << " He=" << s.ash[he] << " C=" << s.ash[c] << " O=" << s.ash[o]
+              << " Si=" << s.ash[isotope(14,28)] << " Ni=" << s.ash[isotope(28,56)] << std::endl;
+    return s;
+}
+
+void run(Problem const &p, bool coast) {
+    Planar sim(p);
+    std::array<Sample, 4> passage{};
+    std::size_t n = 0;
+    double const stop = 12 * p.radius / sim.ambient.sound;
+    double furthest = 0;
+    while (n < passage.size() && sim.time < stop) {
+        // The coast control and live front have exactly the same history
+        // through the first probe, including seed burning and compression.
+        sim.step(!coast || n == 0);
+        double const front = position(sim);
+        furthest = std::max(furthest, front);
+        if (front >= (4 + 2 * n) * p.radius)
+            passage[n++] = measure(p, sim, front);
+    }
+    auto const err = sim.errors();
+    double const balance = std::max({std::abs(err.mass), std::abs(err.momentum),
+        std::abs(err.energy), std::abs(err.marker), std::abs(err.heat)});
+    require(balance < 1.e-9, "Lost mass, momentum, energy, marker or heat");
+    double lo = 0, hi = 0, speed = 0, q = 0;
+    bool sustained = n == passage.size() && passage.front().compressed;
+    if (n == passage.size()) {
+        lo = 1.e30;
+        for (std::size_t j = 1; j < n; ++j) {
+            auto const &a = passage[j - 1];
+            auto const &b = passage[j];
+            double const v = (b.front - a.front) / (b.time - a.time);
+            lo = std::min(lo, v);
+            hi = std::max(hi, v);
+            double const delta = (b.heat - a.heat) / (p.density() * (b.front - a.front));
+            sustained &= b.compressed && b.lag < p.radius && b.original < 0.01 &&
+                b.specific > 1.e17 && delta > 1.e17 &&
+                (!p.carbon() || b.ash[isotope(8,16)] < 0.4);
+        }
+        auto const &first = passage.front();
+        auto const &last = passage.back();
+        speed = (last.front - first.front) / (last.time - first.time);
+        q = (last.heat - first.heat) / (p.density() * (last.front - first.front));
+        sustained &= lo > 1.5 * sim.ambient.sound && hi < 1.15 * lo;
+    }
+    std::cout << "result sustained=" << sustained << " probes=" << n
+              << " reach_R=" << furthest / p.radius << " steps=" << sim.steps
+              << " D=" << speed << " Dmin=" << lo << " Dmax=" << hi << " q=" << q
+              << " heat=" << sim.nuclearHeat() << " mass_err=" << err.mass
+              << " momentum_err=" << err.momentum << " energy_err=" << err.energy
+              << " heat_err=" << err.heat << " seed_err=" << err.marker
+              << " splits=" << sim.splits << " joins=" << sim.joins
+              << " shock_veto=" << sim.suppressed << " limited=" << sim.limited
+              << " min_ratio=" << sim.minRatio << std::endl;
+}
+
+}    // namespace
+
+int main(int argc, char **argv) try {
+    using namespace std::literals;
+    if (argc == 2 && argv[1] == "check"sv) {
+        checks();
+        return 0;
+    }
+    require(argc == 9, "planar co|he|mix gradient|slab R_cm zones CFL fraction amr|uniform live|inert|coast");
+    require(argv[1] == "co"sv || argv[1] == "he"sv || argv[1] == "mix"sv, "Unknown fuel");
+    require(argv[2] == "gradient"sv || argv[2] == "slab"sv, "Unknown start");
+    require(argv[7] == "amr"sv || argv[7] == "uniform"sv, "Unknown mesh");
+    require(argv[8] == "live"sv || argv[8] == "inert"sv || argv[8] == "coast"sv, "Unknown burn mode");
+    Problem const p{argv[1] == "co"sv ? Fuel::carbonOxygen :
+        (argv[1] == "he"sv ? Fuel::helium : Fuel::polluted),
+        argv[2] == "slab"sv ? Start::slab : Start::gradient,
+        number<double>(argv[3]), number<int>(argv[4]), number<double>(argv[5]),
+        {number<double>(argv[6])}, argv[7] == "amr"sv, argv[8] != "inert"sv};
+    p.validate();
+    std::cout << std::setprecision(12) << "case network=" << nuclear::name
+              << " fuel=" << argv[1] << " start=" << argv[2] << " rho=" << p.density()
+              << " T0=" << p.ambient() << " Tmax=" << p.temperature(0) << " R=" << p.radius
+              << " dx=" << p.radius / p.zones << " CFL=" << p.cfl << " f=" << p.policy.fraction
+              << " mesh=" << argv[7] << " burn=" << argv[8] << std::endl;
+    run(p, argv[8] == "coast"sv);
+    return 0;
+} catch (std::exception const &error) {
+    std::cerr << error.what() << '\n';
+    return EXIT_FAILURE;
+}

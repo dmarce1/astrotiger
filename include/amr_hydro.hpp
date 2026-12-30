@@ -9,6 +9,7 @@
 #include <optional>
 #include <ratio>
 #include <span>
+#include <stdexcept>
 #include <type_traits>
 #include <vector>
 
@@ -244,7 +245,7 @@ public:
     // any transport. Visit in layout order with the same compact ghost
     // indices as visitMassFluxes. Each mixed subface is a separate pair.
     template <typename F>
-    void visitNeighbors(F const &visit) const {
+    void visitNeighborFaces(F const &visit) const {
         for (int p = 0; p < int(size()); ++p) {
             if (!owns(p)) {
                 continue;
@@ -254,13 +255,17 @@ public:
                 int const stride = box.strides()[d];
                 forEach(box.shrink(d, {0, 1}), [&](Point x) {
                     int const i = box.flatten(x);
-                    visit(Cell{p, i}, Cell{p, i + stride});
+                    visit(Cell{p, i}, Cell{p, i + stride}, d);
                 });
             }
         }
         for (auto const &face : exchange_.interfaces) {
-            visit(face.left, face.right);
+            visit(face.left, face.right, face.axis);
         }
+    }
+    template <typename F>
+    void visitNeighbors(F const &visit) const {
+        visitNeighborFaces([&](Cell a, Cell b, int) { visit(a, b); });
     }
     size_t lastCellUpdates() const {
         return lastCellUpdates_;
@@ -273,6 +278,13 @@ public:
         return Grid::reacting();
     }
 #ifdef OCTOII_REACTIVE_HYDRO
+    // Library opt-in on a synchronized local mesh, including after restart.
+    void enableDetonation(detonation::Policy const &policy = {}) requires(isHelmholtz) {
+        policy.validate();
+        if (partition_ || !reacting())
+            throw std::invalid_argument("Detonation requires local reacting AMR");
+        crossingFraction_ = policy.fraction;
+    }
     double lastNuclearHeat() const requires(isHelmholtz) {
         return lastSourceHeat();
     }
@@ -289,6 +301,10 @@ public:
     }
 
 private:
+#ifdef OCTOII_REACTIVE_HYDRO
+    struct NoDetonation {};
+    [[no_unique_address]] std::conditional_t<isHelmholtz, double, NoDetonation> crossingFraction_{};
+#endif
     friend class astro_cuda::hydro::EulerCycle;
     template <class Gas>
     friend class RadiationHydro;
