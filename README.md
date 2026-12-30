@@ -10,8 +10,10 @@
 
 Download the timeline HTML and open it in a browser to explore the milestones, physics implementations and films offline.
 
-Build with GCC 13 or newer, CMake, HPX, Boost.Units headers, HDF5 (C and C++)
-and Silo with its HDF5 driver (`libsilo-dev` on Debian/Ubuntu).
+Build with GCC 13 or newer, CMake, HPX, Boost.Units and Boost.Stacktrace
+headers, libbacktrace, HDF5 (C and C++) and Silo with its HDF5 driver
+(`libsilo-dev` on Debian/Ubuntu). The [fatal signal diagnostics](tests/stacktrace/README.md)
+can use the copy of libbacktrace bundled with GCC.
 Set `HPX_DIR` to the directory containing `HPXConfig.cmake` if HPX is outside
 the CMake search path.
 The manufactured solution study and James gravity boundaries use FFTW3

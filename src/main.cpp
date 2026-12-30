@@ -8,9 +8,12 @@
 #include <vector>
 
 #include <hpx/hpx_init.hpp>
+#include <hpx/runtime_local/get_locality_id.hpp>
+#include <hpx/runtime_local/startup_function.hpp>
 
 #include "options.hpp"
 #include "problems.hpp"
+#include "stack_trace.hpp"
 #include "util.hpp"
 
 int hpx_main(int argc, char* argv[]) {
@@ -42,13 +45,15 @@ int hpx_main(int argc, char* argv[]) {
 }
 
 int main(int argc, char* argv[]) {
-#ifndef NDEBUG
-    installFpeHandler();
-#endif
+    // HPX sets its own handlers during initialization. The startup callback
+    // also runs on workers that never enter hpx_main.
+    octoII::debug::stacktrace_handler stacktrace;
+    hpx::register_startup_function([&stacktrace]() {
+        stacktrace.install(hpx::get_locality_id());
+    });
     std::vector<std::string> cfg = {"hpx.commandline.allow_unknown=1"};
     cfg.push_back("hpx.stacks.small_size=1048576");
     hpx::init_params init_params;
     init_params.cfg = std::move(cfg);
-    auto rc = hpx::init(argc, argv, init_params);
-    return rc;
+    return hpx::init(argc, argv, init_params);
 }
