@@ -434,13 +434,19 @@ namespace detail {
                     requires { requires State::kHelmholtz; }))
                 throw std::invalid_argument("Invalid fixed AMR profile configuration");
             // Version 12 extends the mixed checkpoint with a stellar suffix.
+            // Version 13 additionally requires the feedback parameters.
             bool const stellar = gravity && gravity->stars;
+            bool const feedback = stellar && getOptions().starFormation.feedback;
             if (stellar && !mixed)
                 throw std::invalid_argument("Star formation requires a mixed checkpoint");
             int const format = attribute(key,
-                stellar ? 12 : advected ? 11 : profile ? 10 : coupled ? 9 : gravity ? (mixed ? 8 : 6) : mhd ? 4 :
+                feedback ? 13 : stellar ? 12 : advected ? 11 : profile ? 10 : coupled ? 9 : gravity ? (mixed ? 8 : 6) : mhd ? 4 :
                 scaled ? (omega.rotating() ? 7 : 5) : omega.rotating() ? 3 : 2);
-            if ((format == 12) != stellar || (!writing && !stellar && (file.attrExists("star_count") ||
+            if ((format == 13) != feedback || (!writing && !feedback &&
+                    (file.attrExists("star_thermal_efficiency") || file.attrExists("star_ejection_fraction") ||
+                        file.attrExists("star_metal_yield"))))
+                throw std::runtime_error("Incompatible AMR stellar feedback in " + path);
+            if ((format == 12 || format == 13) != stellar || (!writing && !stellar && (file.attrExists("star_count") ||
                     file.attrExists("star_reference_density") || file.nameExists("star_births"))))
                 throw std::runtime_error("Incompatible AMR star formation in " + path);
             // The gas and particle tables themselves retain the version 8 layout.

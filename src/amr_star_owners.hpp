@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cstddef>
 #include <exception>
 #include <limits>
@@ -288,7 +289,7 @@ inline Packet prefixes(auto const &mesh, Buffers out, d::Result &traffic) {
     return root ? std::move(own) : std::move(rows[0]);
 }
 
-inline bool form(auto &mesh, double length, double dt, star_formation::Model const &model,
+inline bool create(auto &mesh, double length, double dt, star_formation::Model const &model,
     d::Result &result, auto &gravity) {
     OCTOII_APEX_PHASE(timer, "stars.create");
     if (!model.efficiency) return false;
@@ -332,6 +333,31 @@ inline bool form(auto &mesh, double length, double dt, star_formation::Model con
     });
     store.count = next;
     return true;
+}
+
+inline bool form(auto &mesh, double length, double dt, star_formation::Model const &model,
+    d::Result &result, auto &gravity) {
+    bool const created = create(mesh, length, dt, model, result, gravity);
+    auto &store = *d::resident;
+    if (!model.feedback.active() || store.count == store.cold) return created;
+
+    auto const deposit = [&] {
+        auto const bodies = store.stellarBodies();
+        bool returned = false;
+        for (std::size_t i = 0; i < bodies.size(); ++i) {
+            assert(bodies[i].id == store.births[i].id);
+            returned |= sf::depositFeedback(mesh, length, result.time, dt, model.feedback,
+                bodies[i].particle, store.births[i].birth);
+        }
+        return returned;
+    };
+    // Creation already committed every owner to a rebuild. Only a
+    // feedback-only step needs another vote, including idle owners.
+    if (created) {
+        deposit();
+        return true;
+    }
+    return vote([&](auto &flags) { flags[1] = deposit(); })[1] != 0;
 }
 
 }    // namespace problems::stellar

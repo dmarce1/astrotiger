@@ -5,7 +5,7 @@
 Both RK and ADER use the same source at the end of each accepted coarse step,
 including when the finer levels subcycle. This corresponds to Enzo's
 [once-per-root-step option](https://github.com/enzo-project/enzo-dev/blob/ff0939231ba3900ef579244f2084c6749da1e817/src/enzo/Grid_StarParticleHandler.C#L808-L844).
-OctoII leaves creation off by default.
+OctoII leaves creation and feedback off by default.
 
 For example, this small cosmology run uses deliberately permissive density
 and particle mass thresholds and prescribes rapid cooling to exercise
@@ -26,9 +26,9 @@ The gas projection stores unresolved velocity variance as heat. In the
 initial conditions and the default adiabatic setting it created none.
 
 A fresh 2LPT start needs FFTW3. For other periodic Euler–Poisson problems,
-enable `--gravity.darkMatter=true`. The implementation covers formation and
-subsequent collisionless motion. It does not inject supernova energy,
-ejecta or radiation.
+enable `--gravity.darkMatter=true`. Stars move as collisionless particles.
+Add `--starFormation.feedback=true` to enable Enzo's local thermal
+feedback, gas return and metal production.
 
 ## Prescription
 
@@ -50,6 +50,10 @@ and its [default parameters](https://github.com/enzo-project/enzo-dev/blob/ff093
 | `efficiency` | 1 | Fraction converted per free-fall time, from 0 to 1 |
 | `minimumMass` | 10⁹ | Minimum mass of an individual star particle in solar masses |
 | `minimumTime` | 10⁶ | Minimum dynamical time recorded at birth, in years |
+| `feedback` | false | Enable stellar feedback, requires `enabled=true` |
+| `ejectionFraction` | 0.25 | Gas returned per unit formed mass, $0 \le f < 1$ |
+| `metalYield` | 0.02 | New metals per unit formed nonmetal mass, $0 \le y \le f$ |
+| `thermalEfficiency` | 10⁻⁵ | Heat per unit formed rest energy, $0 \le \epsilon_{\rm th} \le 1$ |
 
 Only active leaf cells are candidates. Each must meet the gas density
 threshold and have strictly negative centered velocity divergence.
@@ -95,7 +99,54 @@ set the cgs scales, with $t_{\rm unit}=\sqrt{G_{\rm code}/(G_{\rm cgs}\rho_{\rm 
 The conversions use OctoII's physical constants and Enzo's $3.15\times10^7$
 seconds per year.
 
-## Distributed formation
+## Stellar feedback
+
+The [Enzo `star_feedback2` routine](https://github.com/enzo-project/enzo-dev/blob/ff0939231ba3900ef579244f2084c6749da1e817/src/enzo/star_maker2.F#L431-L588)
+integrates the delayed star formation history of a particle. OctoII uses
+the [default](https://github.com/enzo-project/enzo-dev/blob/ff0939231ba3900ef579244f2084c6749da1e817/src/enzo/SetDefaultGlobalValues.C#L585-L620)
+single-cell prescription. After creation at accepted time $t$, process
+all stars in ID order, including newborns. Use the interval $[t,t+\Delta t]$
+with the accepted coarse step length, as in Enzo. For birth time $t_b$,
+stored dynamical time $t_d$ and current stellar mass $M$, define
+
+$$
+x=(t-t_b)/t_d,\qquad h=\Delta t/t_d,\qquad S(x)=(1+x)e^{-x}.
+$$
+
+Reconstruct the original mass from the surviving fraction and integrate
+$xe^{-x}$ over this interval to obtain the formed mass $F$,
+
+$$
+M_0=\frac{M}{1-f+fS(x)},\qquad
+F=\min\{M, M_0[S(x)-S(x+h)]\}.
+$$
+
+Skip nonpositive birth times, future births, $x>12$ and contributions
+with $F < 10^{-10} M_g$ for the current host gas mass $M_g$. The age
+test applies at the start of the interval. A newborn has $x=0$ and can
+therefore contribute immediately. Use the current leaf containing the
+particle, including after a periodic crossing or change of owner.
+
+* Remove $fF$ from the star at fixed velocity $\mathbf v_\star$ and add
+  $fF$ of gas and $fF\mathbf v_\star$ of momentum.
+* Add $\epsilon_{\rm th} F c^2$ of heat. Following Enzo's dual-energy
+  prescription, rebuild the entropy tracer from the new internal energy
+  and total energy from that internal energy and the mixed gas velocity.
+  Relative bulk kinetic energy lost in mixing does not become extra heat.
+  Only the cell means change.
+* Return $F[fZ_\star+y(1-Z_\star)]$ of metals **within** the ejecta.
+  $Z_\star$ is the birth metallicity. For named species OctoII mixes
+  ambient gas with the most or least metal-rich tracer to attain the
+  required ejecta metallicity. Use a pure metal tracer, for example
+  `--hydro.composition=H,C`, when tracking fresh metals. Positive yield
+  requires such a tracer in a metal-bearing mixture. Anonymous gas and
+  mixtures without metals retain their fractions and track no enrichment.
+
+This implements the single-cell thermal channel. Enzo's optional
+multi-cell deposition, radiation, cosmic rays and separate Type Ia
+prescriptions are outside this model.
+
+## Distributed formation and feedback
 
 Use `--amr.distributed=true` with two or more HPX localities. The
 [distributed AMR setup](../README.md#dark-matter-with-distributed-amr-gas)
@@ -126,9 +177,13 @@ Owners accumulate contributions in ID order, before any new star exists.
 OctoII sends counts for productive patches to locality zero, which returns
 each owner's starting IDs and the new total. Ordering by level, patch and
 cell reproduces local creation order even when patches change owners.
-Every owner, including one with no births, rebuilds the field after a
-nonempty formation step. This happens before the next kick or the binding
-energy calculation for a regrid. A field refresh alone never creates stars.
+With feedback active, each migrating star carries its three birth
+attributes in the existing particle packet. The destination can deposit
+locally without a separate request for the star's age or composition.
+Births trigger a gravity refresh on every owner. Only steps without
+births need a separate vote to detect feedback and refresh gravity
+before the next kick or the binding energy calculation for a regrid. A field refresh alone never applies
+either source.
 
 ## Output and restart
 
@@ -143,12 +198,13 @@ Re-use the same options and supply `--checkpoint.restart=<file>`.
 Version 12 stores the birth records, reference density and formation
 settings alongside the gas and seven-column particle rows. It checks
 metadata and stellar records before publishing the restored state.
-Local and distributed runs can restart one another. Moving particles
-retain stable IDs. Their immutable birth records stay on the creating
-owner until restart and are read and written in bounded blocks.
-Runs with formation disabled retain version 8 for mixed checkpoints.
-The two versions are deliberately incompatible to avoid silently
-reclassifying existing particles.
+Feedback runs use version 13, which also checks all three feedback
+coefficients. Particle rows store current masses. Birth records remain
+immutable and use bounded I/O blocks. With feedback off they stay on
+the creating owner until restart. With feedback on they move with the
+particles. Local and distributed runs can restart one another. Mixed
+runs with formation disabled retain version 8. Switching modes during
+restart is rejected.
 
 Build the `star_formation_tests` target and run
 `ctest -R '^(CenOstriker|StarFormation)\.' --output-on-failure`.

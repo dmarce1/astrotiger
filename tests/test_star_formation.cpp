@@ -299,4 +299,178 @@ TEST_F(StarFormation, RejectsIncompatibleOrCorruptRestartsAtomically) {
     EXPECT_THROW(amr::readCheckpoint(mesh, path, 1., dm), std::runtime_error);
 }
 
+TEST(CenOstriker, FeedbackClockAndReconstructedMass) {
+    star_formation::Feedback source{.25, .02, 1.e-5};
+    star_formation::Birth const birth{1., 2., .1};
+    double const first = source.formedMass(birth, 3., 1., 2.);
+    EXPECT_NEAR(first, 3. * (1 - 2 / std::exp(1.)), 1.e-15);
+    double const second = source.formedMass(birth, 3. - .25 * first, 3., 1.);
+    EXPECT_NEAR(first + second, 3. * (1 - 2.5 * std::exp(-1.5)), 1.e-15);
+    EXPECT_NEAR(source.formedMass(birth, 2., 1., 2.e-10), 1.e-20, 1.e-30);
+    // Like star_feedback2, accept a step starting at x=12 in full.
+    EXPECT_GT(source.formedMass(birth, 1., 25., 2.), 0.);
+    EXPECT_EQ(source.formedMass(birth, 1., 25.01, 2.), 0.);
+    EXPECT_EQ(source.formedMass({0., 1., 0.}, 1., 1., 1.), 0.);
+    EXPECT_DOUBLE_EQ(source.formedMass(birth, 2., 1., 200.), 2.);
+}
+
+TEST_F(StarFormation, FeedbackParametersAndUnits) {
+    auto &s = globalOptions.starFormation;
+    EXPECT_FALSE(s.feedback);
+    s.feedback = true;
+    s.validate();
+    auto const c = getCgsConstants().c;
+    globalOptions.hydro.velocityUnit = 1.e5;
+    globalOptions.hydro.densityUnit = 1.;
+    auto const physical = star_formation::makeModel(globalOptions, 1., 1., false);
+    EXPECT_DOUBLE_EQ(physical.feedback.ejection, .25);
+    EXPECT_DOUBLE_EQ(physical.feedback.yield, .02);
+    EXPECT_NEAR(physical.feedback.heat / (1.e-5 * std::pow(c / 1.e5, 2)), 1., 1.e-14);
+    EXPECT_DOUBLE_EQ(star_formation::makeModel(globalOptions, 1., 1., true).feedback.heat, 1.e-5);
+    globalOptions.hydro.composition = chemistry::Composition::parse("H,{{0.5,He},{0.5,C}}");
+    EXPECT_THROW(star_formation::makeModel(globalOptions, 1., 1., false), std::invalid_argument);
+    globalOptions.hydro.composition = chemistry::Composition::parse("H,He");
+    EXPECT_NO_THROW(star_formation::makeModel(globalOptions, 1., 1., false));
+    s.metalYield = .26;
+    EXPECT_THROW(s.validate(), std::invalid_argument);
+    s.metalYield = 0;
+    s.ejectionFraction = 1;
+    EXPECT_THROW(s.validate(), std::invalid_argument);
+    s.ejectionFraction = 0;
+    s.thermalEfficiency = infinity;
+    EXPECT_THROW(s.validate(), std::invalid_argument);
+}
+
+TEST_F(StarFormation, FeedbackOnlyReturnsMassMomentumHeatAndRecycledMetals) {
+    // Suppress new births. A pre-existing star is sufficient to invalidate gravity.
+    globalOptions.hydro.composition = chemistry::Composition::parse("H,C");
+    model.efficiency = 0;
+    model.feedback = {.25, .02, .5};
+    star_formation::detail::configureMetals(model.feedback, globalOptions.hydro.composition);
+    Mesh mesh(4, 0);
+    initialize(mesh);
+    mesh.initializeSpecies(2, [](auto, auto x) { x[0] = .75; x[1] = .25; });
+    stars.births.push_back({1., 1., .1});
+    bodies.push_back({{.125, .125, .125}, {-.25, .5, .75}, 1. / 16});
+    auto const before = bodies;
+    double const formed = 4 * (1 - 2 / std::exp(1.));
+    double const added = .25 * formed;
+    int releases = 0;
+    ASSERT_TRUE(form(mesh, 1., [&] { ++releases; }));
+    EXPECT_EQ(releases, 1);
+    EXPECT_EQ(bodies.front(), before.front());
+    EXPECT_EQ(bodies.back().momentum, before.back().momentum);
+    EXPECT_NEAR(bodies.back().mass, (4 - added) / 64, 1.e-16);
+    auto const &u = mesh.state(0);
+    EXPECT_DOUBLE_EQ(u[3][0][0], 4 + added);
+    double kinetic = 0;
+    for (int d = 0; d < 3; ++d) {
+        double const momentum = (d ? 0 : .5) + added * before.back().momentum[d];
+        EXPECT_NEAR(u[d][0][0], momentum, 1.e-15);
+        kinetic += .5 * momentum * momentum / (4 + added);
+    }
+    double const heat = .006 + .5 * formed;
+    EXPECT_NEAR(u[4][0][0], heat + kinetic, 1.e-15);
+    EXPECT_NEAR(u[5][0][0], Mesh::State::entropyTracer(heat), 1.e-15);
+    auto const &field = mesh.speciesField(0);
+    double const carbon = 1 + (.02 * .9 + .25 * .1) * formed;
+    EXPECT_NEAR(field.density[field.cells], carbon, 1.e-15);
+    EXPECT_NEAR(field.density[0], 4 + added - carbon, 1.e-15);
+    auto const after = bodies;
+    EXPECT_FALSE(form(mesh, 14., [&] { ++releases; }));
+    EXPECT_EQ(releases, 1);
+    EXPECT_EQ(bodies, after);
+}
+
+TEST_F(StarFormation, HeatWithoutMassReturn) {
+    Mesh mesh(4, 0);
+    initialize(mesh);
+    model.efficiency = 0;
+    model.feedback = {0., 0., .5};
+    stars.births.push_back({1., 1., 0.});
+    bodies.push_back({{.125, .125, .125}, {1., 2., 3.}, 1. / 64});
+    auto const before = bodies;
+    auto const fields = mesh.state(0);
+    ASSERT_TRUE(form(mesh, 1., [] {}));
+    EXPECT_EQ(bodies, before);
+    for (int f = 0; f < 4; ++f) EXPECT_EQ(mesh.state(0)[f][0][0], fields[f][0][0]);
+    double const heat = .5 * (1 - 2 / std::exp(1.));
+    EXPECT_NEAR(mesh.state(0)[4][0][0], fields[4][0][0] + heat, 1.e-15);
+    EXPECT_NEAR(mesh.state(0)[5][0][0], Mesh::State::entropyTracer(.006 + heat), 1.e-15);
+}
+
+TEST_F(StarFormation, FeedbackUsesContainingLeafAndSkipsTinySources) {
+    Mesh mesh(4, 1);
+    mesh.reset({{0, {{0, 0, 0}, {2, 4, 4}}}, {1, {{4, 0, 0}, {8, 8, 8}}}});
+    mesh.initialize([](auto) { return Mesh::State({0., 0., 0., 1., 2., 1.}); });
+    model.efficiency = 0;
+    model.feedback = {.25, 0., 1.};
+    stars.births.push_back({1., 1., 0.});
+    bodies.push_back({{.51, .01, .01}, {}, 1.e-15});
+    auto const tiny = bodies;
+    EXPECT_FALSE(form(mesh, 1., [] { FAIL(); }));
+    EXPECT_EQ(bodies, tiny);
+    bodies.back().mass = 1. / 512;
+    ASSERT_TRUE(form(mesh, 1., [] {}));
+    EXPECT_NEAR(mesh.state(1)[3][0][0], 1 + .25 * (1 - 2 / std::exp(1.)), 1.e-15);
+    EXPECT_EQ(mesh.state(0)[3][0][0], 1.);
+}
+
+TEST_F(StarFormation, FeedbackMetadataAndEmptyPopulation) {
+    Mesh mesh(4, 0);
+    initialize(mesh);
+    auto const config = metadata();
+    auto &s = globalOptions.starFormation;
+    amr::writeCheckpoint(mesh, path, 0, 0., config);
+    s.feedback = true;
+    EXPECT_THROW(amr::readCheckpoint(mesh, path, 1., config), std::runtime_error);
+    amr::writeCheckpoint(mesh, path, 0, 0., config);
+    amr::readCheckpoint(mesh, path, 1., config);
+    EXPECT_TRUE(stars.births.empty());
+    s.feedback = false;
+    EXPECT_THROW(amr::readCheckpoint(mesh, path, 1., config), std::runtime_error);
+    s.feedback = true;
+    s.metalYield = .1;
+    EXPECT_THROW(amr::readCheckpoint(mesh, path, 1., config), std::runtime_error);
+    s.metalYield = .02;
+    {
+        H5::H5File file(path, H5F_ACC_RDWR);
+        file.removeAttr("star_ejection_fraction");
+    }
+    EXPECT_THROW(amr::readCheckpoint(mesh, path, 1., config), std::runtime_error);
+}
+
+TEST(CenOstriker, MigrationAcrossStellarBoundary) {
+    namespace d = amr::distributed;
+    // One ID tag encodes the last cold particle and the first stellar one.
+    for (bool drift : {false, true}) {
+        std::vector<d::Body> bodies{{1, {}}, {4, {}}};
+        std::vector<d::ParticleStore::Record> births{{4, {4., .2, .1}}};
+        std::vector<dark_matter::Vector> old(2);
+        d::GravityBuffers packets(2);
+        auto &row = packets[1];
+        d::ParticleIds ids;
+        for (std::size_t id : {2, 3, 5}) {
+            d::packBody(row, {id, {{}, {}, double(id)}}, ids);
+            if (drift) row.insert(row.end(), {double(id), 0., 0.});
+            if (id >= 3) d::packBirth(row, {double(id), .2, .1});
+        }
+        ASSERT_LT(row.front(), 0.);
+        d::mergeMigrants(packets, bodies, drift ? &old : nullptr, &births, 3);
+        ASSERT_EQ(bodies.size(), 5u);
+        ASSERT_EQ(births.size(), 3u);
+        for (std::size_t i = 0; i < bodies.size(); ++i) {
+            EXPECT_EQ(bodies[i].id, i + 1);
+            if (i < 2) continue;
+            EXPECT_EQ(births[i - 2].id, i + 1);
+            EXPECT_EQ(births[i - 2].birth.time, double(i + 1));
+            if (drift && i != 3) {
+                EXPECT_EQ(old[i][0], double(i + 1));
+            }
+        }
+        row.pop_back();
+        EXPECT_THROW(d::mergeMigrants(packets, bodies, drift ? &old : nullptr, &births, 3), std::runtime_error);
+    }
+}
+
 }    // namespace

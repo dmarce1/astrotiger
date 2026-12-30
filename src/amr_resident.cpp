@@ -88,12 +88,6 @@ struct Totals {
 // Complete the same ordered long-double folds as the local solver. Only
 // the accumulated moments cross each ID boundary, including the last one.
 struct Store final : d::ParticleStore {
-    struct Record {
-        std::size_t id;
-        star_formation::Birth birth;
-    };
-    std::size_t cold = 0;
-    std::vector<Record> births;
     c::channel_communicator chain = c::create_channel_communicator("/octoII/mixed/ordered/",
         c::num_sites_arg{d::sites()}, c::this_site_arg{d::rank()}).get();
 
@@ -131,8 +125,8 @@ struct Store final : d::ParticleStore {
 
 std::unique_ptr<Store> state;
 
-// Birth records remain on the creating locality, indexed independently
-// of later migrations. Reserve before voting on an accepted source step.
+// Reserve before voting on a source step. Feedback moves the records
+// with the stellar suffix. Otherwise they stay on the creating locality.
 void reserveBirths(std::size_t extra) {
     auto &records = state->births;
     auto const limit = records.max_size();

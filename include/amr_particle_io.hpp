@@ -65,7 +65,7 @@ struct GravityCheckpoint {
 
 namespace detail {
 
-    // Both I/O paths use the same v12 metadata, dataset and validation.
+    // Both I/O paths use the same stellar metadata, dataset and validation.
     // The previous creation time carries across streamed block boundaries.
     template <bool writing>
     class StarRows {
@@ -83,6 +83,11 @@ namespace detail {
             auto const &opts = getOptions();
             auto const &s = opts.starFormation;
             require("star_efficiency", s.efficiency);
+            if (s.feedback) {
+                require("star_thermal_efficiency", s.thermalEfficiency);
+                require("star_ejection_fraction", s.ejectionFraction);
+                require("star_metal_yield", s.metalYield);
+            }
             require("star_minimum_mass", s.minimumMass);
             require("star_minimum_time", s.minimumTime);
             require("star_overdensity", s.overdensityThreshold);
