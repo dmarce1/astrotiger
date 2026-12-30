@@ -6,6 +6,8 @@ import sys
 import tempfile
 import unittest
 
+import numpy as np
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.supernova.artis import export
 
@@ -82,6 +84,31 @@ class Artis(unittest.TestCase):
         self.assertAlmostEqual(outer[0], 2.)
         self.assertEqual(outer[2][32], .5)
         self.assertEqual(outer[2][2], .5)
+
+    def test_fixed_width_fractions(self):
+        # All input masses are exactly representable, but the fractions are not.
+        shell = dict(ni56=np.float32(2.**109), fe56=np.float32(2.**110))
+        export(self.directory, [0., 1.e9], [3. * 2.**109], [shell])
+        (_, row, elements), = self.read()
+        self.assertEqual((row["X_Ni56"], row["X_Fe56"]), (1/3, 2/3))
+        self.assertEqual((elements[28], elements[26]), (1/3, 2/3))
+        self.assertEqual(row["X_Fegroup"], 1.)
+
+    def test_fixed_width_neutron_limit(self):
+        # Rounding either side to float32 can hide a value just above the limit.
+        for i, (mass, neutrons) in enumerate([
+                (np.float32(1.), math.nextafter(1.e-12, math.inf)),
+                (math.nextafter(1.e12, 0.), np.float32(1.))]):
+            path = self.directory.with_name(f"excess-{i}")
+            shell = dict(n=neutrons, h1=float(mass) - float(neutrons))
+            with self.subTest(mass=mass):
+                with self.assertRaisesRegex(ValueError, "free neutrons"):
+                    export(path, [0., 1.e9], [mass], [shell])
+                self.assertFalse(path.exists())
+
+        with self.assertWarnsRegex(UserWarning, "trace free neutrons"):
+            export(self.directory, [0., 1.e9], [np.float32(1.)], [dict(n=1.e-12, h1=1.-1.e-12)])
+        self.assertEqual(next(self.read())[2][1], 1.)
 
     def test_thin_shell_mass(self):
         inner = 1.e9
