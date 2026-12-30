@@ -105,6 +105,7 @@ def remap(times, traces, edges, *, explosion_s=0., origin=(0., 0., 0.), bulk=(0.
     """
     times = np.asarray(times, dtype=float)
     edges = [float(v) for v in edges]
+    explosion_s = float(explosion_s)
     if (len(edges) < 2 or edges[0] != 0 or not all(0 <= a < b < C for a, b in zip(edges, edges[1:]))
             or not 0 < tolerance < 1 or not isfinite(explosion_s)):
         raise ValueError("Invalid velocity edges, age or homology tolerance")
@@ -135,7 +136,8 @@ def remap(times, traces, edges, *, explosion_s=0., origin=(0., 0., 0.), bulk=(0.
     for i, trace in enumerate(traces):
         if i != trace.id:
             raise ValueError("Missing, duplicate or reordered tracer IDs")
-        m = trace.mass
+        # A float32 mass can overflow in the energy sums and mask a failed check.
+        m = float(trace.mass)
         x = replay(times, trace, rtol=rtol, freeze_cold=freeze_cold, dense=dense)
         total += m
         _deposit(inventory, m, x)

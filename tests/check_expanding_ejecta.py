@@ -70,6 +70,19 @@ class Expansion(unittest.TestCase):
         self.assertEqual([a["prior_age_s"], a["age_s"], b["prior_age_s"], b["age_s"]],
                          [1., 2., 2., 2.75])
 
+    def test_fixed_width_epoch(self):
+        # The epoch fits float32 exactly, but the individual sample times do not.
+        epoch = np.float32(2.**32)
+        self.times += float(epoch) - self.options["explosion_s"]
+        self.options["explosion_s"] = epoch
+        h = self.history()
+        with self.subTest(operation="assess"):
+            a, b = assess(h, **self.options)["intervals"]
+            self.assertEqual((a["prior_age_s"], a["age_s"], b["age_s"]), (80., 90., 100.))
+        with self.subTest(operation="remap"):
+            model = remap(h.times, h, [0., 9.e8, 2.e9], **self.options, freeze_cold=True)
+            self.assertEqual((model.diagnostics["prior_age_s"], model.age_s), (90., 100.))
+
     def test_first_interval_can_fail(self):
         self.rows[0, :2, 6] /= 1.04
         result = assess(self.history(), **self.options)
