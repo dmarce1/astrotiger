@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "amr_fv_shocks.hpp"
 #include "euler_state.hpp"
 #include "gray_exchange_step.hpp"
 #include "m2_transport.hpp"
@@ -66,6 +67,11 @@ class MovingGas {
     std::vector<Entry> columns_;
     std::vector<std::size_t> offset_;
     std::vector<Gas> state_, trial_, ghosts_;
+    amr::PatchShocks<3> shocks_;
+
+    std::size_t key(int p, int i, bool owned) const {
+        return offset_[p] + i + (owned ? 0 : state_.size());
+    }
 
     static bool same(auto const& a, auto const& b) {
         return std::memcmp(a.data(), b.data(), sizeof(double) * a.size()) == 0;
@@ -126,6 +132,22 @@ public:
         }
     }
 
+    void detectInterior(auto const &layout, amr::distributed::Partition<3> const *part) {
+        shocks_.interiors(state_.size() + ghosts_.size(), layout, part,
+            [&](amr::Cell c) { return key(c.patch, c.index, true); },
+            [&](amr::Cell c) -> Gas const & { return at(c.patch, c.index); });
+    }
+
+    void detectInterfaces(auto const &faces, amr::distributed::Partition<3> *part, bool veto) {
+        auto const owns = [&](int p) { return !part || part->owns(p); };
+        // Equal gas means skip the entire face solve below. No need to
+        // send flags for those faces, including replicated planar layers.
+        shocks_.interfaces(faces, part, [&](amr::Cell c) { return key(c.patch, c.index, owns(c.patch)); },
+            [&](amr::Cell c) -> Gas const & {
+                return (owns(c.patch) ? state_ : ghosts_)[offset_[c.patch] + c.index];
+            }, veto, true);
+    }
+
     bool validGhosts() const {
         return std::ranges::all_of(ghosts_, [&](auto const& g) { return valid(g); });
     }
@@ -137,7 +159,8 @@ public:
         auto const& a = (left ? state_ : ghosts_)[offset_[p] + i];
         auto const& b = (right ? state_ : ghosts_)[offset_[q] + j];
         if (a != b) {
-            auto const flux = solveRiemannProblem(a, b, axis);
+            auto const flux = solveRiemannProblem(a, b, axis,
+                shocks_.face(key(p, i, left != 0), key(q, j, right != 0), axis));
             if (left) {
                 auto const f = a.flux(axis);
                 auto& u = trial_[offset_[p] + i];

@@ -3,6 +3,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <stdexcept>
@@ -91,6 +92,42 @@ void nativeNoh() {
         }
     }
     require(ok, "native full-square initial profile or face flux mismatch");
+}
+
+// Every cell on one owner touches a compressive jump inside its
+// two-cell block. That jump is invisible in the other owner's single
+// strip of means. The intermediate pressure prevents additional flags
+// where active and inactive blocks meet, even across a split face.
+void remoteTransverseFlags() {
+    using State = ref::Air;
+    fv::Mesh<State> mesh(10, amr::planar::layout(10, "implosion"));
+    amr::FieldShocks<2> shocks;
+    bool ok = true, remote = false, mixed = false;
+    for (std::size_t pass = 0; pass < 2 * dist::sites(); ++pass) {
+        int const axis = int(pass % 2);
+        auto const active = [&](int p) { return mesh.part.owner(p) == pass / 2; };
+        for (int p = 0; p < int(mesh.layout.size()); ++p) {
+            if (!mesh.part.owns(p)) continue;
+            auto const &box = mesh.layout[p].box;
+            forEach(box, [&](auto const &x) {
+                bool const low = x[axis] == box.lowerBound(axis);
+                double const v = active(p) && low ? .7 : 0.;
+                double const pressure = active(p) ? (low ? 1. : 1.7) : 1.25;
+                mesh.cells[p][box.flatten(x)] = ref::gas<State>(1, axis ? 0 : v, axis ? v : 0, pressure);
+            });
+        }
+        mesh.exchange();
+        shocks.detect(mesh, mesh.cells);
+        for (auto const &[l, r, d, half] : mesh.plan.interfaces) {
+            bool const expected = axis != d && (active(l.patch) || active(r.patch));
+            ok &= shocks.face(l, r, d) == expected;
+            remote |= expected && active(l.patch) != active(r.patch);
+            mixed |= expected && half >= 0;
+        }
+    }
+    auto const result = dist::maximum({double(!ok), double(remote), double(mixed), 0});
+    require(!result[0] && (dist::sites() == 1 || result[1]) && result[2],
+        "missing FV transverse flag across owner or refinement boundary");
 }
 
 void failure() {
@@ -449,6 +486,7 @@ void checkPlanarFv() {
     nativeNoh();
     uniformRt();
     a.levels = 1;
+    remoteTransverseFlags();
     failure();
     quietRt(false);
     quietRt(true);

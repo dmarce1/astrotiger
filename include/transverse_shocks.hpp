@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <experimental/simd>
 #include <numbers>
@@ -21,6 +22,21 @@ template <typename T>
 auto strongCompression(T const &vL, T const &vR, T const &aL, T const &aR) {
     using std::max;
     return vL - vR > T(0.06f) * max(aL, aR);
+}
+
+// Compare ordered cell means, including across a patch or locality boundary.
+// Only take acoustic square roots for a candidate pressure jump.
+template <typename T>
+bool strongTransverseShock(T pL, T rhoL, T mL, T pR, T rhoR, T mR, T gamma) {
+    return strongPressureJump(pL, pR, T(std::numbers::sqrt2 / 2)) &&
+        strongCompression(mL / rhoL, mR / rhoR, std::sqrt(gamma * pL / rhoL),
+            std::sqrt(gamma * pR / rhoR));
+}
+
+template <typename State>
+bool strongTransverseShock(State const &left, State const &right, int axis) {
+    return strongTransverseShock(left.getPressure(), left.getDensity(), left.getMomentum(axis),
+        right.getPressure(), right.getDensity(), right.getMomentum(axis), State::kGamma);
 }
 
 template <int D>

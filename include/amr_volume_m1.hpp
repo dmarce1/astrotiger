@@ -507,7 +507,13 @@ public:
                 if (owns(p)) interior(p, lambda[layout_[p].level], dt);
         };
         if (part_) {
-            d::InteriorWork const overlap(work);
+            // Gas interfaces can mark either adjacent strip, so defer
+            // the flux sweep but overlap all local shock tests instead.
+            auto const local = [&] {
+                if (job_.hydro()) gas_->detectInterior(layout_, &*part_);
+                else work();
+            };
+            d::InteriorWork const overlap(local);
             // Partition checks packet sizes after exchange. If unpacking
             // fails, join the same vote as peers with completed trial fields.
             try {
@@ -529,12 +535,18 @@ public:
             } catch (std::exception const&) {
                 veto = true;
             }
-            stats_.bytes = part_->bytes;
-            stats_.packets = part_->packets;
         }
         bool transverse = false;
         try {
-            if (!part_) work();
+            if (job_.hydro()) {
+                if (!part_) gas_->detectInterior(layout_, nullptr);
+                gas_->detectInterfaces(interfaces_, part_ ? &*part_ : nullptr, veto);
+            }
+            if (part_) {
+                stats_.bytes = part_->bytes;
+                stats_.packets = part_->packets;
+            }
+            if (!part_ || (job_.hydro() && !veto)) work();
             if (!veto) {
                 OCTOII_APEX_PHASE(facesTime, "radiation.volume_faces");
                 for (auto const& e : interfaces_) {

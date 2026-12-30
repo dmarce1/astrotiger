@@ -17,6 +17,7 @@
 #include "binary_components.hpp"
 #include "binary_rotation.hpp"
 #include "euler_state.hpp"
+#include "fv_shocks.hpp"
 #include "gravity.hpp"
 #include "literature_gravity.hpp"
 #include "options.hpp"
@@ -146,6 +147,7 @@ namespace {
         Binary frame;
         double h, dv;
         Grid u, half, next;
+        FVShocks shocks;
         std::vector<Faces> faces;
         std::vector<Vec> transport;
         std::vector<double> phi, donorFraction;
@@ -228,8 +230,8 @@ namespace {
             double const weight = dt / h;
             for (int i = 0; i < n - !periodic; ++i) {
                 int const j = (i + 1 == n ? 0 : i + 1);
-                auto const flux = solveRiemannProblem(faces[i].hi, faces[j].lo, axis);
                 auto const l = at(i), r = at(j);
+                auto const flux = solveRiemannProblem(faces[i].hi, faces[j].lo, axis, shocks.face(l, r, axis));
                 transport[l][axis] = weight * flux[3];
                 // Hanawa's split Coriolis term. Half from the average
                 // mass flux at adjacent faces, half from cell momentum.
@@ -275,6 +277,13 @@ namespace {
         void update(Grid const& stage, Grid& dest, double dt, double drag, bool finish) {
             dest = u;
             int const n = mesh.n;
+            shocks.reset(stage.size());
+            std::size_t stride = 1;
+            for (int axis = 2; axis >= 0; --axis) {
+                shocks.scan(0, stage.size(), axis, n, stride, periodic,
+                    [&](std::size_t i) -> Gas const & { return stage[i]; });
+                stride *= n;
+            }
             escaping.clear();
             for (int i = 0; i < n; ++i)
                 for (int j = 0; j < n; ++j) {

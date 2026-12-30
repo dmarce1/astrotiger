@@ -233,7 +233,8 @@
                 cells[offset_[p] + i].mortar = int(boundary_.size()) + j + 1;
             }
         }
-        device_ = Device<D, relativistic>::create(basis<D>(), cells.data(), int(cells.size()), metrics, params);
+        device_ = Device<D, relativistic>::create(basis<D>(), cells.data(), int(cells.size()),
+            metrics, params, !relativistic && hllc && !uniformSpacing && !partition && complete_);
         if (!indices.empty()) device_->configureExports(indices.data(), int(indices.size()));
         if (!sources.empty())
             device_->configureGhosts(sources.data(), int(sources.size()));

@@ -154,9 +154,51 @@ bool check(int width, double end, bool ader, Subcells flux, Errors &previous) {
     return pass;
 }
 
+// Put either the pressure jump or the transverse contact across the
+// owner boundary. Compare every node, including the two periodic seams.
+void transverse(bool ader, bool mixed, bool remoteJump) {
+    constexpr int width = 4;
+    constexpr double dt = 1.e-7;
+    int const n = mixed ? 2 * width : width;
+    using Box2 = amr::Region<2>;
+    Mesh serial(width, {{0, Box2({0, 0}, {width, width / 2})},
+        {int(mixed), Box2({0, n / 2}, {n, n})}});
+    int const shock = remoteJump ? 1 : 0;
+    for (int p = 0; p < 2; ++p) {
+        int const count = p ? n : width;
+        auto const &box = serial.layout[p].box;
+        forEach(box, [&](amr::Point x) {
+            double const rho = x[1 - shock] >= count / 2 ? 2. : 1.;
+            bool const high = x[shock] >= count / 2 && (remoteJump || p == 0);
+            double const thermal = high ? 6. : 1.5;
+            Gas u;
+            u.setDensity(rho);
+            u.setMomentum(shock, high ? 0. : rho);
+            u.setEnergy(thermal + (high ? 0. : 0.5 * rho));
+            u.setTau(Gas::entropyTracer(thermal));
+            serial.state[serial.offset[p] + box.flatten(x)].fill(u);
+        });
+    }
+    auto distributed = serial;
+    Stepper stepper;
+    stepper.setSubcells(Subcells::hllc);
+    stepper.step(serial, Transfer{}, width, ader, dt, 1. / 7, true);
+    auto const batch = advanceOwners(distributed, width, ader, 0, 0., dt, 1, Subcells::hllc);
+    amr::Point const x{n / 2 - int(!remoteJump), n / 2};
+    auto const i = serial.offset[1] + serial.layout[1].box.flatten(x);
+    auto const rho = serial.state[i][endpoint(1 - shock, 0, 1)].getDensity();
+    if (!(rho < 2. - 1.e-7) || batch.result.time != dt || !batch.result.packets ||
+        bool(batch.remoteMixed) != mixed || serial.state != distributed.state)
+        throw std::runtime_error("Incorrect HPX transverse shock control");
+}
+
 bool study() {
     if (amr::distributed::sites() != 2) throw std::runtime_error("Expected two HPX localities");
     bool ok = true;
+    for (bool ader : {false, true})
+        for (bool mixed : {false, true})
+            for (bool remoteJump : {false, true})
+                transverse(ader, mixed, remoteJump);
     for (auto flux : {Subcells::llf, Subcells::hllc}) {
         for (bool ader : {false, true}) {
             Errors previous{};

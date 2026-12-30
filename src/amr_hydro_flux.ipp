@@ -129,7 +129,8 @@ typename HydroImpl<I, D, Model>::FaceFlux HydroImpl<I, D, Model>::solve(Interfac
         grids_[owner.patch].template projectEulerFlux<D - 1>(
             left, right, axis, index, sample, plasma.data());
     else
-        grids_[owner.patch].template projectEulerFlux<D - 1>(left, right, axis, index, sample);
+        grids_[owner.patch].template projectEulerFlux<D - 1>(
+            left, right, axis, index, sample, nullptr, transverseShock(face));
     FaceFlux flux;
     for (int f = 0; f < Grid::kFieldCount; ++f) {
         std::copy_n(left[f].begin(), Grid::kModeSurface, flux[f].begin());
@@ -168,7 +169,8 @@ typename HydroImpl<I, D, Model>::FaceFlux HydroImpl<I, D, Model>::aderFlux(
     auto const right = trace(face.right, -1, delta < 0);
     Cell const owner = delta > 0 ? face.right : face.left;
     auto const index = faceIndex(owner, sample);
-    grids_[owner.patch].template projectEulerFlux<D>(left, right, face.axis, index, sample);
+    grids_[owner.patch].template projectEulerFlux<D>(
+        left, right, face.axis, index, sample, nullptr, transverseShock(face));
     FaceFlux result;
     if (mass)
         std::copy_n(left[D].begin(), mass->size(), mass->begin());

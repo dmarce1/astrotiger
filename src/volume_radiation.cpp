@@ -18,6 +18,7 @@
 #include "amr_volume_shell_run.hpp"
 #include "amr_volume_sphere_run.hpp"
 #include "euler_state.hpp"
+#include "fv_shocks.hpp"
 #include "m2_transport.hpp"
 #include "m3_transport.hpp"
 #include "m4_transport.hpp"
@@ -50,6 +51,13 @@ long double advanceGas(Setup const& p, Box const& box, std::vector<Gas>& gas,
     std::vector<Gas>& next, double dt) {
     bool const uniform = !p.radial &&
         std::equal(gas.begin() + p.width, gas.end(), gas.begin());
+    FVShocks shocks;
+    if (!uniform) {
+        shocks.reset(gas.size());
+        for (int d = 0; d < 3; ++d)
+            shocks.scan(0, gas.size(), d, box.n[d], box.stride[d], p.boundary(d, 1) == Boundary::periodic,
+                [&](std::size_t i) -> Gas const & { return gas[i]; });
+    }
     next = gas;
     long double net = 0;
     for (int i = 0; i < box.size(); ++i) {
@@ -61,7 +69,7 @@ long double advanceGas(Setup const& p, Box const& box, std::vector<Gas>& gas,
             bool const wrap = p.boundary(d, 1) == Boundary::periodic;
             if (!high || wrap) {
                 int const j = i + (high ? 1 - p.width : 1) * box.stride[d];
-                auto const f = solveRiemannProblem(a, gas[j], d);
+                auto const f = solveRiemannProblem(a, gas[j], d, shocks.face(i, j, d));
                 add(next[i], -step, f);
                 add(next[j], step, f);
             }

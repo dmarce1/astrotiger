@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "amr_fv_shocks.hpp"
 #include "amr_volume_shell_physics.hpp"
 #include "amr_volume_sphere.hpp"
 
@@ -105,6 +106,7 @@ class Grid {
     std::vector<amr::Interface> faces_;
     std::vector<int> offsets_;
     std::vector<Leaf<U>> state_, trial_;
+    amr::PatchShocks<3> shocks_;
     std::vector<double> power_;
     Budget budget_{};
     m::Traffic traffic_;
@@ -158,7 +160,7 @@ class Grid {
         auto const &a = state_[i];
         auto const &b = state_[j];
         if (a.gas != b.gas) {
-            auto const flux = solveRiemannProblem(a.gas, b.gas, axis);
+            auto const flux = solveRiemannProblem(a.gas, b.gas, axis, shocks_.face(i, j, axis));
             if (left.gas) {
                 auto const f = a.gas.flux(axis);
                 for (int k = 0; k < Gas::kFields; ++k)
@@ -268,7 +270,8 @@ class Grid {
                 double const removed = loss(j, i, sign, f);
                 if (removed) isotropic(trial_[i].u, -.5 * lambda * removed);
                 if (sign > 0)
-                    add(trial_[i].gas, step.gas, solveRiemannProblem(donor.gas, state_[i].gas, axis));
+                    add(trial_[i].gas, step.gas,
+                        solveRiemannProblem(donor.gas, state_[i].gas, axis, shocks_.face(j, i, axis)));
             });
         };
         // Earlier donors are z-, y-, x-. The local row follows, then
@@ -298,7 +301,8 @@ class Grid {
                         }
                     }
                     if (sign > 0)
-                        add(trial_[i].gas, -step.gas, solveRiemannProblem(state_[i].gas, state_[j].gas, a));
+                        add(trial_[i].gas, -step.gas,
+                            solveRiemannProblem(state_[i].gas, state_[j].gas, a, shocks_.face(i, j, a)));
                 });
                 wall(sign, [&](int i, int at) {
                     auto const &u = state_[i].u;
@@ -392,14 +396,28 @@ public:
         double speed = 1 / job_.ratio;
         std::size_t active = 0, corrected = 0;
         bool veto = false;
+        auto const index = [&](Cell c) { return key(c); };
+        auto const read = [&](Cell c) -> Gas const & { return state_[key(c)].gas; };
+        auto const scan = [&] {
+            shocks_.interiors(state_.size(), layout_, part_ ? &*part_ : nullptr, index, read);
+        };
         try {
-            if (part_)
+            if (part_) {
+                d::InteriorWork const overlap(scan);
                 part_->halos<d::HaloStencil::interfaces>(0, layout_, U{}.size() + Gas::kFields, 0,
                     [&](Cell c, bool, auto const &transfer) {
                         auto &[u, g] = state_[key(c)];
                         for (double &value : u) transfer(value);
                         for (double &value : g) transfer(value);
-                    });
+                    }, &overlap);
+            } else scan();
+        } catch (std::exception const &) {
+            if (!part_) throw;
+            veto = true;
+        }
+        try {
+            shocks_.interfaces(faces_, part_ ? &*part_ : nullptr, index, read, veto);
+            if (veto) throw std::runtime_error("Rejected Cartesian shell halo");
             if constexpr (order > 1)
                 for (int i = 0; i < int(state_.size()); ++i) closure_.close(i, state_[i].u);
 
