@@ -7,6 +7,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include <helmholtz/eos.hpp>
 #include <hpx/hpx_init.hpp>
@@ -181,6 +182,81 @@ void limitTest() {
         "Burn accounting on uniform mesh");
 }
 
+#ifdef OCTOII_JAMES
+void diodeWorkTest() {
+    Mesh mesh(4, 0);
+    mesh.enableDiode();
+    auto const gas = state(1.e9, 0.);
+    mesh.initialize([&](auto const &) { return gas; });
+    auto &u = mesh.state(0);
+    auto &energy = u[4];
+    double const e = energy[0][0];
+    // A troubled mode invalidates some nodes, while the mean can
+    // supply a small debit. Gas and composition must be limited together.
+    energy[1][0] = 2 * e;
+    mesh.speciesField(0).higher[0] = 1.e-8;
+    require(amr::gravity_work::reserve(u, 0) == 0, "Missing polynomial deficit");
+    std::vector<std::vector<double>> work(1, std::vector<double>(64));
+    work[0][0] = -1.e-6 * e;
+    amr::gravity_work::apply(mesh, work);
+    require(energy[0][0] == e - 1.e-6 * e && energy[1][0] == 0 &&
+        mesh.speciesField(0).higher[0] == 0, "Diode gravity work did not limit the troubled cell");
+    require(energy[0][1] == e, "Unnecessary atmospheric transfer");
+    std::ranges::fill(work[0], -2 * e);
+    bool rejected = false;
+    try {
+        amr::gravity_work::apply(mesh, work);
+    } catch (std::domain_error const &) {
+        rejected = true;
+    }
+    require(rejected && energy[0][1] == e, "Invalid gravity debit committed");
+}
+
+void diodeTest() {
+    // A uniform through-flow would have zero net loss on a periodic mesh.
+    // The diode blocks the inlet, with either a coarse or fine outlet.
+    for (double velocity : {-0.2, 0.2}) {
+        Mesh mesh(4, 1);
+        mesh.enableDiode();
+        mesh.reset({{0, {{0, 0, 0}, {2, 4, 4}}}, {1, {{4, 0, 0}, {8, 8, 8}}}});
+        auto const gas = state(2.e8, velocity);
+        mesh.initialize([&](auto const &) { return gas; });
+        mesh.enableDetonation();
+        int crossings = 0;
+        mesh.visitNeighborFaces([&](amr::Cell l, amr::Cell r, int axis) {
+            if (l.patch != r.patch) {
+                require(axis == 0 && l.patch == 0, "Wrapped diode neighbor");
+                ++crossings;
+            }
+        });
+        require(crossings == 64, "Missing interior mortars at diode");
+        amr::PeriodicGravity gravity(mesh, 1., 0.125, std::span<dark_matter::Particle>{},
+            gravity::Method::multigrid, true);
+        auto const initial = mesh.totals();
+        auto const step = gravity.advanceBatch(0., 1.e-5, 1, amr::TimeStepping::subcycle);
+        auto const final = mesh.totals();
+        auto const loss = mesh.lastOutflow();
+        require(step.fineSteps == 2 && std::abs(loss[3] / step.time - 0.2) < 1.e-3,
+            "Incorrect one-sided mass flux");
+        require(std::abs(final[3] - initial[3] + loss[3]) < 2.e-12, "Diode mass imbalance");
+        require(std::abs(mesh.lastOutflowJz()) < 2.e-12, "Asymmetric diode torque");
+        require(loss[4] > 0 && loss[5] < 0 && std::abs(final[4] - initial[4] +
+            step.finalPotential - step.initialPotential + loss[4] + loss[5] -
+            step.sourceHeat) < 2.e-11, "Diode energy imbalance");
+        for (std::size_t p = 0; p < mesh.size(); ++p) {
+            auto const &rho = mesh.state(p).getDensity()[0];
+            auto const partial = mesh.species(p);
+            for (std::size_t i = 0; i < rho.size(); ++i) {
+                double sum = 0;
+                for (int s = 0; s < mesh.speciesCount(); ++s)
+                    sum += partial[s * rho.size() + i];
+                require(std::abs(sum - rho[i]) < 2.e-13, "Diode species imbalance");
+            }
+        }
+    }
+}
+#endif
+
 }    // namespace
 
 int main() {
@@ -194,6 +270,10 @@ int main() {
         shockTest();
         ignitionTest();
         limitTest();
+#ifdef OCTOII_JAMES
+        diodeWorkTest();
+        diodeTest();
+#endif
         std::cout << "Local 3D AMR detonation checks passed\n";
         return hpx::local::finalize();
     }, 2, argv, params);

@@ -46,6 +46,7 @@
 #include "amr_hydro_limiter.ipp"
 #include "amr_hydro_shocks.ipp"
 #include "amr_hydro_flux.ipp"
+#include "amr_hydro_diode.ipp"
 #include "amr_hydro_step.ipp"
 #ifdef OCTOII_CUDA
 #include "amr_hydro_endpoint.ipp"

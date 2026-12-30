@@ -1,4 +1,4 @@
-// Periodic gas with periodic or isolated gravity at synchronized AMR cycle boundaries.
+// Periodic or isolated gravity at synchronized AMR cycle boundaries.
 #pragma once
 
 #include <algorithm>
@@ -930,11 +930,27 @@ private:
             }
         });
         mesh_.exchangeGravityPotential(mid);
+        if constexpr (Mesh::isHelmholtz)
+            mesh_.outflowPotential(mid);
         mesh_.visitMassFluxes([&](Cell l, Cell r, double dl, double dr) {
-            // Subtract div(M phi_face) and phi_mid delta rho together.
-            // Both sides receive half the signed potential drop, in
-            // their own volumes. A fine mortar replaces the coarse flux.
-            double const drop = 0.5 * (mid[l.patch][l.index] - mid[r.patch][r.index]);
+            // Both sides see the same mass transfer, scaled by their
+            // own volumes. A fine mortar replaces the coarse flux.
+            double const difference = mid[l.patch][l.index] - mid[r.patch][r.index];
+            if constexpr (Mesh::isHelmholtz) {
+                if (mesh_.spatialIndex().topology().physical[0]) {
+                    // At a stellar surface a half share can charge the
+                    // atmosphere more than its entire internal energy.
+                    // Split the same integrated work by adjacent density,
+                    // equivalent to moving Phi_face toward the tenuous side.
+                    double const a = mesh_.state(l.patch)[3][0][l.index];
+                    double const b = mesh_.state(r.patch)[3][0][r.index];
+                    double const scale = difference / (a + b);
+                    work_[l.patch][l.index] += dl * (scale * a);
+                    work_[r.patch][r.index] += dr * (scale * b);
+                    return;
+                }
+            }
+            double const drop = 0.5 * difference;
             if (mesh_.owns(l.patch)) {
                 work_[l.patch][l.index] += dl * drop;
             }

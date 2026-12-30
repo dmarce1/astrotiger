@@ -346,7 +346,12 @@ namespace detail {
                 first += n;
             }
         }
-        if constexpr (!writing) validateLayout(layout, mesh.baseWidth(), mesh.maxLevel());
+        if constexpr (!writing) {
+            Topology<D> topology{};
+            if constexpr (requires { mesh.lastOutflowJz(); })
+                topology = mesh.spatialIndex().topology();
+            validateLayout(layout, mesh.baseWidth(), mesh.maxLevel(), topology);
+        }
         // Concatenate row-major patches in table order along the cell axis.
         // Each hyperslab is one contiguous mode of the destination patch.
         hsize_t total = 0;
@@ -528,6 +533,11 @@ namespace detail {
                     require("omega_lambda", scale.omegaLambda);
                     require("contracting", int(scale.contracting));
                 }
+            }
+            if constexpr (requires { mesh.lastOutflowJz(); }) {
+                bool const diode = mesh.spatialIndex().topology().physical[0];
+                if (diode || (!writing && file.attrExists("diode")))
+                    require("diode", int(diode));
             }
             require("base_width", mesh.baseWidth());
             require("max_level", mesh.maxLevel());

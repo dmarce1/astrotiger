@@ -1,0 +1,77 @@
+"""Search actual DWD histories for hot, fuel-consuming tracers.
+
+Each CSV row is the first candidate on one trajectory for one stage.
+A sequence of new candidates can be compared with the advancing pressure
+front. Heating, local burning and a self-sustained detonation are distinct.
+"""
+
+import argparse
+import csv
+from collections import deque
+from pathlib import Path
+import sys
+
+import numpy as np
+
+from .ejecta import History
+from .network import postprocess
+
+
+def search(directory, freeze_cold=False):
+    history = History(directory / "tracers.bin")
+    # Retain only the evolving component positions. Inactive stars no
+    # longer compete for a tracer after their measured mass vanishes.
+    centers = np.empty((len(history.times), 2, 3))
+    present = np.empty(centers.shape[:2], dtype=bool)
+    with (directory / "binary.csv").open() as stream:
+        for i, (row, t) in enumerate(zip(csv.DictReader(stream), history.times, strict=True)):
+            if int(row["cycle"]) != i or float(row["time_s"]) != t:
+                raise ValueError("Tracer and binary clocks disagree")
+            for k, name in enumerate(("primary", "secondary")):
+                centers[i, k] = [float(row[f"{name}_{d}"]) for d in "xyz"]
+                present[i, k] = float(row[f"{name}_mass_g"]) > 0
+    for trace in history:
+        if (not 0 < trace.mass < float("inf") or not np.isfinite(trace.rows).all()
+                or np.any(trace.rows[:, 6:8] <= 0)):
+            raise ValueError(f"Invalid sample for tracer {trace.id}")
+        if trace.rows[:, 7].max() < 3.e8:
+            continue
+        knots = np.column_stack((history.times, trace.rows[:, 6:8]))
+        prior = deque([trace.initial], maxlen=5)
+        found = set()
+        for i in range(1, len(knots)):
+            abundance = postprocess(knots[i-1:i+1], prior[-1], freeze_cold=freeze_cold)
+            old = prior[0]
+            prior.append(abundance)
+            t, rho, temp = knots[i]
+            if temp < 3.e8:
+                continue
+            position = trace.rows[i, :3]
+            radius = np.linalg.norm(position - centers[i], axis=1)
+            if not present[i, 0] or (present[i, 1] and radius[0] >= radius[1]):
+                continue
+            for fuel, threshold in (("he4", 3.e8), ("c12", 1.5e9)):
+                if (fuel in found or temp < threshold or old[fuel] < .01
+                        or abundance[fuel] >= .8 * old[fuel]):
+                    continue
+                if fuel == "c12" and (old["he4"] >= .01 or rho < 1.e6):
+                    continue
+                found.add(fuel)
+                yield (fuel, trace.id, trace.mass, history.times[max(0, i-5)], t, *position, radius[0], rho, temp,
+                       old[fuel], abundance[fuel], abundance["o16"] - old["o16"],
+                       abundance["ne20"] - old["ne20"])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--freeze-cold", action="store_true")
+    args = parser.parse_args()
+    out = csv.writer(sys.stdout)
+    out.writerow(("candidate", "id", "mass_g", "time_before_s", "time_s", "x", "y", "z", "primary_radius_cm", "rho",
+                  "T_K", "X_before", "X_after", "delta_O16", "delta_Ne20"))
+    out.writerows(search(args.directory, args.freeze_cold))
+
+
+if __name__ == "__main__":
+    main()
