@@ -238,6 +238,66 @@ void checkFeedbackAndRetry() {
     EXPECT_DOUBLE_EQ(retry.lastSourceHeat(), clean.lastSourceHeat());
 }
 
+// Independent physical-frame reference. Undo the scale factors on the data,
+// leaving both the original reaction kernel and its code units unchanged.
+void checkExpanding(bool modern) {
+    configure(1.e8, modern);
+    auto& opts = globalOptions;
+    auto& scale = opts.grid.scale;
+    scale.initial = 0.5;
+    scale.rate = 128.;
+    using Volume = amr::Hydro3D;
+    Volume grid(4, 0, amr::LayoutMode::patch, 4, {}, scale);
+    grid.initialize([](auto const&) {
+        return Volume::State{{0., 0., 0., rho, thermal, Volume::State::entropyTracer(thermal)}};
+    });
+    initializeMixture(grid);
+    auto const before = grid.totals();
+    auto partial = opts.abel.initial;
+    for (double& x : partial)
+        x *= before[3];
+    double heat = 0.;
+    for (double a : {scale.initial, scale.initial + dt * scale.rate}) {
+        double const a3 = a * a * a, a5 = a3 * a * a;
+        opts.abel.field.redshift = 1. / a - 1.;
+        for (double& x : partial)
+            x /= a3;
+        heat += a5 * abel::reactNode(before[3] / a3, (before[4] + heat) / a5, dt / 2,
+            Volume::State::kGamma, partial);
+        for (double& x : partial)
+            x *= a3;
+    }
+    opts.abel.field.redshift = 120.;    // Must be superseded by the step endpoints.
+    ASSERT_GT(heat, 0.);
+    ASSERT_DOUBLE_EQ(grid.advance(0., dt), dt);
+    EXPECT_NEAR(grid.lastSourceHeat(), heat, 2.e-11);
+    EXPECT_NEAR(grid.totals()[4] - before[4], heat, 2.e-11);
+    EXPECT_EQ(opts.abel.field.redshift, 120.);
+    for (std::size_t s = 0; s < partial.size(); ++s)
+        EXPECT_NEAR(grid.species(0)[s * 64], partial[s], 2.e-12);
+}
+
+// A stationary particle box of length L advances unit-box hydro by dt/L.
+// With no force or gradients the reaction history must be independent of L.
+void checkBoxClock(bool modern) {
+    configure(1.e8, modern);
+    auto const evolve = [](double length) {
+        Mesh mesh(4, 0);
+        mesh.initialize([](auto const&) {
+            return Mesh::State{{0., 0., rho, thermal, Mesh::State::entropyTracer(thermal)}};
+        });
+        initializeMixture(mesh);
+        Mesh::Kick kick{};
+        kick.length = length;
+        double const step = mesh.advance(0., dt / length, amr::TimeStepping::synchronized, kick);
+        EXPECT_EQ(step * length, dt);
+        EXPECT_GT(mesh.lastSourceHeat(), 0.);
+        auto const x = mesh.species(0);
+        return std::vector<double>(x.begin(), x.end());
+    };
+    EXPECT_EQ(evolve(1.), evolve(4.));
+}
+
 void checkAmrCooling(bool modern) {
     configure(0., modern);
     Mesh mesh(4, 1);
@@ -296,6 +356,8 @@ TEST(AbelHydro, SplitSourcesFeedbackRetryAndRestart) {
                           checkOptions(modern);
                           checkUniform(modern);
                           checkAmrCooling(modern);
+                          checkExpanding(modern);
+                          checkBoxClock(modern);
                       }
                       checkFeedbackAndRetry();
                       globalOptions = {};
