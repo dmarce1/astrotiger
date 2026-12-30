@@ -10,6 +10,7 @@
 #include <numbers>
 #include <span>
 #include <stdexcept>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -147,6 +148,35 @@ namespace {
         params.sigma8 = 0.;
         params.background.omegaC = -0.3;
         EXPECT_THROW(generate(128), std::invalid_argument);
+    }
+
+    template <class Rows>
+    void checkNestedLattice() {
+        Grid const grid{3, 0, 3, nullptr};
+        auto const zero = [](std::span<Complex> modes, bool) {
+            std::fill(modes.begin(), modes.end(), Complex{});
+        };
+        int calls = 0;
+        auto const outer = lattice<Rows>(grid, 3., false, 1., 1., 2.,
+            [&](std::span<Complex> modes, bool derivative) {
+                // Planning another transform of the same row type must not
+                // attempt to reacquire a lock held by the outer lattice.
+                auto const inner = lattice<Rows>(grid, 3., false, 1., 1., 2., zero);
+                ASSERT_EQ(inner.size(), 27u);
+                EXPECT_EQ(inner[26].position, (Vector{2., 2., 2.}));
+                EXPECT_EQ(inner[26].momentum, Vector{});
+                zero(modes, derivative);
+                ++calls;
+            });
+        EXPECT_EQ(calls, 2);
+        ASSERT_EQ(outer.size(), 27u);
+        EXPECT_EQ(outer[26].position, (Vector{2., 2., 2.}));
+        EXPECT_EQ(outer[26].momentum, Vector{});
+    }
+
+    TEST(Lpt, LocalFillCanBuildAnotherLattice) {
+        checkNestedLattice<std::vector<Particle>>();
+        checkNestedLattice<ParticleBlock>();
     }
 
     TEST(Lpt, SingleObliqueWaveHasZeroQuadraticDisplacement) {

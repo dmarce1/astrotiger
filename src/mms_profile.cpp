@@ -3,10 +3,10 @@
 #include <cstddef>
 #include <numbers>
 #include <random>
-#include <stdexcept>
 
 #include <fftw3.h>
 
+#include "gravity_fftw.hpp"
 #include "mms_profile.hpp"
 
 namespace mms {
@@ -27,18 +27,14 @@ void noise(std::mt19937_64& random, auto const& consume) {
     constexpr int kShape[]{3, width, width, width};
     std::array<double, 3 * width * width * width> input;
     fftw_complex spectrum[3 * width * width * (width / 2 + 1)];
-    fftw_plan const plan = fftw_plan_dft_r2c(4, kShape, input.data(), spectrum, FFTW_ESTIMATE);
-    if (!plan) {
-        throw std::runtime_error("Cannot create the MMS Fourier transform");
-    }
+    auto const plan = gravity::detail::makePlan(fftw_plan_dft_r2c, 4, kShape, input.data(), spectrum);
     for (size_t field = 0; field < kMean.size(); ++field) {
         for (double& value : input) {
             value = double(random() >> 11) * 0x1p-52 - 1;
         }
-        fftw_execute(plan);
+        fftw_execute(plan.get());
         consume(field, spectrum);
     }
-    fftw_destroy_plan(plan);
 }
 
 }    // namespace

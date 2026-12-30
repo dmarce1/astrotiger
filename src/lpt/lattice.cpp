@@ -7,7 +7,6 @@
 #include <complex>
 #include <cstddef>
 #include <memory>
-#include <mutex>
 #include <numbers>
 #include <stdexcept>
 #include <type_traits>
@@ -18,16 +17,14 @@
 #include <fftw3-hpx.h>
 #endif
 
+#include "../gravity_fftw.hpp"
 #include "lattice.hpp"
 #include "modes.hpp"
 
 namespace dark_matter::lpt {
 namespace detail {
-    using Plan = std::unique_ptr<fftw_plan_s, decltype(&fftw_destroy_plan)>;
-
     class Transforms {
-        Plan inverse{nullptr, fftw_destroy_plan};
-        Plan forward{nullptr, fftw_destroy_plan};
+        gravity::detail::Plan inverse, forward;
 #ifdef OCTOII_DISTRIBUTED_2LPT
         using Remote = std::unique_ptr<fftw_hpx_plan_s, decltype(&fftw_hpx_destroy_plan)>;
         Remote toReal{nullptr, fftw_hpx_destroy_plan};
@@ -53,10 +50,8 @@ namespace detail {
                 return;
             }
 #endif
-            inverse.reset(fftw_plan_dft_c2r_3d(n, n, n, fourier, real, FFTW_ESTIMATE));
-            forward.reset(fftw_plan_dft_r2c_3d(n, n, n, real, fourier, FFTW_ESTIMATE));
-            if (!inverse || !forward)
-                throw std::runtime_error("Cannot plan 2LPT Fourier transforms");
+            inverse = gravity::detail::makePlan(fftw_plan_dft_c2r_3d, n, n, n, fourier, real);
+            forward = gravity::detail::makePlan(fftw_plan_dft_r2c_3d, n, n, n, real, fourier);
         }
 
         void execute(bool backward) {
@@ -133,12 +128,8 @@ Rows lattice(Grid grid, double length, bool closePack, double mass,
     if (!fill)
         return particles;
 
-    // Local FFTW planning is serialized. The distributed caller sequences
-    // its collective plans without holding an OS mutex across HPX waits.
-    static std::mutex planner;
-    std::unique_lock lock(planner, std::defer_lock);
-    if (!grid.group)
-        lock.lock();
+    // Only local plan creation and destruction need the shared FFTW lock.
+    // Fill callbacks may create their own plans. Collective calls can suspend.
     auto* real = reinterpret_cast<double*>(work.data());
     detail::Transforms fft(grid, real);
 
