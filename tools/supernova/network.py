@@ -21,6 +21,9 @@ from scipy.sparse import csr_matrix
 _DIGESTS = {
     "pynucastro.net": "3233cb4c10291ae69d42bed8510603c7f0210d8ef76620fd65b56b7a01e46c5d",
     "reaclib_rates.H": "3cc00370ad3b7e913b784d97a840ac2bae8c9414d1813f3f0b555f7d5094e19a",
+    "actual_network.H": "7ed17b1be83b71a76257059e512bed8619d4557e110c8f21619f1afa62a9aa86",
+    "partition_functions.H": "fcf8fc194254b900bbe1bb88d910bceadd2c94b5302760376efee7b52e48d019",
+    "table_rates.H": "3aedbd56c3f093e2f59236927c13240d2ffe451830aaca04c3c41c932282fdf8",
 }
 _FACTORS = ("", "T9i", "T913i", "T913", "T9", "T953", "lnT9")
 
@@ -64,6 +67,7 @@ def _reactions(path):
 
 class _StrongNetwork:
     def __init__(self, root):
+        self.root = root
         rows = [line.split() for line in _read(root, "pynucastro.net").read_text().splitlines()]
         self.names = tuple(row[1].lower() for row in rows)
         self.a = np.array([float(row[2]) for row in rows])
