@@ -33,3 +33,7 @@ add_test(NAME pulsar_sources COMMAND pulsar_example sources)
 add_executable(pulsar_heating heating.cpp)
 target_link_libraries(pulsar_heating PRIVATE pulsar_sources)
 add_test(NAME pulsar_heating COMMAND pulsar_heating)
+
+add_executable(pulsar_current current.cpp)
+target_link_libraries(pulsar_current PRIVATE pulsar_sources)
+add_test(NAME pulsar_current COMMAND pulsar_current)
