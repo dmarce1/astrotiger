@@ -151,7 +151,7 @@ For a periodic image indexed by $\vect n$, the \currentguide{src/lightcone.cpp}{
 \begin{equation}\label{eq:crossing}
  |\vect x_0+L\vect n+f\Delta\vect x|=(1-f)\chi(t_0)+f\chi(t_1),\qquad 0<f\leq1 .
 \end{equation}
-The half-open interval counts a shared endpoint once.
+The half-open interval assigns a shared crossing to the earlier drift. Section~\ref{sec:weights} describes how the code enforces this rule at a periodic boundary.
 At distance $0<r\leq L$, the particle adds $m/r^2$ to a nested HEALPix pixel \citep{healpix}.
 The output is an unsmoothed matter projection. It omits lensing.
 Double-precision sums are written as single-precision map segments. A complete map needs the segments preceding a restart as well as those produced afterward.

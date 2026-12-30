@@ -324,23 +324,37 @@ Diffusion,Arithmetic parent indices for CUDA FLD,17.22,71,https://github.com/dma
 Cosmology,Friedmann integration at extreme scales,17.22,71,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/src/cosmology.cpp#L190-L290
 Cosmology,Scaled light-cone crossing,17.22,71,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/src/lightcone.cpp#L26-L54
 Magnetism,Field-line overlays,17.22,71,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/benchmark/movie_review/MAGNETIC.md#L1-L27
-Stellar models,Thermal profile requirements,17.23,72,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/WHITE_DWARF.md#L21-L38
-Stellar models,Detached white dwarf checks,17.23,72,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/WHITE_DWARF.md#L129-L167
-Stellar models,Enthalpy and pressure interpolation,17.23,72,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/src/scf_mesa.hpp#L238-L304
-Stellar models,Physical density scaling,17.23,72,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/src/scf_physical.ipp#L1-L24
-Stellar models,Enclosed mass overlap mapping,17.23,72,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/src/white_dwarf.cpp#L150-L224
-Stellar models,Thermal initialization and acceptance,17.23,72,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/src/white_dwarf.cpp#L242-L335
-Stellar models,Synthetic white dwarf regressions,17.23,72,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/tests/test_white_dwarf.cpp#L136-L218
-Nuclear burning,Self-gravitating reactive gas,17.23,72,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/NUCLEAR.md#L139-L152
-Nuclear burning,Gravity and burn sequencing,17.23,72,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/src/amr_hydro.cpp#L330-L371
-Nuclear burning,Mass flux and gravitational work,17.23,72,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/include/amr_gravity.hpp#L921-L946
-Nuclear burning,Adaptive restart tests,17.23,72,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/tests/test_nuclear_hydro.cpp#L222-L298
-Relativity,Uniform rotation and stellar surface,17.24,73,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/src/rotating_star.cpp#L118-L146
-Relativity,Elliptic radial operator,17.24,73,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/src/rotating_star.cpp#L255-L299
-Relativity,Cartesian rotating initial data,17.24,73,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/src/rotating_star.cpp#L447-L501
-Relativity,Stationarity and BU2 comparisons,17.24,73,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/docs/rotating_star.md#L91-L162
-Relativity,Rotating star regression tests,17.24,73,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/tests/test_rotating_star.cpp#L1-L237
+Stellar models,Thermal profile requirements,17.23,73,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/WHITE_DWARF.md#L21-L38
+Stellar models,Detached white dwarf checks,17.23,73,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/WHITE_DWARF.md#L129-L167
+Stellar models,Enthalpy and pressure interpolation,17.23,73,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/src/scf_mesa.hpp#L238-L304
+Stellar models,Physical density scaling,17.23,73,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/src/scf_physical.ipp#L1-L24
+Stellar models,Enclosed mass overlap mapping,17.23,73,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/src/white_dwarf.cpp#L150-L224
+Stellar models,Thermal initialization and acceptance,17.23,73,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/src/white_dwarf.cpp#L242-L335
+Stellar models,Synthetic white dwarf regressions,17.23,73,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/tests/test_white_dwarf.cpp#L136-L218
+Nuclear burning,Self-gravitating reactive gas,17.23,73,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/NUCLEAR.md#L139-L152
+Nuclear burning,Gravity and burn sequencing,17.23,73,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/src/amr_hydro.cpp#L330-L371
+Nuclear burning,Mass flux and gravitational work,17.23,73,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/include/amr_gravity.hpp#L921-L946
+Nuclear burning,Adaptive restart tests,17.23,73,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/tests/test_nuclear_hydro.cpp#L222-L298
+Relativity,Uniform rotation and stellar surface,17.24,74,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/src/rotating_star.cpp#L118-L146
+Relativity,Elliptic radial operator,17.24,74,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/src/rotating_star.cpp#L255-L299
+Relativity,Cartesian rotating initial data,17.24,74,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/src/rotating_star.cpp#L447-L501
+Relativity,Stationarity and BU2 comparisons,17.24,74,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/docs/rotating_star.md#L91-L162
+Relativity,Rotating star regression tests,17.24,74,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/tests/test_rotating_star.cpp#L1-L237
 Pairs and light,Scope of one-photon conversion,17.25,74,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/MAGNETIC_PAIR_PRODUCTION.md#L3-L76
 Pairs and light,Magnetic attenuation coefficient,17.25,74,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/include/magnetic_pair_production.hpp#L19-L78
 Pairs and light,Gas and field impulses,17.25,74,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/include/magnetic_pair_production.hpp#L131-L169
 Pairs and light,Magnetic conversion tests,17.25,74,https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/tests/test_magnetic_pair_production.cpp#L38-L259
+Cosmology,Drift and stored periodic endpoint,17.22,71,https://github.com/dmarce1/octoII/blob/73013dabbae860bb71bbd090e187bf0b6dc0d80e/include/dark_matter_detail.hpp#L203-L212
+Cosmology,Image shifts and half-open light-cone crossings,17.22,71,https://github.com/dmarce1/octoII/blob/73013dabbae860bb71bbd090e187bf0b6dc0d80e/src/lightcone.cpp#L65-L139
+Cosmology,Adjacent shells in both crossing directions,17.22,71,https://github.com/dmarce1/octoII/blob/73013dabbae860bb71bbd090e187bf0b6dc0d80e/tests/test_lightcone.cpp#L238-L265
+Dark matter,CPU cloud density conversion and weighting,17.22,71,https://github.com/dmarce1/octoII/blob/73013dabbae860bb71bbd090e187bf0b6dc0d80e/include/dark_matter_detail.hpp#L82-L136
+Dark matter,Large mass and subnormal inverse volume checks,17.22,71,https://github.com/dmarce1/octoII/blob/73013dabbae860bb71bbd090e187bf0b6dc0d80e/tests/test_dark_matter.cpp#L193-L215
+Star formation,Particle density on the candidate level,17.22,71,https://github.com/dmarce1/octoII/blob/73013dabbae860bb71bbd090e187bf0b6dc0d80e/include/amr_star_formation.hpp#L93-L115
+Star formation,Single-patch corner density checks,17.22,71,https://github.com/dmarce1/octoII/blob/73013dabbae860bb71bbd090e187bf0b6dc0d80e/tests/test_star_formation.cpp#L61-L79
+Execution,Shared local FFTW plan creation and destruction,17.22,71,https://github.com/dmarce1/octoII/blob/73013dabbae860bb71bbd090e187bf0b6dc0d80e/src/gravity_fftw.hpp#L11-L30
+Gravity,Local gravity transform plans,17.22,71,https://github.com/dmarce1/octoII/blob/73013dabbae860bb71bbd090e187bf0b6dc0d80e/src/gravity_fft.cpp#L210-L219
+Relativity,Local Fourier plans for linearized gravity,17.22,71,https://github.com/dmarce1/octoII/blob/73013dabbae860bb71bbd090e187bf0b6dc0d80e/src/linear_gr_fft.hpp#L38-L47
+Cosmology,Local and collective transforms for 2LPT,17.22,71,https://github.com/dmarce1/octoII/blob/73013dabbae860bb71bbd090e187bf0b6dc0d80e/src/lpt/lattice.cpp#L38-L66
+Cosmology,Lattice initialization outside the planning lock,17.22,71,https://github.com/dmarce1/octoII/blob/73013dabbae860bb71bbd090e187bf0b6dc0d80e/src/lpt/lattice.cpp#L126-L150
+Cosmology,Nested lattice checks for both particle layouts,17.22,71,https://github.com/dmarce1/octoII/blob/73013dabbae860bb71bbd090e187bf0b6dc0d80e/tests/test_lpt.cpp#L153-L180
+Verification,Local manufactured-solution transform,17.22,71,https://github.com/dmarce1/octoII/blob/73013dabbae860bb71bbd090e187bf0b6dc0d80e/src/mms_profile.cpp#L26-L38

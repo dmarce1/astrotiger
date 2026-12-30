@@ -372,6 +372,33 @@ def patch_and_material_checks():
         assert (a/2-b/3)/2 == incident
 
 
+def particle_checks():
+    # Eight equal corner weights on a periodic mesh of width four.
+    for length, mass, corner in ((1, 2**1020, 2**1023),
+                                 (3 * 2**358, 27 * 2**995, F(1, 2**76))):
+        inverse = F(4, length)**3
+        assert mass * inverse / 8 == corner
+        if length != 1:
+            # Rounding to binary64 before multiplying loses 5/32.
+            assert F(float(inverse)) / inverse == F(27, 32)
+
+    # Adjacent drifts share the image assembled from the stored position.
+    # The first shell shrinks from 1/8, the second to r/2 at fixed position.
+    r = 1 / 64
+    for sign in (-1, 1):
+        start = r if sign < 0 else 1 - r
+        for distance in (math.nextafter(2*r, 0), 2*r, math.nextafter(2*r, 1)):
+            stored = (start + sign * distance) % 1
+            image = stored - int(sign < 0)
+            assert image == sign * r
+            for radius in (math.nextafter(r, 0), r, math.nextafter(r, 1)):
+                assert 1/8 - radius > distance
+                first = image**2 - radius**2 >= 0
+                second = radius**2 - image**2 > 0 and image**2 >= (r/2)**2
+                assert (first, second) == (radius <= r, radius > r)
+                assert (first + second) / image**2 == 4096
+
+
 def stellar_checks():
     # Sum the work on unequal volumes and compare to the binding energy
     # change from moving mass through a fixed potential difference.
@@ -420,5 +447,6 @@ if __name__ == "__main__":
     treepm_checks()
     phase_checks()
     patch_and_material_checks()
+    particle_checks()
     stellar_checks()
     print("122 indexed equations and selected independent algebra checks passed.")

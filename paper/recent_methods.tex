@@ -188,7 +188,7 @@ The dust pressure source retains small contributions to the work and accumulates
 Separate \physicscode{benchmark/ensman_paper.md}{single-mesh tests} extend the heating and cooling comparisons of Section~\ref{sec:rad}.
 They include adiabatic expansion, gravitational collapse, equilibrium and two-temperature diffusion, spherical shocks and explosions. The catalog distinguishes prescribed initial data from choices made for these realizations.
 
-\subsection{Cost of Relaxation and Communication}\label{sec:weights}
+\subsection{Solver Cost, Communication, and Numerical Range}\label{sec:weights}
 \runin{Weighted full multigrid}
 The optional \physicscode{benchmark/gravity_compare/qb_mg_weighted/README.md}{weighted CPU cycle} uses one pre- and one post-sweep on the finest grid and two of each at intermediate levels.
 At widths of at least 16, the solver replaces the current value $u$ by $u+1.15(u_{\rm GS}-u)$ on both owned cells and replayed ghost cells, where $u_{\rm GS}$ is the red--black Gauss--Seidel update.
@@ -229,6 +229,32 @@ The shared P400 experiment does not measure separate GPUs. CUDA retains routed f
 Checkpoint transfers gather rows at locality zero and redistribute them on restart, including participation by empty owners.
 The serial gravity reduction folds packed patch moments into extended precision in layout order.
 For a single unrefined CUDA FLD patch on one owner, arithmetic parent indices replace sparse maps while preserving the order of the coarse faces.
+
+\newcommand{\particlecode}[2]{\href{https://github.com/dmarce1/octoII/blob/73013dabbae860bb71bbd090e187bf0b6dc0d80e/#1}{#2}}
+\runin{Local Fourier transforms}
+The gravity, second-order displacement, linearized gravity and manufactured-solution routines share a \particlecode{src/gravity_fftw.hpp}{lock for creating and destroying local FFTW plans}.
+They release it before executing a transform or calling a function that fills Fourier modes.
+This distinction matters when the function initializes a second lattice and needs to create its own plans.
+A \particlecode{tests/test_lpt.cpp}{nested initialization test} checks the resulting $3^3$ lattices for both particle storage layouts. Distributed transforms retain their separate collective ordering.
+
+\runin{Particle density}
+On the CPU, the particle mesh and the star formation criterion in Equation~(\ref{eq:starcriteria}) use the same \particlecode{include/dark_matter_detail.hpp}{density conversion}.
+In Equation~(\ref{eq:clouddep}), either rounding a subnormal $1/V_j$ or overflowing $m_p/V_j$ can corrupt a representable contribution.
+For accepted cell volumes the code uses extended precision through multiplication by $W_{jp}$ when the inverse volume is subnormal or the unweighted density risks overflow. It stores the cell density in double precision.
+
+Consider one particle at the origin of a periodic $4^3$ mesh. Each of eight neighbors receives $m_p/[8(L/4)^3]$.
+For $L=1$ and $m_p=2^{1020}$, the unweighted density is $2^{1026}$, whereas each contribution is $2^{1023}$.
+For $L=3\cdot2^{358}$ and $m_p=27\cdot2^{995}$, rounding $1/V_j$ to binary64 first would lower the density by $15.625\%$.
+The \particlecode{tests/test_dark_matter.cpp}{whole mesh and two slabs} in the latter test give $2^{-76}$ per neighbor. A \particlecode{tests/test_star_formation.cpp}{single-patch test} checks both limits for the density entering the free-fall time.
+
+\runin{Periodic light cones}
+For a subluminal drift in Equation~(\ref{eq:crossing}), the shell contracts faster than the particle can approach the observer. Each periodic image can therefore cross at most once per drift.
+Adding the displacement to a translated image and translating the stored final position can give different distances in floating-point arithmetic.
+The \particlecode{src/lightcone.cpp}{crossing test} uses the stored wrapped position with the corresponding image offset on both sides of a shared boundary. The interpolation retains the unwrapped displacement.
+At the apex there is no subsequent shell. The code retains the unwrapped endpoint there to resolve small offsets from the observer.
+
+In a \particlecode{tests/test_lightcone.cpp}{unit-box test} a unit mass crosses a periodic face in either direction and ends at distance $r=1/64$ from the observer.
+For a shared shell radius equal to $r$ or one floating-point value below it, the first map receives $1/r^2=4096$. One value above $r$, the second map receives the contribution instead. The other map remains empty in each case.
 
 \runin{Extreme scales and visualization}
 The \newphysics{src/cosmology.cpp}{Friedmann integrator} switches to extended precision when the initial scales or the evolving scale factor risk exhausting the exponent range.
