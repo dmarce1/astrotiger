@@ -1,12 +1,15 @@
 # Force-free electrodynamics
 
+For **three-dimensional oblique dipoles on a fixed rotating-star metric**,
+see [the GR and oblique runner](#three-dimensional-fixed-backgrounds-and-oblique-dipoles).
+
 The `ffe_pulsar` executable evolves an axisymmetric, flat-spacetime magnetosphere
 from a static field through the spin-up of a perfectly conducting sphere. Choose
 a radial monopole to check wave propagation, power and torque against an exact
 solution, or a centered aligned dipole to follow the transient opening of field
 lines. All three components of both fields evolve. The stellar rotation is
 prescribed. There is no spin feedback, plasma inertia, pair creation, emission,
-obliquity, AMR, or metric evolution in this solver.
+obliquity, AMR, or metric evolution in `ffe_pulsar`.
 
 ## Running
 
@@ -232,25 +235,231 @@ absolute discrete magnetic divergence $2.06\times 10^{-15}$ or less. These
 are diagnostics of the numerical sheet treatment. No physical sheet
 dissipation rate has been measured.
 
-## Fixed-background GR assessment
+## Three-dimensional fixed backgrounds and oblique dipoles
 
-[RotatingStar](include/rotating_star.hpp) supplies the Cartesian quasi-isotropic
-FO-CCZ4 geometry and Eulerian velocity through `sample`. The metric in
-[fo_ccz4::Metric](include/fo_ccz4_metric.hpp) is conformal. As in
-[GRMHD](src/grmhd.cpp), the physical spatial metric is
-$\gamma_{ij}=\tilde\gamma_{ij}/\phi^2$ and
-$\sqrt{\gamma}=\sqrt{\det\tilde\gamma}/\phi^3$ with $\phi=\exp(\mathrm{logPhi})$.
-The lapse is $\exp(\mathrm{logAlpha})$. A fixed-background extension would need
-the shift, a coordinate transformation to the chosen grid, the actual oblate
-surface, densitized Eulerian electromagnetic fields and metric-aware curls.
-The pressure-confined seed in [tov.hpp](include/tov.hpp) cannot supply a
-crossing exterior field.
+Use `ffe_oblique` for time-dependent aligned, inclined or orthogonal fields
+on a stationary rotating-star metric or on a unit sphere in flat space. The
+field equations are three-dimensional, including azimuthal derivatives.
+The star and metric remain fixed. There is no electromagnetic feedback on
+the spin, equilibrium or spacetime. The original `ffe_pulsar` path retains
+its axisymmetric flat-space spin-up and monopole checks.
 
-[Paschalidis & Shapiro (2013), Eqs. 50–59](https://arxiv.org/pdf/1310.3274#page=5)
-give the curved-space current including $-2K_{ij}E^i B^j$ in the parallel
-numerator. A stationary rotating metric can have nonzero extrinsic curvature.
-[Carrasco et al. (2018), §II.C](https://arxiv.org/pdf/1805.04123#page=4)
-give the corresponding conducting boundary with
-$v^i=(\Omega\partial_\phi^i+\beta^i)/\alpha$ and characteristic treatment.
-This is an interface assessment only. No GRFFE evolution or stellar coupling
-is enabled.
+~~~sh
+export TMPDIR=/var/tmp
+cmake --build "$b" --parallel 1 --target ffe_oblique ffe_gr_tests
+ctest --test-dir "$b" -j1 -R '^(GrFfe|FfeOblique)[.]' --output-on-failure
+"$b/ffe_oblique" gr 45 > inclined.csv
+"$b/ffe_oblique" gr 90 33 12 16 80 30 0.01509 1 --fields > orthogonal.csv
+"$b/ffe_oblique" flat 0 > aligned.csv
+~~~
+
+~~~text
+ffe_oblique [gr|flat [tilt_degrees [Nr Ntheta Nphi Rout end_time Omega mu]]] [--fields]
+~~~
+
+| Input | GR default | Flat default |
+| --- | ---: | ---: |
+| Inclination to the spin axis | 45° | 45° |
+| Radial nodes, polar centers, azimuth points | 33, 12, 16 | 33, 12, 16 |
+| Outer coordinate radius | 80 | 8 |
+| Coordinate duration | 30 | 3 |
+| Signed angular velocity | 0.01509 | 0.15 |
+| Signed magnetic moment | 1 | 1 |
+
+Choose $0\le\chi\le180$ degrees, $N_r\ge3$, $N_\theta\ge6$ and even
+$N_\phi\ge6$. The grid includes both radial endpoints and excludes the polar
+axes. The outer radius must exceed the stellar equator. The GR runner builds
+the [uniformly rotating star](include/rotating_star.hpp) at the requested
+$\Omega$ with its default $\Gamma=2$ EOS, central density and equilibrium
+resolution. Units are $G=c=M_\odot=1$. Use a spin supported by the equilibrium
+solver. The default corresponds to the first rotating model tested in
+[test_rotating_star.cpp](tests/test_rotating_star.cpp). Mass, angular
+momentum, equator, pole, circumferential radius and iteration residual are
+written to standard error. For an existing model, pass it directly to
+`ffe::gr::rotatingMesh` and use its coordinate angular velocity for the
+conductor. For example, given a `tov::RotatingStar` named `star` the initialization is
+
+~~~cpp
+ffe::gr::Grid const grid{33, 12, 16, 80};
+ffe::gr::Dipole const dipole{1, std::numbers::pi / 3, 0};
+ffe::gr::Magnetosphere shell(ffe::gr::rotatingMesh(grid, star), omega, dipole);
+auto const budget = shell.step<true>(shell.mesh().maxStep());
+~~~
+
+The last two dipole parameters in C++ are inclination and initial phase in
+radians. The CLI starts at phase zero. Positive phase turns the magnetic axis
+from $+x$ towards $+y$. The field dump contains the coordinate radius at each
+node, angles in radians, lapse, contravariant $\beta^\phi$ and Eulerian fields
+in the orthonormal spherical triad. In each layer longitude varies fastest.
+
+### Geometry and field initialization
+
+[Ruiz et al. (2014), §§II–III](https://arxiv.org/pdf/1402.5412#page=5) used
+rotating equilibrium data and a vector potential for pulsar fields.
+[Pétri (2016)](https://arxiv.org/abs/1511.01337) evolved inclined dipoles in
+a slow-rotation spacetime. [Carrasco, Palenzuela & Reula (2018), §II](https://arxiv.org/pdf/1805.04123#page=4)
+treated a rotating conducting boundary in a Kerr exterior.
+[Pétri (2022)](https://arxiv.org/abs/2112.07950) studied the effect of
+spheroidal shapes in flat space. Here the [mesh adapter](include/ffe_metric.hpp)
+uses `RotatingStar::sample` for both the actual surface and the spacetime.
+No fitted Kerr spin, exterior Schwarzschild approximation or ellipsoidal
+surface ansatz is required for the stellar run.
+
+The stationary line element in quasi-isotropic coordinates is
+
+$$
+ds^2=-\alpha^2 dt^2+A^2(dr^2+r^2d\theta^2)
++C^2r^2\sin^2\theta(d\phi+\beta^\phi dt)^2.
+$$
+
+At $y=0,x=r\sin\theta>0$, use $\alpha=\exp(\mathrm{logAlpha})$,
+$\beta^\phi=\beta^y/x$, $A^2=\tilde\gamma_{xx}/\Phi^2$,
+$C^2=\tilde\gamma_{yy}/\Phi^2$ and $\Phi=\exp(\mathrm{logPhi})$ in the
+FO-CCZ4 state. Bisection of the connected positive-density region gives
+$R(\theta)$. Map the radial index $s$ to
+$r=R+(R_{\rm out}-R)s/(N_r-1)$. The coframe is
+$(a\,ds+\lambda b\,d\theta,b\,d\theta,c\,d\phi)$ with
+$a=A\partial_s r$, $b=Ar$, $c=Cr\sin\theta$ and
+$\lambda=(\partial_\theta r)_s/r$. The spatial volume factor is $abc$.
+Only a two-dimensional meridional table is retained. The evolution uses
+two field grids and one angular plane for the middle Runge–Kutta stage.
+
+For $\psi=\phi-\phi_0$, initialize the spatial one-form
+
+$$
+A_s=0,\quad A_\theta=-\frac{\mu}{r}\sin\chi\sin\psi,\quad
+A_\phi=\frac{\mu}{r}\sin\theta
+(\cos\chi\sin\theta-\sin\chi\cos\theta\cos\psi).
+$$
+
+Its discrete curl supplies $\sqrt\gamma B^i$. This prescribes the
+asymptotic dipole moment in the rationalized units above. The corresponding
+flat polar field is $2\mu/R^3$. This seed is generally time-dependent even
+for zero stellar spin on a curved background. It is not an exact GR vacuum
+dipole. Initial $\mathbf E=-\mathbf v\times\mathbf B$ uses the surface speed
+formula below tapered by $(R/r)^2$ into the exterior. The star rotates at
+constant coordinate rate from the outset.
+
+### Stationary GRFFE update
+
+Following [Komissarov (2011), Eqs. 52–58](https://arxiv.org/pdf/1108.3511#page=4),
+let $\mathbf D,\mathbf B$ be Eulerian fields (the stored electric field is
+called `e` in `Fields`), and define
+$\mathcal E=\alpha\mathbf D+\boldsymbol\beta\times\mathbf B$,
+$\mathcal H=\alpha\mathbf B-\boldsymbol\beta\times\mathbf D$.
+The [solver](include/ffe_gr.hpp) advances
+
+$$
+\partial_t\mathbf B=-\mathrm{curl}\,\mathcal E,\quad
+\partial_t\mathbf D=\mathrm{curl}\,\mathcal H-\mathbf J_{\rm tr},\quad
+\rho_e=\mathrm{div}\,\mathbf D,
+$$
+
+$$
+\mathbf J_{\rm tr} =
+\frac{\rho_e\,\mathcal E\times\mathbf B+
+(\mathbf B\cdot\mathrm{curl}\,\mathcal H-\mathbf D\cdot\mathrm{curl}\,\mathcal E)\mathbf B}{B^2}.
+$$
+
+This current already includes transport by the shift. The stationary spatial
+metric permits taking the time derivative of $\mathbf D\cdot\mathbf B$ at
+fixed metric. Lapse and shift gradients enter through the curls of the two
+covectors. The separate extrinsic-curvature term of the Eulerian formulation
+in [Paschalidis & Shapiro (2013), Eqs. 50–59](https://arxiv.org/pdf/1310.3274#page=5)
+must not be added again.
+
+The code takes the coordinate curl of the covariant components and converts
+the resulting vector density to the local triad. Divergences use the same
+differences on $\sqrt\gamma V^i$. Radial endpoints use one-sided rows,
+longitude is periodic, and polar neighbors across the axis are half a turn
+away. Covariant $s,\phi$ and densitized contravariant $\theta$ components
+have even parity there. Centered polar and azimuthal differences have
+denominators $\sin(2\Delta\theta)$ and $2\sin(\Delta\phi)$ respectively.
+They differentiate the $2\theta$ and first longitude harmonics exactly
+and approximate other smooth modes to second order. The compatible
+divergence of a discrete curl vanishes to roundoff. The CFL bound uses 0.35
+divided by the largest sum of local directional light-speed bounds including
+surface slope, lapse, shift and the angular difference factors. Near-pole
+resolution can restrict this explicit time step.
+
+On the conductor the signed physical azimuthal velocity is
+$v^{\hat\phi}=c(\Omega+\beta^\phi)/\alpha$, where $c$ here is the azimuthal
+coframe scale. Enforce $\mathbf D=-\mathbf v\times\mathbf B$ each stage.
+This gives $\mathcal E_\phi=0$ and
+$\mathcal E_\theta=-\Omega\sqrt\gamma B^s$ on the fitted surface. The
+normal flux $\sqrt\gamma B^s=bc(B^{\hat r}-\lambda B^{\hat\theta})$
+therefore advects at coordinate rate $\Omega$ through Faraday's law. No
+magnetic component is overwritten. An incoming transverse vacuum penalty
+acts only on the electric equation at the spherical outer boundary. It can
+reflect oblique and Alfvén modes and perturb the initial exterior field.
+
+The diagnostic CSV uses stationary Killing energy
+$\int\sqrt\gamma[\alpha(D^2+B^2)/2-\boldsymbol\beta\cdot(\mathbf D\times\mathbf B)]\,d^3x$.
+Integrating $\mathcal E_\theta\mathcal H_\phi-\mathcal E_\phi\mathcal H_\theta$
+gives the outward energy rate through a layer. The outward angular momentum
+rate integrates $-\sqrt\gamma(D^s\mathcal E_\phi+B^s\mathcal H_\phi)$.
+The surface rates obey $L_*=\Omega\dot J_{\rm out}$. The **local** columns
+track proper-volume electric energy removed in the three repairs described
+above. `killing_loss` includes lapse and the change in shift-weighted
+Poynting momentum. Only this latter loss enters the energy residual.
+
+### Validation scope
+
+[Tests](tests/test_ffe_gr.cpp) compare the sampled surface to density values
+on either side, reconstruct metric factors on the orthogonal meridian and
+check magnetic-flux advection, constraints, torque and energy on a rotating
+star. A separate curved control uses the stationary Michel wind in
+Schwarzschild spacetime, including a rotating coordinate system. For
+areal radius $r_a$ and inertial frequency $\Omega_I$ the exact fields are
+$B^{\hat r}=q/r_a^2$,
+$D^{\hat\theta}=B^{\hat\phi}=-q\Omega_I\sin\theta/(\alpha r_a)$
+([Gralla & Jacobson, §5](https://arxiv.org/pdf/1401.6159#page=10)).
+A constant $\beta^\phi$ changes the coordinate frequency to
+$\Omega=\Omega_I-\beta^\phi$. The torque remains
+$(8\pi/3)q^2\Omega_I$ and the coordinate power is $\Omega$ times that torque.
+
+The defaults cover a startup transient. A signal emitted at the star cannot
+reach the outer boundary by the default end time. Early outer flux includes
+the initial field and boundary adjustment. No exact oblique solution was
+found for this numerical stellar metric. These checks do not establish
+settled spin-down versus inclination, reconnection rates, or long-term
+stability. For those studies vary distance to the outer boundary, duration,
+angular and radial resolution and sheet treatment independently.
+
+### Measured three-dimensional checks
+
+With the same Sagan compiler and floating-point settings as the flat tests,
+all 19 FFE tests passed in Debug with UBSan and in Release. The numerical
+summaries, 60° flat and GR time series and 90° GR field dumps agreed byte
+for byte between builds.
+
+* With $q=0.8$ and $\Omega_I=0.06$, the Schwarzschild wind gave outward
+  torque 0.321693804 in both frames. Coordinate power was 0.0193016283 at
+  zero shift and 0.0112592831 at $\beta^\phi=0.025$. Both agreed with the
+  continuum rates to within 0.0017% at 16 polar centers.
+* On the rotating star ($\Omega=0.01509$, 128 radial intervals and 6
+  angular harmonics for the equilibrium), the 60° test used a $19\times10\times12$ exterior grid through $t=12$. The first longitude harmonic of
+  the surface normal flux had a phase error of $4.22\times10^{-13}$ rad
+  and an amplitude ratio of 0.999999999818 at polar index 3. The maximum
+  discrete $|\mathrm{div}\,\mathbf B|$ was $3.11\times10^{-18}$ and maximum
+  $|\mathbf D\cdot\mathbf B|/B^2$ was $1.15\times10^{-16}$ or less. The
+  energy residual was 0.0179% of the initial Killing energy.
+* For a static orthogonal dipole in flat spacetime, the six-component field
+  RMS error at $r=2$, $t=0.15$ over the middle half of the polar centers
+  fell from 0.00191506 to 0.000470602 to 0.000116819 on $(n+1)\times n\times n$
+  grids with $n=8,16,32$. This measures second-order convergence in the
+  smooth interior.
+
+A separate Release run used the default 45° GR problem through one
+rotation, `ffe_oblique gr 45 33 12 16 80 416.3807360622655 0.01509 1`.
+The equilibrium had $M=1.46602$, $J=0.684975$, equatorial coordinate
+radius 8.55929, polar radius 7.70319 and circumferential radius 10.1052.
+Over 21 samples the largest discrete magnetic divergence was
+$2.02\times10^{-17}$ or less, the largest $|\mathbf D\cdot\mathbf B|/B^2$
+was below $2.25\times10^{-16}$ and $B^2-D^2$ stayed positive. No stage
+encountered a magnetic null. There were 1,924,538 stage-level dominance
+corrections. Cumulative Killing energy removed was 1.95% of the initial
+energy and the signed balance residual after including that loss was
+−1.06%. Final outward power was $1.72\times10^{-6}$ at the star and
+$9.98\times10^{-7}$ at the outer boundary. These instantaneous values
+include the startup transient and numerical losses on a coarse grid.
