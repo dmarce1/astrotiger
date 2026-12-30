@@ -12,6 +12,8 @@ inline helmholtz::Eos const& eos() {
 }
 
 helmholtz::Composition composition(Fractions const& x);
+bool negligible(double rho, double temperature, double seconds, double energy,
+    helmholtz::Composition mix, Fractions const &x, double limit);
 double integrate(double rho, double temperature, double dt, Fractions& x);
 
 }    // namespace nuclear::detail
