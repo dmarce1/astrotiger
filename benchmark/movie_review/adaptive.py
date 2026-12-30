@@ -188,7 +188,7 @@ def _frame(row, fields, level, counts, title, kh, geometry, limits, index, show_
     return image
 
 
-def render(folder: Path, name: str, directory: Path, mesh: Path):
+def render(folder: Path, name: str, directory: Path, mesh: Path, magnetic=None):
     from mesh_movies import encode
 
     title, companion, description, cue = FILMS[name]
@@ -239,7 +239,13 @@ def render(folder: Path, name: str, directory: Path, mesh: Path):
     def frames(show_grid):
         for row in rows:
             values, level, counts = _read(folder, name, row, n, levels)
-            yield _frame(row, values, level, counts, title, kh, geometry, limits, index, show_grid)
+            image = _frame(row, values, level, counts, title, kh, geometry, limits, index, show_grid)
+            if magnetic is not None:
+                layer = magnetic(row, values[1])
+                for x in (36, 764):
+                    image.paste(layer, (x, 125), layer)
+                label(ImageDraw.Draw(image), 640, 700, "→  Magnetic field", 16, MINT, "mm", True)
+            yield image
 
     for out, show in ((directory, False), (mesh, True)):
         out.mkdir(parents=True, exist_ok=True)
