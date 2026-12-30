@@ -232,6 +232,15 @@
     "su_olson_3d_m3":      ["rad", 12],
     "su_olson_m1":         ["rad", 12, 0.05],
     "su_olson_m2":         ["rad", 12, 0.05],
-    "su_olson_m3":         ["rad", 12, 0.05]
+    "su_olson_m3":         ["rad", 12, 0.05],
+    "gravity":            ["benchmark", 16, 0.5],
+    "binary_potential":   ["benchmark", 16, 0.5],
+    "gravity_prism":      ["benchmark", 16, 0.5],
+    "maclaurin_spheroid": ["benchmark", 16, 0.5],
+    "dark_matter":        ["benchmark", 8, 0.5],
+    "mms_hydro":          ["benchmark", 16, 0.5],
+    "mms_radiation":      ["benchmark", 16, 0.5],
+    "mms_coupled":        ["benchmark", 16, 0.5],
+    "nuclear_burn":       ["benchmark", 24, 0.5]
   }
 }

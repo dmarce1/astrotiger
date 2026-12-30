@@ -229,7 +229,7 @@ class Stepper {
                     State right;
                     if (k + 1 < n) {
                         auto const other = faces(patch, u, i + stride, axis, linear);
-                        right = solveRiemannProblem(face.hi, other.lo, axis,
+                        right = solveFVRiemannProblem(face.hi, other.lo, axis,
                             shocks.face({p, i}, {p, i + stride}, axis));
                         face = other;
                     } else {

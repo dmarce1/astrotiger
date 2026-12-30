@@ -54,6 +54,7 @@ inline void kick(double* row, std::span<double const> gammas, std::size_t k, dou
 // Each spontaneous collision moves one photon and one free lepton. Freeze
 // each collision partner for the other species' implicit count solve. Use
 // the same directional samples for both, without Maxwellian reciprocity.
+template <bool separate = false>
 inline void cool(auto& cache, auto const& bands, auto const& work, std::span<Ray const> rays,
     auto const& moments, Vector const& beta, bool slab, double rest, double chi, double b,
     std::span<double const> gammas, bool lab = false) {
@@ -61,7 +62,7 @@ inline void cool(auto& cache, auto const& bands, auto const& work, std::span<Ray
         return;
     }
     auto const m = rays.size(), n = bands.size(), free = gammas.size();
-    auto const stride = cache.abundance.size();    // May also contain bound states.
+    auto const stride = separate ? free : cache.abundance.size();    // May also contain bound states.
     auto const block = n * n, kicks = n * free;
     // Each slab endpoint holds at most as many doubles as one 16-group
     // thermal table. Stream one direction pair for 3D or wider grids.
@@ -74,7 +75,10 @@ inline void cool(auto& cache, auto const& bands, auto const& work, std::span<Ray
 
     auto const apply = [&](double* data, auto const& grid, bool fill, double weight) {
         for (std::size_t k = 0; k < free; ++k) {
-            double const scale = 2 * cache.abundance[k] * weight;
+            // Both charges have the same Klein-Nishina cross section and
+            // recoil matrix. Only the photon opacity sees their sum.
+            double const scale = (separate ? cache.abundance[k] + cache.abundance[free + k] :
+                2 * cache.abundance[k]) * weight;
             std::array<Electron, 8> shell;
             std::size_t count = 0;
             if (fill) {

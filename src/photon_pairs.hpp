@@ -329,6 +329,7 @@ inline void boundStates(auto& cache, PairModel const& model, std::size_t k, doub
     }
 }
 
+template <bool separate = false>
 inline void annihilate(auto& cache, auto const& bands, std::span<Ray const> rays,
     double rest, double theta, double scale, double properTime, PairModel const& model,
     Vector const& beta, double w) {
@@ -402,14 +403,28 @@ inline void annihilate(auto& cache, auto const& bands, std::span<Ray const> rays
             if (model.positronium) {
                 boundStates(cache, model, k, theta, scale, properTime, photon, beta, w);
             }
-            if (kinetic && k < model.freeBins()) {
-                auto const incident = leptons::fluidShell(cache, model, k, beta, w);
-                for (auto const& [gb, weight] : thermal) {
-                    collide(incident.gamma, gb, weight * incident.density);
+            if (kinetic && (separate || k < model.freeBins())) {
+                auto const free = model.freeBins();
+                auto const other = separate && k < free ? free : 0;
+                auto const incident = leptons::fluidShell<separate>(cache, model, k, beta, w);
+                // Fixed neutral bath. A thermal target must be replaced by
+                // an excess electron from the same shell. Apply the bath
+                // rate to the matched population only, using the positron
+                // distribution for both halves of the photon emissivity.
+                auto bathIncident = incident;
+                if constexpr (separate) {
+                    auto const partner = k < free ? k + free : k - free;
+                    if (k < free) {
+                        bathIncident = leptons::fluidShell<true>(cache, model, partner, beta, w);
+                    }
+                    bathIncident.density *= z[k] > 0 ? std::min(z[k], z[partner]) / z[k] : 0.;
                 }
-                for (std::size_t j = 0; j < model.freeBins(); ++j) {
+                for (auto const &[gb, weight] : thermal) {
+                    collide(bathIncident.gamma, gb, weight * bathIncident.density);
+                }
+                for (std::size_t j = other; j < other + free; ++j) {
                     if (z[j] > 0) {
-                        auto const target = leptons::fluidShell(cache, model, j, beta, w);
+                        auto const target = leptons::fluidShell<separate>(cache, model, j, beta, w);
                         collide(incident.gamma, target.gamma, z[j] * incident.density * target.density);
                     }
                 }
@@ -856,6 +871,7 @@ inline void absorbThree(auto& cache, auto const& bands, auto& work, std::span<Ra
 
 // The extra unknown 2 b z_k has the same count units as E_g / eps_g.
 // Freeze collision partners, never the population being consumed.
+template <bool separate = false>
 inline void assemble(auto& cache, auto const& bands, auto& work, std::span<Ray const> rays,
     bool slab, double rest, double theta, double w, double chi, double ratio, double b,
     PairModel const& model, double density, double properTime, Vector const& beta) {
@@ -863,9 +879,9 @@ inline void assemble(auto& cache, auto const& bands, auto& work, std::span<Ray c
     if (model.positronium || model.cooling) {
         cache.transitions.assign(model.counts() * model.counts(), 0.);
     }
-    annihilate(cache, bands, rays, rest, theta, ratio * chi / w, properTime, model, beta, w);
+    annihilate<separate>(cache, bands, rays, rest, theta, ratio * chi / w, properTime, model, beta, w);
     auto& injection = cache.injection;
-    injection.assign(cache.abundance.size() * n, 0.);
+    injection.assign((separate ? model.freeBins() : cache.abundance.size()) * n, 0.);
     if (model.leptonTransport) {
         cache.photonFlux.assign(model.freeBins() * n, {});
         if (model.photoionization) {
@@ -950,6 +966,13 @@ inline void assemble(auto& cache, auto const& bands, auto& work, std::span<Ray c
                     }
                 }
             }
+        }
+    }
+    if constexpr (separate) {
+        // A donor photon supplies half a particle of each sign. The
+        // angular marginal is common and uses the original 2b unit.
+        for (double &rate : injection) {
+            rate *= .5;
         }
     }
 }

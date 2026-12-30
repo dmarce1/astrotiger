@@ -1,22 +1,39 @@
+#include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <exception>
 #include <fstream>
 #include <iomanip>
+#include <numeric>
+#include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifdef OCTOII_DISTRIBUTED_GRAVITY
 #include <hpx/hpx.hpp>
+#include <hpx/serialization/array.hpp>
+#include <hpx/serialization/string.hpp>
+#include <hpx/serialization/vector.hpp>
 #endif
 
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+#include "amr_apex.hpp"
+#include "amr_collective_sequence.hpp"
+#include "amr_collectives.hpp"
+#include "amr_launch.hpp"
+#include "amr_partition.hpp"
+#include "amr_poisson.hpp"
+#include "amr_static_gravity.hpp"
+#include "amr_static_report.hpp"
+#endif
 #include "constants.hpp"
 #ifdef OCTOII_DISTRIBUTED_GRAVITY
-#include "amr_launch.hpp"
-#include "amr_poisson.hpp"
 #include "distributed_fft.hpp"
 #endif
 #include "gravity.hpp"
@@ -32,9 +49,16 @@ struct Errors {
     long double ep = 0, np = 0, eg = 0, ng = 0;
     int cycles = 0;
     double residual = 0;
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+    // No allocation for a uniform solve. A mixed owner returns one report.
+    std::vector<LeafReport> adaptive;
+#endif
 
     void serialize(auto &ar, unsigned) {
         ar & ep & np & eg & ng & cycles & residual;
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+        ar & adaptive;
+#endif
     }
 };
 
@@ -45,9 +69,18 @@ struct Example {
     bool output;
     gravity::Method method;
     int degree;
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+    std::string label{};
+    int block = 0;
+    bool tree = false, refined = false;
+#endif
 
     void serialize(auto &ar, unsigned) {
         ar & n & dimensions & order & length & mass & G & boundary & output & method & degree;
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+        ar & label;
+        if (!label.empty()) ar & block & tree & refined;
+#endif
     }
 
     char const *mode() const {
@@ -121,7 +154,10 @@ struct Example {
 };
 
 #ifdef OCTOII_DISTRIBUTED_GRAVITY
+#include "amr_static_gravity.ipp"
+
 Errors solveSlab(Example const &p) {
+    if (!p.label.empty()) return solveAdaptive(p);
     if (p.method == gravity::Method::multigrid) {
         amr::distributed::IsolatedPoisson solver(p.n, p.length, p.G, p.degree);
         amr::distributed::Result report{};
@@ -144,6 +180,71 @@ Errors solveSlab(Example const &p) {
 
 #ifdef OCTOII_DISTRIBUTED_GRAVITY
 HPX_PLAIN_ACTION(problems::static_gravity::solveSlab, solveStaticGravitySlab_action);
+
+namespace problems::static_gravity {
+
+// Only compact diagnostics come back. Finish all owner actions, including
+// any pending file writes, before moving to another source or rethrowing.
+static Errors solveOwners(Example const &p, auto const &sites) {
+    std::vector<hpx::future<Errors>> jobs(sites.size());
+    for (auto const &site : sites) {
+        auto const rank = hpx::naming::get_locality_id_from_id(site);
+        jobs.at(rank) = hpx::async<solveStaticGravitySlab_action>(site, p);
+    }
+    Errors errors;
+    if (!p.label.empty()) errors.adaptive.emplace_back();
+    std::exception_ptr failure;
+    for (auto &job : jobs) {
+        try {
+            auto const part = job.get();
+            if (p.label.empty()) {
+                errors.ep += part.ep;
+                errors.np += part.np;
+                errors.eg += part.eg;
+                errors.ng += part.ng;
+            } else {
+                errors.adaptive.front().add(part.adaptive.at(0));
+            }
+            // Every slab reports the same globally accepted residual.
+            errors.cycles = part.cycles;
+            errors.residual = part.residual;
+        } catch (...) {
+            if (!failure) failure = std::current_exception();
+        }
+    }
+    if (failure) std::rethrow_exception(failure);
+    return errors;
+}
+
+void runAdaptive(Options const &options, std::string const &label, int width, double G) {
+    auto const &a = options.amr;
+    auto const &g = options.gravity;
+    if (width < 16 || width > 128 || !std::has_single_bit(unsigned(width)) ||
+        a.levels != 1 || a.ratio != 2 || a.partition != AmrPartition::level ||
+        (a.layout != "patch" && a.layout != "octree") ||
+        (a.blockSize != 2 && a.blockSize != 4) || !(a.threshold > 0 && std::isfinite(a.threshold)))
+        throw std::invalid_argument("Invalid static gravity AMR hierarchy");
+    if (g.dimensions != 3 || g.solver != gravity::Method::multigrid ||
+        (options.grid.order && options.grid.order != 2) ||
+        (!options.run.mode.empty() && options.run.mode != "multipole"))
+        throw std::invalid_argument("Adaptive static gravity requires 3D order-two multipole multigrid");
+    auto const count = amr::distributed::sites();
+    if (a.distributed != (count > 1))
+        throw std::invalid_argument("Static gravity AMR locality count does not match amr.distributed");
+    Example const p{width, 3, 2, options.grid.boxLength, options.initial.totalMass, G,
+        gravity::Boundary::multipole, options.output.enabled, g.solver, g.multipoleDegree,
+        label, a.blockSize, a.layout == "octree", a.threshold <= 1};
+    auto const result = count == 1 ? solveAdaptive(p) : solveOwners(p, hpx::find_all_localities());
+    std::printf("case=%s width=%d layout=%s dimensions=3 order=2 mode=multipole degree=%d"
+                " solver=multigrid field=auxiliary auxiliary_width=%d localities=%zu"
+                " G=%.17g cycles=%d residual=%.17g",
+        label.c_str(), width, a.layout.c_str(), p.degree, 2 * width, count, G,
+        result.cycles, result.residual);
+    if (label == "gravity") std::printf(" target_mass=%.17g", p.mass);
+    result.adaptive.front().print(label, p.length);
+}
+
+}    // namespace problems::static_gravity
 #endif
 
 namespace problems {
@@ -174,6 +275,13 @@ void runGravity(Options const &options) {
         throw std::invalid_argument(
             "Gravity example needs positive mass and at least 4 cells per axis");
     }
+    if (options.amr.levels > 0) {
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+        return static_gravity::runAdaptive(options, "gravity", n, config.gravitationalConstant);
+#else
+        throw std::invalid_argument("Gravity AMR requires OCTOII_DISTRIBUTED_GRAVITY=ON");
+#endif
+    }
     gravity::Result result;
     static_gravity::Errors errors;
     std::size_t localities = 1;
@@ -189,29 +297,8 @@ void runGravity(Options const &options) {
                 config.dimensions == 3 && config.order == 2))
             throw std::invalid_argument(
                 "Distributed static gravity supports FFT, 3D P3M or 3D order-two multipole multigrid");
-        std::vector<hpx::future<static_gravity::Errors>> jobs(localities);
-        for (auto const &site : sites) {
-            auto const rank = hpx::naming::get_locality_id_from_id(site);
-            jobs.at(rank) = hpx::async<solveStaticGravitySlab_action>(site, p);
-        }
-        // Fold just the four norm sums in slab order. Drain every action on failure.
-        std::exception_ptr failure;
-        for (auto &job : jobs) {
-            try {
-                auto const part = job.get();
-                errors.ep += part.ep;
-                errors.np += part.np;
-                errors.eg += part.eg;
-                errors.ng += part.ng;
-                // Every slab reports the same globally accepted residual.
-                result.final = {part.cycles, part.residual};
-            } catch (...) {
-                if (!failure)
-                    failure = std::current_exception();
-            }
-        }
-        if (failure)
-            std::rethrow_exception(failure);
+        errors = static_gravity::solveOwners(p, sites);
+        result.final = {errors.cycles, errors.residual};
 #else
         throw std::invalid_argument("Distributed static gravity requires OCTOII_DISTRIBUTED_GRAVITY=ON");
 #endif

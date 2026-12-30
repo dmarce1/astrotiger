@@ -7,6 +7,23 @@
 
 #include "transverse_shocks.hpp"
 
+// A curved front can compress in both coordinate directions. On a
+// compressing planar FV face let the normal HLLC pressure blend decide,
+// even if the same front also triggered the transverse stencil. Keep the
+// two-wave flux along the front, including pressure-balanced contacts.
+template <class State>
+State solveFVRiemannProblem(State const &left, State const &right, int axis, bool transverse) {
+    if constexpr (State::kFields == 5) {
+        if (transverse) {
+            auto const l = left.acoustics();
+            auto const r = right.acoustics();
+            transverse = !strongCompression(l.inverseDensity * left[axis],
+                r.inverseDensity * right[axis], l.sound, r.sound);
+        }
+    }
+    return solveRiemannProblem(left, right, axis, transverse);
+}
+
 class FVShocks {
     std::vector<unsigned char> flags_;
     std::size_t count_ = 0;
