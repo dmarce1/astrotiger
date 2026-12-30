@@ -181,6 +181,18 @@ struct QuadratureMatrices {
 template <int N>
 struct BasisMatrices {
     static_assert(N >= 1);
+private:
+    // The table entries and even individual binomials can exceed int.
+    // Multiply before dividing so small integral coefficients stay exact.
+    static constexpr long double choose(int n, int k) {
+        long double value = 1;
+        k = std::min(k, n - k);
+        for (int i = 1; i <= k; ++i)
+            value = value * (n - i + 1) / i;
+        return value;
+    }
+
+public:
     // Elevate each Legendre polynomial's Bernstein controls to degree N-1.
     static constexpr auto bernstein = [] {
         constexpr int n = N - 1;
@@ -189,9 +201,9 @@ struct BasisMatrices {
             for (int k = 0; k <= n; ++k) {
                 long double sum = 0;
                 for (int j = std::max(0, i + k - n); j <= std::min(i, k); ++j) {
-                    sum += nonepow(k - j) * sqr(binco(k, j)) * binco(n - k, i - j);
+                    sum += nonepow(k - j) * sqr(choose(k, j)) * choose(n - k, i - j);
                 }
-                result[i][k] = sum / binco(n, i);
+                result[i][k] = sum / choose(n, i);
             }
         }
         return result;
@@ -202,7 +214,7 @@ struct BasisMatrices {
         Matrix<N> result{};
         for (int k = 0; k < N; ++k) {
             for (int i = 0; i <= k; ++i) {
-                result[i][k] = nonepow(k - i) * binco(k, i) * binco(k + i, i);
+                result[i][k] = nonepow(k - i) * choose(k, i) * choose(k + i, i);
             }
         }
         return result;

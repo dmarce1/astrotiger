@@ -26,8 +26,8 @@ def check_blast(records, invoke, check):
         name = f"radiating_blast_m{degree}"
         aliases = ["radiating_blast"] if degree == 1 else []
         _capabilities(records[name], "runEnsman", aliases, 64, name, check)
-        check(not records[f"radiating_blast_3d_m{degree}"]["distributed_amr"],
-              "The radial solver should not enable the Cartesian blast")
+        check(records[f"radiating_blast_3d_m{degree}"]["driver"] == "runVolumeRadiation",
+              "Cartesian blasts must use the volume solver")
         uniform = invoke("--run.problem=" + name, "--run.finalTime=1")
         check("width=64 order=1 " in uniform and "energy_residual=" in uniform
               and "amr dimensions=" not in uniform, f"Lost uniform {name}")

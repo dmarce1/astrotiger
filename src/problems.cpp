@@ -94,6 +94,7 @@ namespace {
         {"nuclear_burn", 1.e-8, {1, 1}, runNuclearBurn, "constant-density, self-heating nuclear burn"},
 #endif
 #include "linear_gr_catalog.inc"
+#include "ensman_catalog.inc"
         {"sod", 0.125, kHydro, runHydro, "periodic Sod shock tube", true},
         {"sedov", 0.1, kHydro, runHydro, "cylindrical Sedov blast", true},
         {"cosmology_3d", 0.01, {16, kHydro.order}, runAmrGravity,
@@ -290,7 +291,7 @@ namespace {
         {"radiation_p0", 0.05, {kExchange.width, kPulse.order}, runPn,
             "Gray P0 local energy exchange with stationary material"},
         {"radiation_pN", 0.05, {kExchange.width, kPulse.order}, runPn,
-            "Gray slab P_N transport and moving material exchange, degree >=1"},
+            "Gray slab P_N moving material exchange (degree >=1, AMR only CPU P1)"},
         {"radiation_m1", 0.05, kExchange, runRadiationM1,
             "M1 transport and moving material exchange"},
         {"radiation_m2", 0.05, {kExchange.width, kPulse.order}, runRadiationM2,
@@ -319,7 +320,7 @@ namespace {
     // particular choice of method, refinement or backend runs on two sites.
     enum class Route {
         none, patches, nohWall, nohCorner, leblanc, airTube, acoustic, fixedHydro, fixedMHD,
-        periodicDG, radiationFV, fld, mcfld, uniform
+        periodicDG, radiationFV, diffusionDG, fld, mcfld, uniform
     };
 
     struct Capability {
@@ -333,7 +334,7 @@ namespace {
             return route == Route::patches || route == Route::periodicDG || noh() ||
                 route == Route::leblanc || route == Route::airTube || route == Route::acoustic ||
                 route == Route::fixedHydro || route == Route::fixedMHD || route == Route::radiationFV ||
-                route == Route::fld || route == Route::mcfld;
+                route == Route::diffusionDG || route == Route::fld || route == Route::mcfld;
         }
     };
 
@@ -401,10 +402,8 @@ namespace {
                 detail::literatureFV(name) ? Route::radiationFV : Route::none};
         if (p.solve == runRadiationHydro)
             return {"runRadiationHydro", {}, Route::patches};
-        if (p.solve == runPeriodicRadiation)
-            return {"runPeriodicRadiation", {}, Route::patches};
-        if (p.solve == runFront)
-            return {"runFront", {}, Route::patches};
+        if (p.solve == runPeriodicRadiation) return {"runPeriodicRadiation", {}, Route::patches};
+        if (p.solve == runFront) return {"runFront", {}, Route::patches};
 #define RADIATION_FV_DRIVER(fn) if (p.solve == fn) return {#fn, {}, Route::radiationFV}
         RADIATION_FV_DRIVER(runGaussian);
         RADIATION_FV_DRIVER(runGaussianM1);
@@ -422,6 +421,7 @@ namespace {
 #undef RADIATION_FV_DRIVER
         if (p.solve == runPn)
             return {"runPn", {}, detail::fixedPn(name, requested) ? Route::radiationFV : Route::none};
+        if (p.solve == runDiffusion) return {"runDiffusion", {}, Route::diffusionDG};
         if (p.solve == runMcfld)
             return {"runMcfld", detail::mcfld, Route::mcfld};
         if (p.solve == runFld)
@@ -434,7 +434,6 @@ namespace {
             return {"runNuclearBurn"};
         // Drivers without an explicit mode or distributed AMR entry point.
 #define LOCAL_DRIVER(fn) if (p.solve == fn) return {#fn}
-        LOCAL_DRIVER(runDiffusion);
         if (p.solve == runEnsman)
             return {"runEnsman", {}, detail::ensmanFV(name) ? Route::radiationFV : Route::none};
         LOCAL_DRIVER(runFoCcz4);
@@ -473,7 +472,7 @@ namespace {
         if (cap.route == Route::mcfld || cap.route == Route::fixedHydro || cap.route == Route::fixedMHD)
             out << R"(["octree"])";
         else if (cap.distributedAmr())
-            out << R"(["patch","octree"])";
+            out << (cap.route == Route::diffusionDG ? R"(["patch"])" : R"(["patch","octree"])");
         else
             out << "[]";
         if (available)
@@ -710,7 +709,7 @@ void run(Options const& options) {
     bool const fixedMHD = adaptive && fixedMhdCase;
     bool const distributedSolver = boundaryFV || fixedHydro || fixedMHD || periodicDG || radiationFV ||
         cap.route == Route::fld || cap.route == Route::mcfld ||
-        cap.route == Route::uniform || (adaptive && cap.route == Route::patches) ||
+        cap.route == Route::uniform || (adaptive && (cap.route == Route::patches || cap.route == Route::diffusionDG)) ||
         (name == "gravity" && (options.gravity.solver == gravity::Method::fft ||
             options.gravity.solver == gravity::Method::p3m ||
             (options.gravity.solver == gravity::Method::multigrid &&
@@ -750,6 +749,8 @@ void run(Options const& options) {
         if (residentCoupled && options.hydro.gamma != 5.0 / 3.0) {
             throw std::invalid_argument("Coupled AMR requires an ideal gas with gamma=5/3");
         }
+    } else if (adaptive && cap.route == Route::diffusionDG) {
+        detail::checkDiffusionDG(name, options);
     } else if (adaptive && radiation) {
         detail::checkRadiationMode(options, residentFld, radiationFV || diffusion ? problem->name : "");
         if (radiationFV) {
@@ -890,8 +891,8 @@ void run(Options const& options) {
             throw std::invalid_argument("Cartesian order 3 requires the default radiation mode");
         }
         if (options.hydro.weno()) {
-            bool const uniformRadiation = (!adaptive && grayDG) || p.solve == runDiffusion ||
-                (!adaptive && (p.solve == runGaussian || p.solve == runGaussianM1 || p.solve == runFront));
+            bool const uniformRadiation = !adaptive && (grayDG || p.solve == runDiffusion ||
+                p.solve == runGaussian || p.solve == runGaussianM1 || p.solve == runFront);
             if (!gravity && (fixedHydro || p.solve != runHydro) && !(p.solve == runMHD && !fvMHD) &&
                 !coupled && !mms && !uniformRadiation && !volumeP2) {
                 throw std::invalid_argument("WENO reconstruction is unavailable for " + name);

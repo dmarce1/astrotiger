@@ -20,14 +20,18 @@ private:
             return false;
         if constexpr (interiorWidth > 0 && kModeCount == 3 && degree == Degree::total &&
             !kPhysical && (!needMeans || kPredictorMeans) &&
+            std::is_same_v<ShockControl, TransverseShocks<kDimensionCount>> &&
             !kSRHD && astro_cuda::hydro::uniformSupported<kDimensionCount, State<Type>>) {
             if (interior.volume() <= std::numeric_limits<int>::max() &&
                 astro_cuda::enabled(interior.volume() * std::max(1, species_.count))) {
                 if (weno)
                     reconstructWeno();
                 using Endpoint = astro_cuda::hydro::AderEndpoint;
+                ShockControl shocks;
+                detectShocks(shocks, spaceTime_, false);
                 auto &batch = astro_cuda::hydro::uniformBatch<kDimensionCount, State<Type>>(
-                    cudaBatch_, kInteriorWidth, dt, cellWidth_, nullptr, species_.count);
+                    cudaBatch_, kInteriorWidth, dt, cellWidth_, shocks.empty() ? nullptr : &shocks,
+                    species_.count);
                 std::span grids(this, 1);
                 startUniformMixture(batch, grids);
                 bool const limited = batch.predict(grids, [](auto &g) -> auto & { return g.np1State_; },
@@ -69,8 +73,13 @@ public:
         if constexpr (interiorWidth > 0)
             if (getOptions().hydro.weno())
                 reconstructWeno();
+        // Read the old means before the volume update. The predictor overwrites
+        // the pressure scratch row, leaving only the directional flags live.
+        ShockControl shocks;
+        if constexpr (kShockControl)
+            detectShocks(shocks, spaceTime_, false);
         aderVolume<useLimiter>(dt, source, sample);
-        aderInterior(dt, sample);
+        aderInterior(dt, sample, shocks);
     }
 private:
     // The predictor determines every outgoing trace. Interior faces
@@ -156,13 +165,14 @@ private:
             }, sample);
         });
     }
-    void aderInterior(Type dt, amr::RotationSample<kModeCount> sample) requires(kAder) {
+    void aderInterior(Type dt, amr::RotationSample<kModeCount> sample,
+        ShockControl const &shocks = {}) requires(kAder) {
         Type const scale = kTwo * dt / cellWidth_;
         for (int dim = 0; dim < kDimensionCount; ++dim) {
             auto const stride = interior.strides()[dim];
-            aderFaces(dim, interior.shrink(dim, {1, 0}), -stride, scale, sample);
+            aderFaces(dim, interior.shrink(dim, {1, 0}), -stride, scale, shocks, sample);
             if constexpr (interiorWidth > 0) {
-                aderFaces(dim, interior.slice(dim, 0), (kInteriorWidth - 1) * stride, scale);
+                aderFaces(dim, interior.slice(dim, 0), (kInteriorWidth - 1) * stride, scale, shocks);
             }
         }
 #ifdef OCTOII_CUDA

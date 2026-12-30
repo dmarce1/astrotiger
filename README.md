@@ -5037,14 +5037,22 @@ give the rationale and limits of the acoustic threshold.
   implies at least one ratio above √2. The test uses only the local pair
   and keeps the original Einfeldt bounds for a transverse trigger alone.
 
-The modal and SIMD nodal solvers use one shared decision per element face
-for the transverse test. They rebuild the flags at each Runge–Kutta stage
-or once per ADER step. The normal weight uses each Riemann pair separately.
-When the nodal solver uses HLLC inside an element, the low-order predictor
-and flux correction both use that element's transverse flags for internal
-faces. A standalone Riemann call without a transverse mask only checks
-for normal compression. The 1D solver is unchanged. Away from shocks HLLC
-still resolves stationary contacts and shear.
+On fixed-width uniform grids, modal DG, WENO and SIMD nodal Euler
+use one transverse decision per element face. They rebuild the flags
+at each Runge–Kutta stage or once per ADER step. Uniform ADER reads
+the old means before the predictor and shares the flag across all time
+and space samples on the face, on both CPU and CUDA. The normal weight
+uses each Riemann pair separately. When the SIMD nodal solver uses HLLC
+inside an element, the low-order predictor and flux correction both use
+that element's transverse flags for internal faces.
+
+The runtime-width AMR solver and adaptive nodal solver still apply only
+the normal test. Transverse flags are not exchanged across patch
+interfaces. This includes single-level runs routed through the patch
+solver, such as [3D Sod and Sedov](src/hydro_run.cpp). Standalone
+finite-volume calls without a mask also use only the normal test.
+The 1D solver is unchanged. Away from shocks HLLC still resolves
+stationary contacts and shear.
 
 This hybrid draws on [Kim et al.](https://www.sciencedirect.com/science/article/abs/pii/S0021999109003842)
 for switching the transverse flux, [Simon and Mandal, Fig. 12 and Eqs. 49–50](https://arxiv.org/pdf/1803.04954#page=21)
@@ -5058,11 +5066,23 @@ tracks symmetry and shock width with and without the acoustic compression
 threshold and with original HLLC. The [earlier pressure-switch comparison](benchmark/bow_shock_continuous.md)
 also follows the 61³ case through 32 flow times.
 
-`Subgrid.HllcDampsPerturbationsAlongStrongShocks` evolves a stationary
+`Subgrid.HllcDampsPerturbationsAlongStrongShocks` and its ADER
+[counterpart](tests/test_subgrid.cpp) evolve a stationary
 Mach 7 or 20 shock with a density perturbation of ±10⁻⁷ in alternating
 rows of the first downstream column. The 12 × 12 first-order test holds
 the two end columns fixed, wraps transversely and checks both orientations
 after 1,200 steps at Δt/Δx = 0.2.
+
+The [third-order ADER tests](tests/test_ader.cpp) put a pressure-balanced
+contact across a periodic seam in 2D and 3D. A compressive pressure
+ratio of 1.6 crosses the transverse threshold while staying below the
+normal transition. For DG and WENO, the tests check the Einfeldt mass flux
+on interior and periodic faces on both sides of the shock, preservation
+of the distant contact and conservation. DG has constant traces. WENO
+reconstructs both jumps where they intersect, so its mass transfer there
+is checked within 2% of the constant-trace loss. Repeating at the same
+timestep with zero compression checks that the cached CUDA batch clears
+the previous flags.
 
 A separate moving-shock check used the [Athena++ Quirk initial states and entropy diagnostic](https://github.com/PrincetonUniversity/athena/blob/5756e631ad52016aa6b8a27995c7cd955963a145/src/pgen/quirk.cpp).
 The OctoII run used 128 × 128 piecewise-constant cells, forward Euler,

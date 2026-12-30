@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "amr_advected_pulse.hpp"
+#include "amr_dusty_shell.hpp"
 #include "amr_emitting_sphere.hpp"
 #include "amr_su_olson.hpp"
 #include "benchmark_slab.hpp"
@@ -372,6 +373,10 @@ void runLiteratureRadiation(Run const& run) {
         key == "dusty_shell"                   ? Test::dust :
                                throw std::invalid_argument("Unknown radiation benchmark");
     Setup p(test, getOptions().run.mode);
+    if (test == Test::dust && (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree")) {
+        dusty_shell::adaptive(run, p);
+        return;
+    }
     if (test == Test::tube && (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree")) {
         runPressureTubeAmr(run);
         return;
