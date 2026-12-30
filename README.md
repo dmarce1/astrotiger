@@ -968,6 +968,13 @@ For a restart, keep the box, initial scale and mesh settings, add
 `--run.finalTime`. The joint checkpoint supplies both states and the AMR
 layout. The generator and thermal history are skipped.
 
+### Enzo star formation
+
+Add `--starFormation.enabled=true` to a local periodic 3D gas and particle
+run for Cen–Ostriker star creation. The [formation guide](docs/star_formation.md)
+covers density, cooling and Jeans criteria, particle masses, units, stellar
+output and joint restart.
+
 ### Dark matter with distributed AMR gas
 
 Set `--gravity.darkMatter=true` on a [periodic 3D Euler–Poisson

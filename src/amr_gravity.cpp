@@ -4,8 +4,12 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <fstream>
+#include <iomanip>
+#include <limits>
 #include <numbers>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -18,6 +22,7 @@
 #include "amr_lpt.hpp"
 #include "amr_regrid.hpp"
 #include "amr_resident.hpp"
+#include "amr_star_formation.hpp"
 #include "amr_wave.hpp"
 #include "constants.hpp"
 #include "dark_matter_run.hpp"
@@ -25,6 +30,7 @@
 #include "hydro_problems.hpp"
 #include "literature_gravity.hpp"
 #include "options.hpp"
+#include "pending_output.hpp"
 #include "problems.hpp"
 #include "rockstar.hpp"
 
@@ -55,6 +61,21 @@ namespace {
         }
     };
 
+    void writeBirths(std::string const &base, int step, std::size_t first,
+        std::span<star_formation::Birth const> births) {
+        std::string const path = base + "." + std::to_string(step) + ".stars.csv";
+        output_detail::PendingOutput pending(path + ".tmp");
+        std::ofstream out;
+        out.exceptions(std::ios::badbit | std::ios::failbit);
+        out.open(pending.path, std::ios::noreplace);
+        pending.owned = true;
+        out << std::setprecision(17) << "id,creation_time,dynamical_time,metallicity\n";
+        for (auto const &star : births)
+            out << first++ << ',' << star.time << ',' << star.dynamicalTime << ',' << star.metallicity << '\n';
+        out.close();
+        pending.publish(path);
+    }
+
     template <typename Mesh>
     void evolve(Run const &run, PeriodicProblem const &problem) {
         auto const &options = getOptions().amr;
@@ -72,8 +93,11 @@ namespace {
         if constexpr (owned) {
             if (mixed) session.emplace();
         }
+        auto const &formation = getOptions().starFormation;
+        star_formation::Population stars;
         amr::GravityCheckpoint const metadata{problem.length, problem.constant,
-            mixed && !session ? &particles : nullptr, method, session ? &*session : nullptr};
+            mixed && !session ? &particles : nullptr, method, session ? &*session : nullptr,
+            formation.enabled ? &stars : nullptr};
         int step = 0, changes = 0, regridOffset = 0;
         size_t fineSteps = 0, updates = 0;
         double time = 0;
@@ -127,6 +151,8 @@ namespace {
             report.initialPotential = gravity->potentialEnergy();
         }
         auto const initial = mesh.totals();
+        std::size_t const coldCount = particles.size() - stars.births.size();
+        double const volume = problem.length * problem.length * problem.length;
         // Reuse the exact ordered totals when CSV output already visits
         // the current state. Output-disabled runs exchange only diagnostics.
         std::optional<ParticleTotals> recorded;
@@ -150,13 +176,19 @@ namespace {
                 recorded = session->snapshot(base, {step, time, {1., 0.}}, halos);
             } else if (mixed) {
                 particleSnapshot(base, {step, time, {1., 0.}}, particles);
-                halos.write(base, {step, time, {1., 0.}}, particles);
+                if (formation.enabled) writeBirths(base, step, coldCount, stars.births);
+                halos.write(base, {step, time, {1., 0.}}, std::span(particles).first(coldCount));
             }
         };
-        if (run.output) {
-            snapshot(!run.restart.empty());
-        }
+        if (run.output && session) snapshot(!run.restart.empty());
         auto const initialDM = totals();
+        std::optional<star_formation::Model> model;
+        if (formation.enabled) {
+            if (problem.cosmology && run.restart.empty())
+                stars.referenceDensity = initial[3] + double(initialDM.mass / volume);
+            model = star_formation::makeModel(opts, problem.constant, stars.referenceDensity, problem.cosmology);
+        }
+        if (run.output && !session) snapshot(!run.restart.empty());
         auto const accumulate = [&report](amr::distributed::Result const &result) {
             if (!report.poissonWidth) {
                 report.initialPotential = result.initialPotential;
@@ -187,7 +219,15 @@ namespace {
                 result = mesh.advance(time, run.finalTime, count, problem.length, problem.constant,
                     regrid.due(step + count));
             } else {
-                result = gravity->advanceBatch(time, run.finalTime, count, stepping, false);
+                result = gravity->advanceBatch(time, run.finalTime, model ? 1 : count, stepping, bool(model));
+                if (model) {
+                    double const cooling = formation.coolingTime < 0 ?
+                        std::numeric_limits<double>::infinity() : formation.coolingTime;
+                    if (star_formation::form(mesh, problem.length, result.time, result.time - time,
+                            *model, stars, particles, [&] { gravity.reset(); },
+                            [cooling](auto, auto) { return cooling; }))
+                        gravity.emplace(mesh, problem.length, problem.constant, particles, method);
+                }
             }
             time = result.time;
             step += result.cycles;
@@ -236,17 +276,17 @@ namespace {
         }
         auto const final = mesh.totals();
         // Gas totals and potential energy are per physical volume. Momentum
-        // can pass between species, while each species conserves its mass.
+        // can pass between species. Formation also transfers gas mass to stars.
         auto const finalDM = totals();
-        if (initialDM.mass != finalDM.mass) {
+        if (!model && initialDM.mass != finalDM.mass) {
             throw std::runtime_error("Dark matter mass changed during AMR evolution");
         }
-        double const volume = problem.length * problem.length * problem.length;
         double const startingEnergy = initial[4] + initialDM.kinetic / volume + report.initialPotential;
         double const energy = final[4] + finalDM.kinetic / volume + report.finalPotential;
         for (int f = 0; f < 4; ++f) {
             double const change = final[f] - initial[f] +
-                (f < 3 ? (finalDM.momentum[f] - initialDM.momentum[f]) / volume : 0.);
+                (f < 3 ? (finalDM.momentum[f] - initialDM.momentum[f]) / volume :
+                    double((finalDM.mass - initialDM.mass) / volume));
             if (!(std::abs(change) <= 1.e-9 * std::max(1., std::abs(initial[f])))) {
                 throw std::runtime_error("Periodic AMR gravity mass or momentum conservation failed");
             }
@@ -280,6 +320,12 @@ namespace {
         std::printf("steps=%d mass=%.15g energy=%.15g potential_energy=%.15g "
                     "total_energy_change=%.9g\n",
             step, final[3], final[4], report.finalPotential, energy - startingEnergy);
+        if (model) {
+            long double mass = 0;
+            for (auto const &body : std::span(particles).subspan(coldCount)) mass += body.mass;
+            std::printf("stars=%zu stellar_mass=%.15Lg dark_matter_particles=%zu\n",
+                stars.births.size(), mass, coldCount);
+        }
         if constexpr (owned) mesh.report();
         if (session) {
             std::printf("resident_particles=%zu console_owned_particles=%zu console_io_peak=%zu\n",

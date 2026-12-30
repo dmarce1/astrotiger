@@ -26,9 +26,9 @@
 #include "problems.hpp"
 #include "saha_options.hpp"
 #include "scf_options.hpp"
+#include "star_formation_options.hpp"
 
 static void setOptions(Options const& opts);
-
 HPX_PLAIN_ACTION(setOptions);
 
 static std::vector<abel::PhotonBin> parseSpectrum(std::string_view text) {
@@ -150,7 +150,6 @@ bool processOptions(int argc, char* argv[]) {
         ("burn.temperature", withDefault(opts.burn.temperature), "nuclear_burn temperature in K")
         ("burn.fuel", withDefault(opts.burn.fuel), "isotope or mixture such as {{0.5,C-12},{0.5,O-16}}");
 #endif
-
     std::string abelModel = "modern";
     std::string abelInitial = "{{0.7599,H},{0.0001,H+},{0.24,He}}";
     std::string spectrum;
@@ -168,7 +167,6 @@ bool processOptions(int argc, char* argv[]) {
         ("abel.spectrum", withDefault(spectrum), "photon bins in eV:photons/cm^2/s, comma separated")
         ("abel.lymanWernerFlux", withDefault(lymanWernerFlux), "specific flux at 12.87 eV in erg/cm^2/s/Hz")
         ("abel.orthoParaRatio", withDefault(orthoParaRatio), "H2 ortho/para ratio for direct dissociation");
-
     auto& scale = opts.grid.scale;
     po::options_description grid("Grid and initial conditions");
     grid.add_options()    //
@@ -381,6 +379,7 @@ bool processOptions(int argc, char* argv[]) {
         ("gravity.multipoleDegree", withDefault(opts.gravity.multipoleDegree),
             "maximum gravity harmonic degree (0-16)");
 
+    addStarFormationOptions(physics, opts.starFormation, withDefault);
     auto& mc = opts.mcfld;
     po::options_description mcfld("MCFLD (interface, streaming, equilibrium, diffusion, sphere or sod)");
     mcfld.add_options()
@@ -952,6 +951,7 @@ bool processOptions(int argc, char* argv[]) {
     if (!values.count("output.interval") && opts.run.problem == "sod") {
         opts.output.interval = 1;
     }
+    checkStarFormationOptions(opts, values, benchmark);
     setOptions(opts);
     return true;
 }

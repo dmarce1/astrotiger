@@ -1088,6 +1088,9 @@ if(BUILD_TESTING)
         ENVIRONMENT "APEX_DISABLE=1")
     endif()
   endif()
+  add_test(NAME Problems.StarFormationRestart COMMAND ${CMAKE_COMMAND}
+    -Ddriver=$<TARGET_FILE:octoII> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_star_formation.cmake)
+  set_tests_properties(Problems.StarFormationRestart PROPERTIES ENVIRONMENT "APEX_DISABLE=1" TIMEOUT 120)
   problem_test(DarkMatter --run.problem=dark_matter --grid.cellsPerAxis=8
     --initial.totalMass=0.03 --initial.particleCount=177 --run.finalTime=0.01)
   set_tests_properties(Problems.DarkMatter PROPERTIES PASS_REGULAR_EXPRESSION "particles=177 mass=0[.]03")
@@ -1919,6 +1922,12 @@ if(BUILD_TESTING)
   target_compile_options(dark_matter_tests PRIVATE
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
   gtest_discover_tests(dark_matter_tests)
+  add_executable(star_formation_tests tests/test_star_formation.cpp src/constants.cpp src/random.cpp)
+  target_link_libraries(star_formation_tests PRIVATE gravity dark_matter amr_hydro GTest::gtest_main
+    HPX::hpx grid_io ${OCTOII_STACKTRACE_LIBRARY})
+  target_compile_options(star_formation_tests PRIVATE ${CXX_FLAGS}
+    $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+  gtest_discover_tests(star_formation_tests PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   add_executable(treepm_tests tests/test_treepm.cpp src/constants.cpp src/random.cpp)
   target_link_libraries(treepm_tests PRIVATE gravity dark_matter amr_hydro GTest::gtest_main
     HPX::hpx grid_io ${OCTOII_STACKTRACE_LIBRARY})
