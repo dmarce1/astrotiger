@@ -1547,7 +1547,7 @@ TEST(AmrGravity, ThreeOwnersRouteParticlesAndReuseStableIds) {
         std::array packets{Buffers(3), Buffers(3), Buffers(3)};
         for (size_t i = 0; i < 3; ++i) {
             std::vector<double> const forces(step ? 3 * batch[i].size() : 0);
-            batch[i].route(mesh, i, dt, forces, packets[i], report[i]);
+            batch[i].route(mesh, i, dt, 0.5 * dt, forces, packets[i], report[i]);
             for (size_t j = 0; j < 3; ++j) {
                 bool const moved = step == 1 && ((i == 0 && j == 1) ||
                     (i == 1 && j != 1) || (i == 2 && j == 0));
