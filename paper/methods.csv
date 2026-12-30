@@ -440,3 +440,45 @@ Radiation reaction,Phase and power,18.3,83,https://github.com/dmarce1/octoII/blo
 Radiation reaction,Number and energy spectra,18.3,83,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/src/curvature_synchrotron.cpp#L139-L229
 Radiation reaction,Downward transfer,18.3,83,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/src/curvature_synchrotron.cpp#L278-L363
 Radiation reaction,Cooling and floor checks,18.3,83,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/docs/curvature_synchrotron.md#L219-L250
+Polar cap,Turning field direction and required current,18.4,84,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/include/gap_feedback.hpp#L61-L103
+Gap current,Conversion to Gaussian current and longitudinal update,18.4,84,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/include/gap_feedback.hpp#L130-L182
+Gap stages,One particle advance and three field samples,18.4,84,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/include/gap_feedback.hpp#L211-L238
+Volume coupling,Parallel field replacement on the exterior stencil,18.4,84,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/include/gap_feedback_volume.hpp#L74-L128
+Patch storage,Reservoirs and return heating,18.4,84,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/include/pulsar_evolution.hpp#L42-L84
+Exterior budget,Killing energy and rotational input,18.4,84,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/include/pulsar_evolution.hpp#L211-L234
+Dipole,Startup torques and separate heating and dynamical controls,18.4,84,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/docs/pulsar_evolution.md#L159-L200
+Primordial chemistry,"Scale conversion of density, thermal energy and rates",19.1,85,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/include/abel_dg.hpp#L173-L199
+Expanding gas,Physical half-steps and cosmological drift and kick,19.1,85,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/src/amr_gravity.cpp#L326-L379
+Gas gravity,Potential work in an expanding periodic volume,19.1,85,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/include/amr_gravity.hpp#L928-L946
+Gas restart,Expansion and gravity metadata,19.1,85,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/include/amr_io.hpp#L447-L460
+Fixed scale,Gravity and chemistry comparison with a physical box,19.1,85,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/tests/check_abel_gravity.py#L58-L96
+Magnetic donors,Admissibility on waiting levels,19.2,86,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/src/amr_mhd/admissibility.ipp#L38-L69
+Magnetic prediction,Stage treatment of constrained transport traces,19.2,86,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/src/amr_mhd/stepping.ipp#L411-L444
+Magnetic waves,Full interval and donor rejection controls,19.2,86,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/tests/test_amr_mhd.cpp#L465-L533
+Group recoil,Heat from final moment differences,19.2,86,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/src/multigroup.cpp#L758-L791
+Thermal root,Iterated heat and recoil consistency,19.2,86,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/src/multigroup.cpp#L723-L791
+Group tests,Moving absorption and small thermal budgets,19.2,86,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/tests/test_multigroup.cpp#L1212-L1258
+MCFLD,Absolute fixed clock and fractional endpoints,19.2,86,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/include/mcfld/run_time.hpp#L12-L57
+Packet restart,Final transport cycle at a rounded endpoint,19.2,86,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/tests/test_mcfld_clock.cpp#L101-L168
+Layered star,Hydrostatic pressure balance and relaxation,20.1,86,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/src/dwd_profiles.cpp#L184-L278
+Binary motion,Driving and diagnostics,20.1,86,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/src/dwd_orbit.cpp#L187-L258
+Diode,Pressure at an inward trace,20.1,86,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/src/amr_hydro_diode.ipp#L58-L115
+Surface work,Gravity work across density jumps,20.1,86,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/include/amr_gravity.hpp#L957-L971
+Fuel detection,Helium and carbon ignition candidates,20.1,86,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/tools/supernova/double_det.py#L42-L62
+Planar front,Equal material columns across probes,20.2,87,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/tests/detonation/planar.cpp#L130-L200
+Shock frame,Steady subsonic branch,20.2,87,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/tests/detonation/steady.cpp#L149-L196
+Curved layer,Radial reference state,20.2,87,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/tests/helium_shell/flow.hpp#L120-L170
+Radial balance,Annular momentum and potential fluxes,20.2,87,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/tests/helium_shell/flow.hpp#L224-L260
+Propagation,Displacement relative to upstream gas,20.2,87,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/tests/detonation/front.hpp#L28-L53
+Control,Burn shutoff and live front comparisons,20.2,87,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/tests/helium_shell/series.py#L93-L108
+Compression,Resolution and carbon depletion at fixed stations,20.2,87,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/docs/helium_shell_detonation.md#L316-L362
+Tracer ownership,Stage and endpoint payloads,20.3,87,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/include/distributed_tracers.hpp#L186-L240
+Tracer files,Collective history and restart,20.3,87,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/src/distributed_tracers.cpp#L214-L347
+Tracer controls,Restart equivalence and application payloads,20.3,87,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/docs/distributed_tracers.md#L150-L198
+Ejecta extent,Centered cube containment test,20.3,87,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/include/expanding_ejecta.hpp#L25-L94
+Gas transfer,Dyadic enlargement and binding allowance,20.3,87,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/include/expanding_ejecta.hpp#L113-L267
+Homology,Checks over successive intervals,20.3,87,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/tools/supernova/expansion.py#L16-L102
+Transport shells,Kinetic energy of a thin shell,20.3,87,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/tools/supernova/transport.py#L49-L110
+Transport export,Consumer volume and mass consistency,20.3,87,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/tools/supernova/artis.py#L26-L41
+Temperature cutoff,Active duration within a hot interval,20.3,87,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/tools/supernova/network.py#L207-L231
+Ejecta histories,Positive age and separation of accepted times,20.3,87,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/tools/supernova/ejecta.py#L114-L129

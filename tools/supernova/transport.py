@@ -48,11 +48,17 @@ def _chain(t):
 
 def shell_densities(edges, masses, isotopes, order=1):
     """Validate the velocity grid and inventories and return t^3 rho in cgs."""
+    return _shell_grid(edges, masses, isotopes, order)[1]
+
+
+def _shell_grid(edges, masses, isotopes, order):
     n = len(masses)
     if not n or len(edges) != n + 1 or len(isotopes) != n:
         raise ValueError("need one mass and isotope map per shell")
     if not isinstance(order, int) or order < 1:
         raise ValueError("order must be a positive integer")
+    # Widen fixed-width array scalars once, before any shell or ray products.
+    edges = list(map(float, edges))
     if edges[0] != 0 or not all(0 <= a < b < C for a, b in zip(edges, edges[1:])):
         raise ValueError("velocity boundaries must increase from zero and lie below c")
     if not all(isfinite(m) and m >= 0 for m in masses) or fsum(masses) <= 0:
@@ -64,15 +70,15 @@ def shell_densities(edges, masses, isotopes, order=1):
         if not isclose(fsum(composition.values()), m, rel_tol=1e-9):
             raise ValueError("isotope masses must sum to shell mass")
         a, b = edges[i], edges[i+1]
-        rho.append(m / ((4*pi/3) * (b-a) * (a*a + a*b + b*b)))
-    return rho  # physical density multiplied by t^3
+        rho.append(float(m) / ((4*pi/3) * (b-a) * (a*a + a*b + b*b)))
+    return edges, rho  # physical density multiplied by t^3
 
 
 def shell_velocity_moment(edges, masses):
     """Return 5/3 times the integrated squared speed for uniform shells."""
     # Cancel b-a analytically in (b**5-a**5)/(b**3-a**3).
     return fsum(m * (b*b + a*a - (a*b)**2 / (b*b + a*b + a*a))
-                for m, a, b in zip(masses, edges, edges[1:]))
+                for m, a, b in zip(map(float, masses), map(float, edges), map(float, edges[1:])))
 
 
 def _segments(edges, rho, order):
@@ -153,7 +159,7 @@ def _photosphere(t, edges, rho, opacity):
 def light_curve(edges, masses, isotopes, days, *, kappa_gamma=0.025,
                 kappa_optical=0.1, order=6, step_days=0.25):
     """Epochs since explosion. Input cm/s edges, g masses, isotope g maps and days."""
-    rho = shell_densities(edges, masses, isotopes, order)
+    edges, rho = _shell_grid(edges, masses, isotopes, order)
     if not (isfinite(kappa_gamma) and kappa_gamma >= 0
             and isfinite(kappa_optical) and kappa_optical > 0):
         raise ValueError("gamma opacity must be nonnegative and optical opacity positive")
@@ -235,7 +241,7 @@ def spectrum(epoch, angstroms):
 
 def line_847(edges, masses, isotopes, day, kev_edges, *, order=32, kappa_line=0.069):
     """Direct Co-56 line photon luminosity (photons/s in each energy bin)."""
-    rho = shell_densities(edges, masses, isotopes, order)
+    edges, rho = _shell_grid(edges, masses, isotopes, order)
     t = day * DAY
     if not (isfinite(t) and t > 0 and isfinite(kappa_line) and kappa_line >= 0):
         raise ValueError("require positive epoch and nonnegative line opacity")
