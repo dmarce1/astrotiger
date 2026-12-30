@@ -961,9 +961,12 @@ mpiexec -n 2 ./build-lpt/octoII --hpx:localities=2 --hpx:threads=1 \
   --lpt.sigma8=0.78 --lpt.seed=12345678901 --run.finalTime=0.0001 --checkpoint.interval=1
 ```
 
-The input length is comoving in Mpc. The coupled solver holds the epoch
+The input length is comoving in Mpc. By default the solver holds the epoch
 fixed and evolves physical positions and peculiar velocities in a periodic
 box of side `a × grid.boxLength` (2 Mpc here). Elapsed time is in Mpc/c.
+Add `--lpt.live=true` to evolve both components in the expanding 2LPT
+background. Add `--abel.hydro=true` for [primordial chemistry and cooling](ABEL.md#live-expansion-from-2lpt).
+Keep both options on restart.
 See the [mass split and thermal initialization](BOLTZMANN.md#gas-and-dark-matter).
 Distributed starts deposit the gas on x slabs without gathering the
 particle lattice on locality zero. Slab owners send the conserved means
@@ -1005,7 +1008,7 @@ mpiexec -n 2 ./build/octoII --hpx:localities=2 --hpx:threads=1 \
 
 Run the same gas and particle problem locally by omitting the first two
 lines and invoking `./build/octoII` with the remaining options. The
-mixed solver uses a stationary periodic box with ideal gas. Both RK and
+mixed solver in this example uses a stationary ideal gas box. Both RK and
 ADER support synchronized steps and hydro subcycling. Particle-only runs
 use `--run.problem=dark_matter` and can include expansion.
 

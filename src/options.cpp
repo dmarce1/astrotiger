@@ -107,8 +107,10 @@ bool processOptions(int argc, char* argv[]) {
         ("initial.particleCount", withDefault(opts.initial.particleCount), "number of particles");
 
     addScfOptions(grid, opts.scf);
+    bool liveLpt = false;
     auto& bg = opts.lpt.background;
     grid.add_options()
+        ("lpt.live", withDefault(liveLpt), "evolve cosmology_3d in the expanding 2LPT background")
         ("lpt.hubble", withDefault(bg.hubble), "H0 / (100 km/s/Mpc) for dark matter 2lpt")
         ("lpt.omegaB", withDefault(bg.omegaB), "present baryon density fraction")
         ("lpt.omegaC", withDefault(bg.omegaC), "present cold dark matter density fraction")
@@ -805,6 +807,8 @@ bool processOptions(int argc, char* argv[]) {
     }
     if (opts.lightcone.enabled && benchmark != "dark_matter")
         throw std::invalid_argument("lightcone.enabled requires the standalone dark_matter problem");
+    if (liveLpt && !coupledLpt)
+        throw std::invalid_argument("lpt.live requires cosmology_3d");
     if (coupledLpt) {
         if ((!opts.run.mode.empty() && opts.run.mode != "2lpt") ||
             (!values["gravity.darkMatter"].defaulted() && !opts.gravity.darkMatter)) {
@@ -832,13 +836,14 @@ bool processOptions(int argc, char* argv[]) {
         if (values["initial.particleCount"].defaulted())
             opts.initial.particleCount = (opts.lpt.closePack ? 2 : 1) * 32 * 32 * 32;
         if (coupledLpt) {
-            // Freeze this epoch in physical coordinates. The hydro workers
-            // and the checkpoint must both use a stationary AMR frame.
+            // Retain the generation epoch in either frame. The scale law
+            // itself selects the frame on every owner and on restart.
             opts.lptEpoch = scale.initial;
-            scale = {};
-        } else {
-            scale = bg.expansion(scale.initial);
         }
+        if (coupledLpt && !liveLpt)
+            scale = {};
+        else
+            scale = bg.expansion(scale.initial);
     }
     abel_frame::configureAbelFrame(opts, values, coupledLpt);
     if (!benchmark.starts_with("grhd_") && !benchmark.starts_with("grmhd_")) {

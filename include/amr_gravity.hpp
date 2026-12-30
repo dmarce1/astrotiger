@@ -78,7 +78,7 @@ class PeriodicGravity {
     gravity_work::FieldWork fieldWork_;
     Buffers phi_, work_;
     gravity::KickCorrection particleCorrection_;
-    double particleLimit_ = std::numeric_limits<double>::infinity();
+    double particleSpeed_ = 0., particleForce_ = 0.;
     std::optional<dark_matter::Particles> particles_;
     std::span<dark_matter::Particle> bodies_;
     std::optional<distributed::ParticleBatch> batch_;
@@ -153,13 +153,13 @@ class PeriodicGravity {
         return in;
     }
 
-    void gather(double dt, std::span<dark_matter::Particle> initial) {
+    void gather(double dt, double impulse, std::span<dark_matter::Particle> initial) {
         if (counts_.size() == 1) {
             prepareSolver();
             std::vector<double> previous;
             if (mixedP3m() && dt > 0) previous.swap(pairPhi_);
             OCTOII_APEX_PHASE(fieldTime, "gravity.deposit");
-            project(dt, initial);
+            project(dt, impulse, initial);
             OCTOII_APEX_NEXT(fieldTime, "gravity.solve");
             residual_ = solver_->solve(solver_->scalarSource()).final.relativeResidual;
             OCTOII_APEX_NEXT(fieldTime, "gravity.interpolate");
@@ -208,7 +208,7 @@ class PeriodicGravity {
             if (batch_) {
                 batch_->useDevice(ownerGpu_);
                 auto const old = std::span<double const>(acceleration_);
-                batch_->route(mesh_, me, dt, old.subspan(step ? 3 * cells : 0), out, *traffic_);
+                batch_->route(mesh_, me, dt, impulse, old.subspan(step ? 3 * cells : 0), out, *traffic_);
             }
             return std::any_of(out.begin(), out.end(), [](auto const &v) { return !v.empty(); });
         });
@@ -314,9 +314,17 @@ class PeriodicGravity {
         });
     }
 
-    void solve(double dt = 0, std::span<dark_matter::Particle> initial = {}, double weight = 1.) {
+    // The field solve spans one accepted drift, with distinct old/new force
+    // integrals. Zero clocks only refresh the field (initialization or regrid).
+    struct GravityStep {
+        double drift, before, after;
+        double weight = 1.;
+    };
+
+    void solve(GravityStep clocks, std::span<dark_matter::Particle> initial = {}) {
         OCTOII_APEX_PHASE(fieldTime, "gravity.field");
-        gather(dt, initial);
+        double const dt = clocks.drift;
+        gather(dt, clocks.before, initial);
         // The force reply carries the potential and (on a step) the
         // projected field and particle work before any particle forces.
         size_t const n = counts_[traffic_ ? distributed::rank() : 0];
@@ -353,7 +361,7 @@ class PeriodicGravity {
             gravity_work::storeRow(rows, j, total, part.pack(), binding);
             if (dt) {
                 for (size_t i = 0; i < cells; ++i) {
-                    work_[p][i] += weight * first[n + i];
+                    work_[p][i] += clocks.weight * first[n + i];
                 }
             }
         });
@@ -379,11 +387,11 @@ class PeriodicGravity {
                 auto const raw = std::span<double const>(acceleration_).subspan(3 * n);
                 c = batch_->balance(gas, raw, energy, mixedP3m());
             } else if (mixedP3m()) {
-                c = finishMixed(gas, energy, dt);
+                c = finishMixed(gas, energy, clocks.after);
             } else if (particles_) {
                 energy = particles_->potentialEnergy(*solver_);
                 c = particles_->balance(*solver_, gas);
-                particles_->finishKick(*solver_, 0.5 * dt);
+                particles_->finishKick(*solver_, clocks.after);
             } else {
                 c = gas.correction();
             }
@@ -410,7 +418,7 @@ class PeriodicGravity {
                 try {
                     auto const offset = 3 * counts_[distributed::rank()];
                     batch_->finishKick(std::span<double>(acceleration_).subspan(offset),
-                        correction, 0.5 * dt, bounds);
+                        correction, clocks.after, bounds);
                 } catch (...) {
                     failure = std::current_exception();
                 }
@@ -422,11 +430,8 @@ class PeriodicGravity {
                     }
                     throw std::runtime_error("A peer failed to update distributed particles");
                 }
-                particleLimit_ = dark_matter::detail::stepLimit(constant_, 1.,
-                    mixedP3m() ? gravity::p3m::refinement * width_ : width_,
-                    length_, peak_, bounds[0], bounds[1]);
-            } else if (!mixedP3m()) {
-                particleLimit_ = particles_->stepLimit(constant_);
+                particleSpeed_ = bounds[0];
+                particleForce_ = bounds[1];
             }
         }
 #ifdef OCTOII_CUDA
@@ -585,7 +590,7 @@ class PeriodicGravity {
         if constexpr (Mesh::hasTracer)
             if (!mesh_.scale().enabled() && initializeDevice()) return;
 #endif
-        solve(0, bodies_);
+        solve({}, bodies_);
     }
 
     void materializePotential() {
@@ -678,8 +683,9 @@ public:
             throw std::invalid_argument("TreePM requires dark matter particles");
         if (traffic) distributed::PeriodicPoisson::checkMethod(gravity::meshMethod(method_));
         if (mesh.omega().rotating() || (mesh.scale().enabled() &&
-                (mixed || isolated || length != 1. || !getOptions().abel.hydro))) {
-            throw std::invalid_argument("Expanding gravity requires Abel gas in a periodic unit cube");
+                (isolated || (mixed ? getOptions().run.mode != "2lpt" :
+                    length != 1. || !getOptions().abel.hydro)))) {
+            throw std::invalid_argument("Expanding gravity requires periodic 2LPT or unit-cube Abel gas");
         }
         if (owned) {
             batch_.emplace(*owned, length_, particles);
@@ -861,127 +867,7 @@ public:
     }
 
 private:
-    double advanceOne(double time, double finalTime, TimeStepping stepping) {
-#ifdef OCTOII_CUDA
-        if constexpr (Mesh::hasTracer) {
-            if (device_) {
-                double const dt = device_->advance(mesh_, time, finalTime, stepping);
-                pendingGas_ = true;
-                pendingParticles_ = mixed_;
-                binding_ = device_->binding();
-                residual_ = device_->residual();
-                return dt;
-            }
-        }
-#endif
-        // Hydro uses a unit cube. Divide physical time by L, with velocities
-        // unchanged. RAMSES-style time centering uses old and new gravity
-        // on either side of a complete synchronized (possibly subcycled) step.
-        double const remaining = finalTime - time;
-        double const allowed = std::min(remaining, particleLimit_);
-        double const limit = allowed / length_;
-        bool const scaled = mesh_.scale().enabled();
-        typename Mesh::Kick::Clocks clocks{};
-        work_.resize(mesh_.size());
-        typename Mesh::Kick const source{
-            [&](size_t p, Fields &u, double half) {
-                // Replace a rejected trial's work when hydro retries.
-                kick(p, u, length_ * half, true);
-            },
-            length_ * maximum_, true, length_, scaled ? &clocks : nullptr};
-        double const dt = scaled ? mesh_.advance(time, finalTime, stepping, source) :
-                                   mesh_.advance(0., limit, stepping, source);
-        double const physical = scaled ? dt : (dt == limit ? allowed : length_ * dt);
-        if (!(time + physical > time)) {
-            throw std::runtime_error("Euler-Poisson time step stalled");
-        }
-        // Only move particles once hydro has accepted the step, keeping
-        // retries and all fine substeps on the old gravitational field.
-        if (mixed_ || periodicResidual()) {
-            if (poisson_)
-                fieldWork_.save(*poisson_, width_, std::span<dark_matter::Particle const>{}, mixed_);
-            else
-                fieldWork_.save(*solver_, width_, bodies_);
-        }
-#ifdef OCTOII_CUDA
-        if (ownerGpu_) {
-            gravity_work::ownerPhase([&] {
-                particleKick(0.5 * physical);
-                return 0;
-            });
-            auto mid = std::move(phi_);
-            solve(physical);
-            gravity_work::ownerPhase([&] {
-                particleKick(-0.5 * physical);
-                heat_.resize(mesh_.size());
-                forPatches(mesh_.size(), [&](size_t p) {
-                    if (mesh_.owns(p))
-                        kick(p, mesh_.state(p), 0.5 * physical, false, mid[p].data());
-                });
-                return 0;
-            });
-            mesh_.exchangeGravityPotential(mid);
-            gravity_work::ownerSettle(mesh_, mid, heat_, work_);
-            return physical;
-        }
-#endif
-        // Poisson uses a^3 rho and returns phi_0 = a phi_phys. Over a
-        // supercomoving drift the integrated force weight is integral dt/a.
-        // Center the face and residual work with the same mean scale.
-        auto const &interval = clocks.interval;
-        double const impulse = scaled ? interval.conformal : physical;
-        double const weight = scaled ? impulse / interval.supercomoving : 1.;
-        double const old = binding_;
-        particleKick(0.5 * physical);
-        auto mid = std::move(phi_);
-        solve(physical, {}, weight);
-        if (scaled) {
-            // Delta(E_s + a W) = heat_s + integral W da, W = <rho_s phi_0>/2.
-            frameScale_ = interval.end.a;
-            expansionWork_ += (weight - clocks.startScale) * old + (frameScale_ - weight) * binding_;
-        }
-        particleKick(-0.5 * physical);
-        forPatches(mesh_.size(), [&](size_t p) {
-            if (mesh_.owns(p)) {
-                kick(p, mesh_.state(p), 0.5 * impulse, false);
-                for (size_t i = 0; i < mid[p].size(); ++i) {
-                    mid[p][i] = (0.5 * weight) * (mid[p][i] + phi_[p][i]);
-                }
-            }
-        });
-        mesh_.exchangeGravityPotential(mid);
-        if constexpr (Mesh::isHelmholtz)
-            mesh_.outflowPotential(mid);
-        mesh_.visitMassFluxes([&](Cell l, Cell r, double dl, double dr) {
-            // Both sides see the same mass transfer, scaled by their
-            // own volumes. A fine mortar replaces the coarse flux.
-            double const difference = mid[l.patch][l.index] - mid[r.patch][r.index];
-            if constexpr (Mesh::isHelmholtz) {
-                if (mesh_.spatialIndex().topology().physical[0]) {
-                    // At a stellar surface a half share can charge the
-                    // atmosphere more than its entire internal energy.
-                    // Split the same integrated work by adjacent density,
-                    // equivalent to moving Phi_face toward the tenuous side.
-                    double const a = mesh_.state(l.patch)[3][0][l.index];
-                    double const b = mesh_.state(r.patch)[3][0][r.index];
-                    double const scale = difference / (a + b);
-                    work_[l.patch][l.index] += dl * (scale * a);
-                    work_[r.patch][r.index] += dr * (scale * b);
-                    return;
-                }
-            }
-            double const drop = 0.5 * difference;
-            if (mesh_.owns(l.patch)) {
-                work_[l.patch][l.index] += dl * drop;
-            }
-            if (mesh_.owns(r.patch)) {
-                work_[r.patch][r.index] += dr * drop;
-            }
-        });
-        mesh_.clearMassFluxes();
-        gravity_work::apply(mesh_, work_);
-        return physical;
-    }
+#include "amr_gravity_step.inc"
 };
 
 #include "amr_gravity_dispatch.ipp"

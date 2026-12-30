@@ -201,10 +201,13 @@ public:
         std::function<void(size_t, Fields &, double)> apply;
         double maxAcceleration = 0;
         bool recordMass = false;
-        double length = 1.;  // Gravity normalizes a stationary box to unit width.
+        double length = 1.;  // Hydro transports across a unit cube in either frame.
         struct Clocks {
-            double startScale;
+            cosmology::State start;
+            double particleLimit;  // Bound on integral dt/a^2, before division by L.
+            bool mixed;
             cosmology::Interval interval;
+            double firstKick;
         };
         Clocks *accepted = nullptr;
     };

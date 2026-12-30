@@ -146,6 +146,9 @@ void output(Hierarchy const &mesh, std::string const &base, int cycle, double ti
             }
         }
     }
+    // Live 2LPT positions use the generator's origin at zero. Other
+    // expanding grids retain the existing fixed center at half a box.
+    bool const lpt = a != 1 && getOptions().run.mode == "2lpt";
     std::array<std::vector<double>, D> axis;
     for (size_t p = 0; p < mesh.size(); ++p) {
         auto const path = directory(p);
@@ -185,7 +188,7 @@ void output(Hierarchy const &mesh, std::string const &base, int cycle, double ti
                     // Use the same fraction on both sides of a coarse/fine
                     // seam and hit the physical outer edge exactly.
                     double const q = double(j) / width;
-                    axis[d][i] = boxLength * (a == 1 ? q : 0.5 + a * (q - 0.5));
+                    axis[d][i] = boxLength * (a == 1 ? q : lpt ? a * q : 0.5 + a * (q - 0.5));
                 }
             }
         }
@@ -416,16 +419,17 @@ namespace detail {
                 scaled = mesh.scale().enabled();
             }
             auto const& omega = mesh.omega();
+            bool const mixed = gravity && (gravity->particles || gravity->stream);
             bool const expandingGravity = gravity && scaled;
             if (gravity && (D != 3 || mhd || omega.rotating() ||
-                    (scaled && (gravity->particles || gravity->stream || !getOptions().abel.hydro)) ||
+                    (scaled && (mixed ? getOptions().run.mode != "2lpt" || gravity->stars :
+                                        !getOptions().abel.hydro)) ||
                     requires { requires State::kSRHD; } ||
                     (requires { requires State::kHelmholtz; } && (gravity->particles || gravity->stream)) ||
                     !(gravity->length > 0 && std::isfinite(gravity->length) &&
                         gravity->constant > 0 && std::isfinite(gravity->constant)))) {
                 throw std::invalid_argument("Invalid AMR gravity configuration");
             }
-            bool const mixed = gravity && (gravity->particles || gravity->stream);
             // Version 9 stores the independent M1 hierarchy at the same accepted step.
             if (coupled && (gravity || scaled || omega.rotating() || mhd || D != 3))
                 throw std::invalid_argument("Invalid coupled AMR configuration");
@@ -446,8 +450,9 @@ namespace detail {
             bool const feedback = stellar && getOptions().starFormation.feedback;
             if (stellar && !mixed)
                 throw std::invalid_argument("Star formation requires a mixed checkpoint");
-            // Version 14 combines the gas-only gravity and scale metadata.
-            int const format = attribute(key, expandingGravity ? 14 : feedback ? 13 :
+            // Version 14 adds the scale law to gas gravity, 15 to mixed gravity.
+            int const expandingVersion = mixed ? 15 : 14;
+            int const format = attribute(key, expandingGravity ? expandingVersion : feedback ? 13 :
                 stellar ? 12 : advected ? 11 : profile ? 10 : coupled ? 9 : gravity ? (mixed ? 8 : 6) : mhd ? 4 :
                 scaled ? (omega.rotating() ? 7 : 5) : omega.rotating() ? 3 : 2);
             if ((format == 13) != feedback || (!writing && !feedback &&
@@ -458,9 +463,14 @@ namespace detail {
                     file.attrExists("star_reference_density") || file.nameExists("star_births"))))
                 throw std::runtime_error("Incompatible AMR star formation in " + path);
             // The gas and particle tables themselves retain the version 8 layout.
-            if ((format == 14) != expandingGravity)
+            if (expandingGravity ? format != expandingVersion : (format == 14 || format == 15))
                 throw std::runtime_error("Incompatible expanding gravity in " + path);
-            int const version = expandingGravity ? 6 : stellar ? 8 : format;
+            int const version = expandingGravity ? (mixed ? 8 : 6) : stellar ? 8 : format;
+            if (format == 15) {
+                auto const &bg = getOptions().lpt.background;
+                require("omega_baryon", bg.omegaB);
+                require("omega_cold", bg.omegaC);
+            }
             if ((version == 11) != advected || (version == 10) != (profile && !advected))
                 throw std::runtime_error("Incompatible AMR profile checkpoint in " + path);
             if ((version == 9) != coupled || (!writing && !coupled &&

@@ -89,7 +89,8 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
     bool const local = finest > coarsest;
     size_t cellUpdates = 0;
     bool const scaled = D == 3 && scale_.enabled();
-    auto const start = scaled ? scale_.at(time) : cosmology::State{1, 0};
+    auto const start = kick.accepted ? kick.accepted->start :
+        scaled ? scale_.at(time) : cosmology::State{1, 0};
     bool const varying = varyingRotation();
     auto const initial = omega_.rotating() ? solverOmega(start.a) : omega_;
     bool distributedGpu = false;
@@ -322,10 +323,12 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
     double drift = dt;
     cosmology::Interval interval{};
     if (scaled) {
-        interval = scale_.step(start, finalTime - time, cfl);
+        double const limit = cfl * kick.length;
+        interval = scale_.step(start, finalTime - time,
+            kick.accepted ? std::min(limit, kick.accepted->particleLimit) : limit);
         AmrFrame::supercomovingFactors(interval.end.a);
         dt = interval.physical;
-        drift = interval.supercomoving;
+        drift = interval.supercomoving / kick.length;
     }
     if ((local || split) && !kAder) {
         // Substeps and split kicks both replace RK's initial state. Keep a
@@ -359,26 +362,29 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
     // This choice follows the attempt across HPX suspensions.
     bool replayCpu = false;
     while (time + dt > time) {
+        double firstKick = 0;
         try {
             if (split) {
                 // v_s = a v_pec. Gravity acts over integral dt/a, chemistry
                 // over physical dt. CFL and transport use integral dt/a^2.
-                double const halfKick = 0.5 * (scaled ? interval.conformal : dt);
+                // Match the particle solver's physical midpoint on every trial.
+                firstKick = kick.accepted && kick.accepted->mixed ?
+                    scale_.advance(start, 0.5 * dt).conformal : 0.5 * (scaled ? interval.conformal : dt);
                 // Split about the full synchronization interval. The transport
                 // subcycles share one conservative species reflux and commit.
                 checkedPhase([&] {
                     if (fraction && kick.apply)
-                        onOwners([&](size_t p) { kick.apply(p, state(p), halfKick); });
+                        onOwners([&](size_t p) { kick.apply(p, state(p), firstKick); });
                     auto const field = reactionRates();
                     onOwners([&](size_t p) {
                         if (!fraction && kick.apply)
-                            kick.apply(p, state(p), halfKick);
+                            kick.apply(p, state(p), firstKick);
                         if constexpr (Grid::kReactive) {
                             if (reactions) {
                                 int const steps = local ? refinementPower(region(p).level - coarsest) : 1;
                                 grids_[p].sourceHeat_ =
                                     grids_[p].halfSourceStep(drift, steps, patchGuard(field, p),
-                                        dt * kick.length, start.a);
+                                        scaled ? dt : dt * kick.length, start.a);
                             }
                         }
                         // FV must reconstruct the kicked means before saving them.
@@ -403,7 +409,7 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
                         onOwners([&](size_t p) {
                             grids_[p].sourceHeat_ +=
                                 grids_[p].halfSourceStep(drift, 0, patchGuard(field, p),
-                                    dt * kick.length, scaled ? interval.end.a : 1.);
+                                    scaled ? dt : dt * kick.length, scaled ? interval.end.a : 1.);
                         });
                     });
                 }
@@ -423,7 +429,8 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
                 throw;
             drift *= 0.5;
             if (scaled) {
-                interval = scale_.advance(start, drift, cosmology::Clock::supercomoving);
+                interval = scale_.advance(start, 0.5 * interval.supercomoving, cosmology::Clock::supercomoving);
+                drift = interval.supercomoving / kick.length;
                 AmrFrame::supercomovingFactors(interval.end.a);
                 dt = interval.physical;
             } else {
@@ -434,8 +441,10 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
             restore();
             throw;
         }
-        if (kick.accepted)
-            *kick.accepted = {start.a, interval};
+        if (kick.accepted) {
+            kick.accepted->interval = interval;
+            kick.accepted->firstKick = firstKick;
+        }
         lastFineSteps_ = refinementPower(finest - coarsest);
         lastCellUpdates_ = cellUpdates;
         if (carry)

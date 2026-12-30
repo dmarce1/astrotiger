@@ -298,7 +298,7 @@ public:
 
     // Carry a migrant's starting position with it for the two-endpoint
     // field work. The momentum already includes the old-field half-kick.
-    void route(auto const &mesh, size_t me, double dt, std::span<double const> forces,
+    void route(auto const &mesh, size_t me, double dt, double impulse, std::span<double const> forces,
         Buffers &outgoing, Result &report) {
         OCTOII_APEX_PHASE(routeTime, "particles.route");
         drifted_ = dt > 0;
@@ -337,7 +337,7 @@ public:
             auto const before = moved ? old_[i] : body.particle.position;
             if (!moved) {
                 Vector const g{forces[3 * i], forces[3 * i + 1], forces[3 * i + 2]};
-                dark_matter::detail::kickDrift(body.particle, g, 0.5 * dt, dt, length_);
+                dark_matter::detail::kickDrift(body.particle, g, impulse, dt, length_);
             }
             auto const owner = mesh.owner(particlePatch(mesh, length_, body.particle.position));
             if (owner != me) {

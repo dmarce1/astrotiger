@@ -68,10 +68,11 @@ namespace {
                 constant = abel_frame::abelGravityConstant(getOptions());
             if (cosmology) {
                 auto const &options = getOptions();
-                length = options.lptEpoch * options.grid.boxLength;
+                length = options.grid.boxLength;
+                if (!options.grid.scale.enabled()) length *= options.lptEpoch;
                 constant = getCodeConstants().g;
                 if (!(options.lptEpoch > 0 && length > 0 && std::isfinite(length))) {
-                    throw std::invalid_argument("Invalid 2LPT epoch or physical box length");
+                    throw std::invalid_argument("Invalid 2LPT epoch or box length");
                 }
             }
         }
@@ -213,12 +214,13 @@ namespace {
         }
         rockstar::Series halos(opts.rockstar, frame);
         auto const snapshot = [&](bool restart) {
+            auto const epoch = scale.enabled() ? scale.at(time) : cosmology::State{1., 0.};
             amr::output(mesh, base, step, time, restart, mixed ? problem.length : 1.);
             if (session) {
-                recorded = session->snapshot(base, {step, time, {1., 0.}}, halos);
+                recorded = session->snapshot(base, {step, time, epoch}, halos);
             } else if (mixed) {
-                particleSnapshot(base, {step, time, {1., 0.}}, particles);
-                halos.write(base, {step, time, {1., 0.}}, std::span(particles).first(coldCount));
+                particleSnapshot(base, {step, time, epoch}, particles);
+                halos.write(base, {step, time, epoch}, std::span(particles).first(coldCount));
             }
             if (formation.enabled)
                 writeBirths(base, step, coldCount, stars.births, session ? &*session : nullptr);
@@ -274,10 +276,10 @@ namespace {
                         gravity.emplace(mesh, problem.length, problem.constant, particles, method);
                 }
             }
-            if (opts.abel.hydro) {
+            if (opts.abel.hydro)
                 report.sourceHeat += result.sourceHeat;
+            if (scale.enabled())
                 report.expansionWork += result.expansionWork;
-            }
             time = result.time;
             step += result.cycles;
             fineSteps += result.fineSteps;
@@ -373,12 +375,13 @@ namespace {
         if (opts.abel.hydro) {
             std::printf("abel_heat=%.17g gravity_constant=%.17g energy_balance_error=%.17g\n",
                 report.sourceHeat, problem.constant, (energy - startingEnergy) - report.sourceHeat - report.expansionWork);
-            if (scale.enabled())
-                std::printf("scale_factor=%.17g adot=%.17g expansion_work=%.17g\n",
-                    end.a, end.adot, report.expansionWork);
             if (problem.cosmology)
-                std::printf("abel_redshift=%.17g\n", opts.abel.field.redshift);
+                std::printf("abel_redshift=%.17g\n",
+                    scale.enabled() ? 1. / end.a - 1. : opts.abel.field.redshift);
         }
+        if (scale.enabled())
+            std::printf("scale_factor=%.17g adot=%.17g expansion_work=%.17g\n",
+                end.a, end.adot, report.expansionWork);
         if constexpr (helmholtz) {
             double const error = (energy - startingEnergy) - report.sourceHeat;
             if (getOptions().reacting())

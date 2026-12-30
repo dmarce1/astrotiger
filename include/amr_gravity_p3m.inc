@@ -36,7 +36,7 @@
         }, method_);
     }
 
-    gravity::KickCorrection finishMixed(gravity::KickMoments const &gas, double &energy, double dt) {
+    gravity::KickCorrection finishMixed(gravity::KickMoments const &gas, double &energy, double impulse) {
         dark_matter::detail::Cloud const cloud(width_, length_);
         dark_matter::detail::PairMoments sums{gas.mass, gas.force};
         auto *const forces = acceleration_.data() + 3 * counts_[0];
@@ -56,9 +56,9 @@
         for (size_t i = 0; i < bodies_.size(); ++i) {
             auto const g = dark_matter::detail::pairKick(translation, mixedForce(i));
             std::copy_n(g.begin(), 3, forces + 3 * i);
-            dark_matter::detail::finishKick(bodies_[i], g, 0.5 * dt, speed, force);
+            dark_matter::detail::finishKick(bodies_[i], g, impulse, speed, force);
         }
-        particleLimit_ = dark_matter::detail::stepLimit(constant_, 1.,
-            gravity::p3m::refinement * width_, length_, peak_, speed, force);
+        particleSpeed_ = speed;
+        particleForce_ = force;
         return {.translation = translation};
     }

@@ -101,6 +101,13 @@ inline void configureAbel(Options& opts, auto const& values, std::string const& 
 }
 
 inline void checkExpansion(Options const& options, bool volume, bool selfGravity) {
+    if (options.grid.scale.enabled() && options.run.mode == "2lpt" && options.gravity.darkMatter) {
+        if (!volume || options.grid.omega.rotating() || options.hydro.eos != "ideal" ||
+            options.gravity.isolated || options.starFormation.enabled || options.rockstar.enabled)
+            throw std::invalid_argument(
+                "lpt.live requires periodic ideal gas without rotation, star formation or ROCKSTAR");
+        return;
+    }
     if (options.grid.scale.enabled() &&
         (!volume || options.grid.boxLength != 1 || options.gravity.darkMatter ||
             (selfGravity && !options.abel.hydro) ||
@@ -128,7 +135,6 @@ inline void configureAbelFrame(Options& options, auto const& values, bool lpt) {
     if ((lpt || scale.enabled()) && !values["abel.redshift"].defaulted())
         throw std::invalid_argument("Abel derives the CMB redshift from grid.scale.initial");
     if (lpt) {
-        // The gas projection is already physical at the frozen 2LPT epoch.
         // Length is Mpc, speed is c, and G_code = G_cgs rho_unit t_unit^2.
         if (values.count("hydro.densityUnit") || !values["hydro.velocityUnit"].defaulted() ||
             !values["abel.timeUnit"].defaulted())

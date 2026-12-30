@@ -135,10 +135,13 @@ Both fractions must be positive. Use enough samples to cover the base
 cells. Empty cells are rejected before evolution. Increasing the lattice
 resolution or reducing the gas mesh width improves coverage.
 
-The initial epoch a defaults to 0.02. The stationary Euler–Poisson solver
-uses physical positions a x and peculiar velocities p/a, with no subsequent
-Hubble expansion. Each gas contribution starts with the homogeneous RECFAST pressure
-to density ratio at a. The solver deposits its thermal and kinetic energy.
+The initial epoch a defaults to 0.02. The default stationary solver
+uses physical positions a x and peculiar velocities p/a. With
+[`--lpt.live=true`](ABEL.md#live-expansion-from-2lpt), the solver keeps
+comoving x and canonical p and evolves the scale factor. Each gas
+contribution starts with the homogeneous RECFAST pressure to density
+ratio at a. In the live frame its specific thermal energy gains the
+same factor of a² as the specific kinetic energy. The solver deposits its thermal and kinetic energy.
 The cell's energy in excess of bulk motion includes the velocity variance
 within the cell and sets the entropy tracer. This conserves the total
 deposited energy without a separate subgrid turbulence field. See
@@ -146,10 +149,12 @@ deposited energy without a separate subgrid turbulence field. See
 between resolved and unresolved kinetic energy in AMR.
 The initial DG data are cell means with zero higher modes. Conservative
 AMR refinement and the usual patch ownership and migration follow.
-Gas Silo coordinates and particle CSV coordinates use the same physical
-box from zero to `a × grid.boxLength`, including on restart.
-The reported gas `mass` is the volume mean density. Multiply by the
-physical box volume before comparing it with the integrated particle mass.
+Gas Silo coordinates span the physical box from zero to `a × grid.boxLength`.
+In a frozen run the particle CSV also uses this physical box. In a live
+run the CSV stores x and p with the current a, as for particle-only 2LPT.
+The reported gas `mass` is the mean density in the solver frame. Multiply by
+the comoving volume for a live run or the physical volume for a frozen run
+before comparing it with the integrated particle mass.
 
 On a distributed start, each HPX locality generates its own hpxfft lattice
 slab and deposits the gas in its assigned base-grid x planes. The particle
