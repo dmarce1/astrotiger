@@ -36,10 +36,11 @@ namespace {
             throw std::invalid_argument(
                 "SCF mesaCoreRadius requires a profile and a radius fraction in [0,1)");
         if ((s.mesaParticle && s.mesaCoreRadius == 0) ||
-            (s.mesaMass != 0 && (!s.mesaParticle || !positive(s.mesaMass))))
+            (s.mesaRotation && s.mesaProfile.empty()) ||
+            (s.mesaMass != 0 && ((!s.mesaParticle && !s.mesaRotation) || !positive(s.mesaMass))))
             throw std::invalid_argument(
-                "SCF mesaParticle needs a nonzero MESA core cut and any mesaMass override must be "
-                "positive and used with mesaParticle");
+                "SCF mesaRotation needs a profile, mesaParticle needs a core cut, and a positive "
+                "mesaMass override requires one of these modes");
         if (!s.mesaProfile.empty() &&
             (s.coreIndex || s.densityJump != 1 || s.interface != .5 || s.index != 1.5))
             throw std::invalid_argument("SCF MESA replaces the polytropic structure parameters");

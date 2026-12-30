@@ -17,6 +17,7 @@ inline void addScfOptions(hpx::program_options::options_description& grid, scf::
         ("scf.massRatio", value(p.massRatio), "binary secondary to primary mass ratio (0,1]")
         ("scf.contact", value(p.contact), "shared envelope fill between inner and outer saddles [0,1]")
         ("scf.freeMassRatio", value(p.freeMassRatio), "hold contact fixed, use massRatio only as the initial guess")
+        ("scf.flowTolerance", value(p.flowTolerance), "detached rotation force and divergence tolerance in dynamical units")
         ("scf.relaxation", value(p.relaxation), "SCF density mixing fraction")
         ("scf.tolerance", value(p.tolerance), "SCF relative mass defect tolerance")
         ("scf.maxIterations", value(p.maxIterations), "SCF iteration limit");
@@ -27,7 +28,8 @@ inline void addScfOptions(hpx::program_options::options_description& grid, scf::
             ((prefix + "mesaProfile").c_str(), value(s.mesaProfile), "MESA profile.data or OctoTiger profile")
             ((prefix + "mesaCoreRadius").c_str(), value(s.mesaCoreRadius), "fractional profile radius for n=3 gas replacement (0 keeps all zones)")
             ((prefix + "mesaParticle").c_str(), value(s.mesaParticle), "fit a softened particle inside the MESA gas core")
-            ((prefix + "mesaMass").c_str(), value(s.mesaMass), "input stellar mass in solar masses for the particle fit (0 reads the profile)")
+            ((prefix + "mesaRotation").c_str(), value(s.mesaRotation), "import the MESA differential rotation law")
+            ((prefix + "mesaMass").c_str(), value(s.mesaMass), "input stellar mass in solar masses for rotation or particle fitting (0 reads the profile)")
             ((prefix + "index").c_str(), value(s.index), "envelope polytropic index")
             ((prefix + "coreIndex").c_str(), value(s.coreIndex), "core index (0 for a simple polytrope)")
             ((prefix + "interface").c_str(), value(s.interface), "interface / central enthalpy")
@@ -46,7 +48,8 @@ inline void checkScfOptions(hpx::program_options::variables_map const& values,
             throw std::invalid_argument(name + " requires --run.problem=scf");
         if (mode != "binary" &&
             (name.starts_with("scf.secondary.") || name.ends_with(".fill") ||
-                name == "scf.massRatio" || name == "scf.contact" || name == "scf.freeMassRatio"))
+                name == "scf.flowTolerance" || name == "scf.massRatio" || name == "scf.contact" ||
+                name == "scf.freeMassRatio"))
             throw std::invalid_argument(name + " requires --run.mode=binary");
         if (name.ends_with(".mesaProfile")) {
             if (option.as<std::string>().empty())
