@@ -116,7 +116,31 @@ ADVECTED = (*AIR, *(name + "_3d" for name in AIR))
 DG_VOLUMES = ("gresho_3d", "kelvin_helmholtz_3d", ROTOR, *(name + "_3d" for name in ACOUSTIC))
 
 
+STATIC_GRAVITY = ("gravity", "binary_potential", "gravity_prism", "maclaurin_spheroid")
+MANUFACTURED = ("mms_hydro", "mms_radiation", "mms_coupled")
+BENCHMARKS = (*STATIC_GRAVITY, "dark_matter", *MANUFACTURED, "nuclear_burn")
+
+
+def benchmark_options(name, width, threshold):
+    order = 1 if name in MANUFACTURED or name == "nuclear_burn" else 2
+    flags = [f"--run.problem={name}", f"--grid.cellsPerAxis={width}", f"--grid.order={order}",
+             "--amr.layout=octree", "--amr.levels=1", "--amr.ratio=2", "--amr.partition=level",
+             "--amr.blockSize=4", "--amr.subcycle=false", "--amr.regridInterval=0",
+             f"--amr.threshold={threshold}", "--output.enabled=true"]
+    if name in STATIC_GRAVITY:
+        return flags + ["--run.mode=multipole", "--gravity.multipoleDegree=8"]
+    if name == "dark_matter":
+        return flags + ["--run.mode=boosted_wave", "--initial.particleCount=216", "--initial.totalMass=.01",
+                        "--output.interval=1", "--run.finalTime=.24"]
+    if name == "nuclear_burn":
+        return flags + ["--burn.density=1e7", "--burn.temperature=1e9", "--burn.fuel=He-4",
+                        "--run.finalTime=1e-8"]
+    return flags + ["--run.finalTime=.04"]
+
+
 def options(problem, family, width, threshold=0.08):
+    if family == "benchmark":
+        return benchmark_options(problem, width, threshold)
     if family == "diffusion":
         return [f"--run.problem={problem}", f"--grid.cellsPerAxis={width}", "--grid.order=3",
                 "--run.finalTime=.003", "--output.enabled=true", "--radiation.clightRsla=1",
@@ -234,7 +258,7 @@ def read_manifest():
     manifest = json.loads(MANIFEST.read_text(), object_pairs_hook=unique)
     cases, pilots = manifest["cases"], manifest["pilots"]
     dedicated = manifest["dedicated"]
-    if (manifest["schema"] != 1 or len(cases) != 41 + len(DUST_SLAB) + len(BLAST_SLAB) + len(BOUNDARY_SLAB) + len(WAVE_SLAB) + len(PULSE_SLAB) + len(WALL_SLAB) + len(GRAY_SLAB) + len(PULSES) + len(MONOPOLES) +
+    if (manifest["schema"] != 1 or len(cases) != 41 + len(BENCHMARKS) + len(DUST_SLAB) + len(BLAST_SLAB) + len(BOUNDARY_SLAB) + len(WAVE_SLAB) + len(PULSE_SLAB) + len(WALL_SLAB) + len(GRAY_SLAB) + len(PULSES) + len(MONOPOLES) +
             len(DG_VOLUMES) + len(ADVECTED) + len(VOLUME_TUBES) + len(VOLUME_MOMENTS) + len(PHYSICAL) +
             len(MHD_TUBES) + len(PLANE_OPTICS) + len(VOLUME_OPTICS) or
             set(cases) & dedicated.keys() or
@@ -261,14 +285,30 @@ def check_catalog(catalog, cases, pilots):
                 not pulse["available"]):
             raise ValueError(f"expected only degree 1 for distributed {pattern}")
         rows[concrete] = pulse
+    # A uniform driver can be available without the optional distributed implementation.
+    build = catalog["build"]
+    features = build["features"]
+    disabled = set()
+    if "OCTOII_DISTRIBUTED_GRAVITY" not in features:
+        disabled.update(STATIC_GRAVITY)
+    if "OCTOII_BUILD_MMS" not in features:
+        disabled.update(MANUFACTURED)
+    if build.get("nuclear_network", "off") != "aprox13":
+        disabled.add("nuclear_burn")
+    for name in BENCHMARKS:
+        if name in cases and name in rows:
+            row = rows[name]
+            enabled = name not in disabled
+            if row["distributed_amr"] != enabled or (enabled and not row["available"]):
+                raise ValueError(f"inconsistent distributed benchmark support for {name}")
     candidates = {name for name, row in rows.items() if row["distributed_amr"]}
     missing = candidates - cases.keys()
     stale = {name for name in cases if name not in rows or
-             (rows[name]["available"] and name not in candidates)}
+             (rows[name]["available"] and name not in disabled and name not in candidates)}
     if missing or stale or not pilots.keys() <= rows.keys():
         raise ValueError(f"unassigned {sorted(missing)}, stale {sorted(stale)}, "
                          f"missing pilots {sorted(pilots.keys() - rows.keys())}")
-    unavailable = {name for name in cases if not rows[name]["available"]}
+    unavailable = {name for name in cases if name in disabled or not rows[name]["available"]}
     if ("cosmology_3d" in cases and
             "OCTOII_DISTRIBUTED_2LPT" not in catalog["build"]["features"]):
         unavailable.add("cosmology_3d")
@@ -2095,6 +2135,25 @@ def compare_volume_optics(args, root, name, width, threshold):
     return dict(comparison="exact optical volume and slices", traffic=report, diagnostics=state, serial=serial)
 
 
+def check_shell_traffic(name, steps, report):
+    # The regular halos contain the moments and six gas fields. Shock
+    # flags travel separately, with trailing zero words omitted per peer.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+    try:
+        from check_amr_volume_shell import shock_traffic
+    finally:
+        sys.path.pop(0)
+    extra_bytes, extra_packets = shock_traffic(name, "octree", 2)
+    degree = int(name[-1])
+    ghosts = int(report["ghost_cells"])
+    halos = 8 * ((degree + 1)**2 + 6) * steps * ghosts
+    if (ghosts <= 0 or int(report["fine_cells"]) != 64 or report["resident_cells"] != report["cells"] or
+            int(report["halo_packets"]) != 2 * steps + extra_packets or int(report["reductions"]) != 2 + 2 * steps or
+            int(report["halo_bytes"]) != halos + extra_bytes or
+            int(report["active_mixed"]) > int(report["remote_mixed"]) * steps):
+        raise ValueError("wrong Cartesian shell traffic or mesh")
+
+
 def check_shell_profile(rows, name, width, stop, steps, report, ledgers):
     dust = name.startswith("dusty")
     dx = (8 * DUST_RADIUS if dust else 2.e13) / width
@@ -2117,13 +2176,9 @@ def check_shell_profile(rows, name, width, stop, steps, report, ledgers):
         radiation += e
         material += gas
         count += 1
-    degree = int(name[-1])
-    ghosts = int(report["ghost_cells"])
-    if (count != width**3 or int(report["fine_cells"]) != 64 or report["resident_cells"] != report["cells"] or
-            int(report["halo_packets"]) != 2 * steps or int(report["reductions"]) != 2 + 2 * steps or
-            int(report["halo_bytes"]) != 8 * ((degree + 1)**2 + 6) * steps * ghosts or
-            int(report["active_mixed"]) > int(report["remote_mixed"]) * steps):
-        raise ValueError("wrong Cartesian shell traffic or mesh")
+    if count != width**3 or width != 10:
+        raise ValueError("wrong Cartesian shell grid size")
+    check_shell_traffic(name, steps, report)
     volume = dx**3
     faces = ("xlo", "xhi", "ylo", "yhi", "zlo", "zhi")
     for ledger in ledgers:
@@ -2573,6 +2628,218 @@ def compare_coupled(args, root):
     return coupled_report(output)
 
 
+def gravity_rows(folder, label, sites, width):
+    result = {}
+    for site in range(sites):
+        with (folder / f"{label}_amr_rank{site}.csv").open() as stream:
+            reader = csv.reader(stream)
+            if next(reader, []) != "level,i,j,k,x,y,z,h,rho,phi,gx,gy,gz,phi_exact,gx_exact,gy_exact,gz_exact".split(","):
+                raise ValueError(f"wrong static field header for {label}")
+            for row in reader:
+                key = level, i, j, k = tuple(map(int, row[:4]))
+                values = tuple(map(float, row[4:]))
+                if level not in (0, 1) or key in result or len(values) != 13 or not all(map(math.isfinite, values)):
+                    raise ValueError(f"invalid or duplicated {label} leaf {key}")
+                n = width << level
+                xyz = (i, j, k)
+                if (not all(0 <= x < n for x in xyz) or values[3] != 1 / n or
+                        level != int(all(n // 4 <= x < 3 * n // 4 for x in xyz)) or
+                        values[:3] != tuple((x + .5) / n - .5 for x in xyz)):
+                    raise ValueError(f"wrong {label} leaf geometry {key}")
+                result[key] = values
+    if len(result) != width**3 * 15 // 8:
+        raise ValueError(f"incomplete {label} leaves")
+    return result
+
+
+def gravity_traffic(state):
+    sent = int(state["remote_source"])
+    if (int(state["localities"]) != 2 or not 0 < int(state["remote_coarse"]) < sent or
+            int(state["remote_field"]) != sent or int(state["transfer_bytes"]) != 40 * sent or
+            min(int(state[k]) for k in ("transfer_packets", "poisson_packets", "poisson_bytes")) <= 0):
+        raise ValueError("missing remote gravity restriction or deposition")
+    return {k: int(state[k]) for k in ("remote_source", "remote_field", "remote_coarse", "transfer_bytes",
+                                      "transfer_packets", "poisson_bytes", "poisson_packets")}
+
+
+def compare_static(outputs, name, width):
+    variants = {"binary_potential": ("_single", "_oblique"), "gravity_prism": ("_cube", "_translated")}
+    cases = {}
+    for suffix in (*variants.get(name, ()), ""):
+        label = name + suffix
+        reference = None
+        for sites, (folder, log) in enumerate(outputs, 1):
+            state = fields(log, f"case={label} ")
+            rows = gravity_rows(folder, label, sites, width)
+            mass = math.fsum(row[4] * row[3]**3 for row in rows.values())
+            if (int(state["localities"]) != sites or int(state["cells"]) != len(rows) or
+                    int(state["fine_cells"]) != width**3 or int(state["auxiliary_width"]) != 2 * width or
+                    int(state["degree"]) != 8 or not 0 <= float(state["residual"]) < 1e-9 or
+                    not mass > 0 or not all(math.isclose(float(state[k]), mass, rel_tol=1e-12)
+                                           for k in ("mass", "grid_mass"))):
+                raise ValueError(f"invalid mixed gravity report for {label}")
+            if reference is None:
+                reference = rows
+            else:
+                if rows.keys() != reference.keys():
+                    raise ValueError(f"changed {label} gravity leaves")
+                for key, row in rows.items():
+                    other = reference[key]
+                    if (row[:5] != other[:5] or row[9:] != other[9:] or
+                            not all(math.isclose(a, b, abs_tol=2e-12, rel_tol=2e-12)
+                                    for a, b in zip(row[5:9], other[5:9]))):
+                        raise ValueError(f"changed {label} potential or acceleration at {key}")
+                cases[label] = gravity_traffic(state)
+    return dict(comparison="mixed leaf gravity", traffic=cases)
+
+
+def mms_work(name, state, width):
+    fields_sent = {"mms_hydro": 6, "mms_radiation": 4, "mms_coupled": 10}[name]
+    physical = fields_sent - int(name != "mms_radiation")
+    steps = int(state["steps"])
+    remote = int(state["remote_cells"])
+    ghosts = int(state["ghost_cells"])
+    cells = 15 * width**3 // 8
+    reply = 60 + 8 * (7 + 2 * physical + fields_sent * remote)
+    expected = dict(cells=cells, finest_level=1, fine_cells=width**3, cell_updates=cells*steps,
+                    localities=2, resident_cells=cells, remote_updates=remote*steps,
+                    halo_bytes=8*steps*fields_sent*ghosts, halo_buffers=2*steps,
+                    report_bytes=reply, report_buffers=1, transfer_bytes=reply+14, transfer_buffers=2)
+    if (steps < 2 or int(state["retries"]) or float(state["time"]) != .04 or
+            not 0 < float(state["relative_l2"]) < 1 or not 0 < remote < cells or ghosts <= 0 or
+            not 0 < int(state["remote_periodic"]) <= int(state["remote_faces"]) or
+            not 0 < int(state["active_mixed"]) <= int(state["remote_mixed"])*steps or
+            any(int(state[key]) != value for key, value in expected.items())):
+        raise ValueError(f"incomplete manufactured solution work for {name}")
+    return {key: int(state[key]) for key in (*expected, "active_mixed", "remote_cells", "remote_periodic",
+                                            "remote_faces", "ghost_cells", "remote_mixed")}
+
+
+def compare_manufactured(outputs, name, width):
+    serial, remote = (fields(log, "steps=") for _, log in outputs)
+    if (serial["steps"] != remote["steps"] or serial["dt_first"] != remote["dt_first"] or
+            not math.isclose(float(serial["relative_l2"]), float(remote["relative_l2"]), rel_tol=5e-12)):
+        raise ValueError(f"changed MMS time steps or error for {name}")
+    traffic = mms_work(name, {**remote, **fields(outputs[1][1], "amr dimensions="),
+                              **fields(outputs[1][1], "localities=")}, width)
+    filename = name + ".csv"
+    paths = [folder / filename for folder, _ in outputs]
+    if not filecmp.cmp(*paths, shallow=False):
+        raise ValueError(f"changed {name} leaf fields")
+    with paths[0].open() as stream:
+        rows = csv.DictReader(stream)
+        count = fine = 0
+        for row in rows:
+            level = int(row["level"])
+            if (level not in (0, 1) or not all(math.isfinite(float(x)) for x in row.values()) or
+                    any(float(row[key]) <= 0 for key in ("rho", "Eg", "Er") if key in row)):
+                raise ValueError(f"invalid {name} leaf")
+            count += 1
+            fine += level
+    if (count, fine) != (traffic["cells"], traffic["fine_cells"]):
+        raise ValueError(f"incomplete {name} leaf profile")
+    return dict(comparison="exact", traffic=traffic, relative_l2=float(remote["relative_l2"]))
+
+
+def particle_traffic(state):
+    keys = ("remote_cells", "remote_poisson_cells", "remote_particles", "remote_particle_steps",
+            "remote_clouds", "remote_mixed", "migrations", "cloud_bytes", "cloud_packets",
+            "mesh_bytes", "mesh_packets", "migration_bytes", "migration_packets", "gravity_bytes",
+            "gravity_buffers", "level_crossings", "periodic_crossings")
+    counts = {k: int(state[k]) for k in keys}
+    if (min(counts.values()) <= 0 or int(state["sites"]) != 2 or int(state["coarse_cells"]) != 448 or
+            int(state["fine_cells"]) != 512 or int(state["aux_width"]) != 16 or
+            counts["level_crossings"] != 18 or counts["periodic_crossings"] != 36 or
+            counts["migration_bytes"] != 56*counts["migrations"] or
+            not math.isclose(float(state["deposited_mass"]), .01, rel_tol=1e-12)):
+        raise ValueError("incomplete particle migration or mixed cloud work")
+    return counts
+
+
+def compare_particles(outputs):
+    serial, remote = (fields(log, "steps=") for _, log in outputs)
+    steps = int(serial["steps"])
+    for state in (serial, remote):
+        if (steps < 2 or int(state["steps"]) != steps or float(state["time"]) != .24 or
+                int(state["particles"]) != 216 or not 0 <= float(state["residual"]) <= 1.01e-11 or
+                not math.isclose(float(state["mass"]), .01, abs_tol=1e-16, rel_tol=0.)):
+            raise ValueError("bad particle budget")
+    for cycle in range(steps+1):
+        with contextlib.ExitStack() as stack:
+            files = [stack.enter_context((folder / f"dark_matter.{cycle}.csv").open()) for folder, _ in outputs]
+            tables = [csv.reader(stream) for stream in files]
+            if any(next(table, []) != "id,time,a,mass,x,y,z,px,py,pz".split(",") for table in tables):
+                raise ValueError("missing particle profile")
+            count = 0
+            for row1, row2 in zip(*tables, strict=True):
+                if (len(row1) != 10 or len(row2) != 10 or int(row1[0]) != count or row1[:4] != row2[:4] or
+                        any(not math.isfinite(float(x)) for x in row1 + row2) or
+                        any(math.dist(tuple(map(float, row1[i:i+3])), tuple(map(float, row2[i:i+3]))) >= 2e-12
+                            for i in (4, 7))):
+                    raise ValueError(f"changed particle {count} at cycle {cycle}")
+                count += 1
+            if count != 216:
+                raise ValueError(f"missing particles at cycle {cycle}")
+    return dict(comparison="particle trajectories", steps=steps,
+                traffic=particle_traffic(fields(outputs[1][1], "amr_dark_matter ")))
+
+
+def compare_benchmark(args, root, name, width, threshold):
+    flags = benchmark_options(name, width, threshold)
+    outputs = []
+    for parallel in (False, True):
+        folder = root / ("distributed" if parallel else "serial")
+        folder.mkdir()
+        log = patches.run(patches.command(args, parallel) + flags, folder)
+        outputs.append((folder, log))
+    if name in STATIC_GRAVITY:
+        return compare_static(outputs, name, width)
+    if name in MANUFACTURED:
+        return compare_manufactured(outputs, name, width)
+    if name == "dark_matter":
+        return compare_particles(outputs)
+    return compare_parcels(outputs, width)
+
+
+def parcel_work(state, width):
+    remote = int(state["remote_cells"])
+    fine = int(state["remote_fine_cells"])
+    # Fixed W24 octree with four patches on the second locality. Burned parcels
+    # are independent. A request and a profile reply are the only payloads.
+    expected = dict(localities=2, cells=32, patches=8, fine_cells=16, restricted_cells=width,
+                    remote_cells=16, remote_fine_cells=8, remote_restricted_cells=remote-fine//2,
+                    halo_bytes=0, halo_buffers=0, transfer_buffers=2, transfer_bytes=21+6*4+8*16*remote)
+    if (state["network"] != "aprox13" or int(state["steps"]) != 1 or
+            any(int(state[key]) != value for key, value in expected.items()) or
+            float(state["initial_mass"]) != 1e7 or float(state["mass"]) != 1e7 or
+            not 0 < float(state["remote_heat"]) < float(state["heat"]) < math.inf):
+        raise ValueError("incomplete remote parcel work")
+    return expected
+
+
+def compare_parcels(outputs, width):
+    serial, remote = (fields(log, "steps=") for _, log in outputs)
+    if serial != remote:
+        raise ValueError("changed parcel totals")
+    traffic = parcel_work({**remote, **fields(outputs[1][1], "amr dimensions="),
+                           **fields(outputs[1][1], "localities=")}, width)
+    for filename, n in (("nuclear_burn.csv", traffic["cells"]), ("nuclear_burn.restricted.csv", width)):
+        paths = [folder / filename for folder, _ in outputs]
+        if not filecmp.cmp(*paths, shallow=False):
+            raise ValueError(f"changed {filename}")
+        with paths[0].open() as stream:
+            count = 0
+            for row in csv.DictReader(stream):
+                count += 1
+                if (not all(math.isfinite(float(x)) for x in row.values()) or float(row["density"]) != 1e7 or
+                        not math.isclose(math.fsum(float(row[f"X{k}"]) for k in range(13)), 1., abs_tol=1.e-12,
+                                         rel_tol=0.)):
+                    raise ValueError(f"invalid parcel state in {filename}")
+        if count != n:
+            raise ValueError(f"incomplete {filename}")
+    return dict(comparison="exact", traffic=traffic, heat=float(remote["heat"]))
+
+
 def rejection(args, root, name, distributed, reason=""):
     command = patches.command(args, distributed)
     if not distributed:
@@ -2585,7 +2852,11 @@ def rejection(args, root, name, distributed, reason=""):
     command.extend([f"--run.problem={name}", "--amr.levels=1", "--output.enabled=false",
                     f"--grid.cellsPerAxis={width}", "--run.finalTime=.00001"])
     message = "Distributed AMR requires a patch problem and at least two HPX localities"
-    if name == "radiation_diffusion":
+    if name in BENCHMARKS:
+        order = 1 if name in MANUFACTURED or name == "nuclear_burn" else 2
+        command.extend(["--amr.subcycle=false", "--amr.regridInterval=0", "--grid.order=3"])
+        message = f"{name} AMR requires grid.order={order}"
+    elif name == "radiation_diffusion":
         command += ["--amr.layout=octree", "--amr.blockSize=4", "--grid.order=3",
                     "--amr.partition=morton", "--amr.regridInterval=0", "--amr.subcycle=false"]
         message = f"{name} AMR requires patch layout"
@@ -2690,7 +2961,8 @@ def main():
                                   ("hlld", (ROTOR,)),
                                   ("order-3", (*VOLUME_OPTICS, *PLANE_OPTICS, *PULSES, *DUST_SLAB, *BLAST_SLAB, *BOUNDARY_SLAB, *WAVE_SLAB, *PULSE_SLAB, *GRAY_SLAB, *WALL_SLAB, *MONOPOLES, *VOLUME_MOMENTS)), ("order-1", (*DG_VOLUMES, *ADVECTED)),
                                   ("checkpoint", (EXCHANGE_P1, *SHELL_VOLUME, *VOLUME_OPTICS, *PLANE_OPTICS, *DUST_SLAB, *BLAST_SLAB, *BOUNDARY_SLAB, *WAVE_SLAB, *PULSE_SLAB, *ENSMAN, *THERMAL_VOLUME, *EQUILIBRIUM_VOLUME, *OPTICAL_VOLUME, *HYDRO_VOLUME)), ("missing-gamma", ADVECTED),
-                                  ("order-2", ("radiation_hydro_3d", *VOLUME_TUBES, *PHYSICAL, *MHD_TUBES)), ("", pilots)):
+                                  ("order-2", ("radiation_hydro_3d", *VOLUME_TUBES, *PHYSICAL, *MHD_TUBES)), ("", pilots),
+                                  ("order-3", (key for key in BENCHMARKS if key not in unavailable))):
                 for name in names:
                     rejection(args, root, name, True, reason)
                     rejected.append(f"{reason} {name}".strip())
@@ -2711,7 +2983,9 @@ def main():
             continue
         try:
             with tempfile.TemporaryDirectory(prefix="octoII-amr-") as root:
-                if family == "noh":
+                if family == "benchmark":
+                    report = compare_benchmark(args, Path(root), name, *params)
+                elif family == "noh":
                     report = compare_noh(args, Path(root))
                 elif family == "corner":
                     report = compare_corner(args, Path(root))
