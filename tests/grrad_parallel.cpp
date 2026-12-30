@@ -215,6 +215,47 @@ void operators(bool gpu) {
             }
         }
     });
+    // Uniform periodic data leave only the full implicit exchange step.
+    // Reuse the local buffers for the CPU path, including split x slabs.
+    if (!gpu) {
+        auto const check = [&](Opacity const &op, double dt, double pressure, State const &old,
+                               double eRef, double fRef) {
+            auto const metric = fo_ccz4::minkowski();
+            auto const gas = valencia::fromPrimitive(metric, {1., {}, pressure}, op.gamma);
+            auto const n = line.size();
+            for (std::size_t i = 0; i < n; ++i) {
+                current[i].geometry = metric;
+                current[i].gas = gas;
+                std::copy(old.begin(), old.end(), rad.data() + 4 * i);
+            }
+            line.advanceCoupled(tr, {2., 1., 1.}, dt, std::span(current).first(n),
+                std::span(rad).first(4 * n), std::span(next).first(n), std::span(local).first(4 * n),
+                op, true);
+            line.checked([&] {
+                Frame const frame(metric);
+                double constexpr eps = std::numeric_limits<double>::epsilon();
+                for (std::size_t i = 0; i < n; ++i) {
+                    State u{};
+                    std::copy_n(local.data() + 4 * i, 4, u.begin());
+                    auto const &after = next[i].gas;
+                    auto const v = valencia::Point(metric, after, op.gamma).primitive;
+                    auto const source = frame.source(interaction(frame.m1(u), op.at(frame, v)));
+                    close(u[0], eRef, "implicit energy", 128 * eps);
+                    close(u[1], fRef, "implicit flux", 128 * eps);
+                    close(after[valencia::mass], gas[valencia::mass], "baryon mass", 0.);
+                    double const scale = std::max(old[0], gas[valencia::tau]);
+                    double const tol = 128 * eps * (scale + dt * (op.absorption + op.scattering) * u[0]);
+                    for (int k = 0; k < 4; ++k) {
+                        int const j = k == 0 ? valencia::tau : k - 1;
+                        close((u[k] - old[k]) + (after[j] - gas[j]), 0., "exchange balance", 2 * eps * scale);
+                        close((u[k] - old[k]) - dt * source[k], 0., "exchange residual", tol);
+                    }
+                }
+            });
+        };
+        check({0., 3000., 1., 1.4}, 0.1, 0.1, {0.01, 0.0095}, 0.0099348751956154505, 0.00012325453774396725);
+        check({100., 0., 1.e4, 1.4}, 1., 0.001, {100.}, 99.21350527466844263, 0.);
+    }
     testSpectral(Parallel({5, 2, 1}, true, gpu));
 }
 
