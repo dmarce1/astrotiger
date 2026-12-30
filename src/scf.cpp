@@ -192,11 +192,12 @@ namespace {
         Pair target, center{};
         double trialRatio = 1;
         Model model;
+        detail::Physical const* physical;
         gravity::Solver gravity;
         std::vector<double> line;
 
         Iteration(int width, double length, double totalMass, Parameters const& params,
-            gravity::Options const& g)
+            gravity::Options const& g, detail::Physical const* fixed = nullptr)
           : n(width)
           , m(n / 2)
           , h(length / n)
@@ -211,13 +212,18 @@ namespace {
           , count(p.binary && !mirror ? 2 : 1)
           , target{p.binary ? mass / (1 + p.massRatio) : mass,
                 p.binary ? mass * p.massRatio / (1 + p.massRatio) : 0}
+          , physical(fixed)
           , gravity(n, length, g)
           , line(n) {
             for (int s = 0; s < count; ++s) {
                 if (p.star[s].mesaProfile.empty())
                     continue;
                 auto& e = model.star[s].eos;
-                if (s && sameProfile(p.star[0], p.star[s]))
+                if (physical) {
+                    e.index = p.star[s].index;
+                    e.amplitude = 1;
+                    e.mesa = physical->profile[s];
+                } else if (s && sameProfile(p.star[0], p.star[s]))
                     e = model.star[0].eos;
                 else
                     e = Structure::make(p.star[s], 1., 1.);
@@ -243,6 +249,8 @@ namespace {
         }
 
         double seedRadius(int s) const {
+            if (physical)
+                return physical->radius[s];
             return p.binary ? .38 * size * std::cbrt(2 * target[s] / mass) : size;
         }
 
@@ -575,7 +583,9 @@ namespace {
                 if (a.eos.mesa) {
                     // Keep one pressure law on both sides of the neck.
                     double const common = std::max(u[t + 3], u[t + 4]) * du;
-                    a.eos.mesa->setScale(a.eos, p.contact ? common : central);
+                    a.eos.mesa->setScale(a.eos, physical ?
+                        a.eos.mesa->enthalpyUnit() / physical->energyUnit :
+                        (p.contact ? common : central));
                 } else {
                     a.eos = Structure::make(p.star[s], central, 1.);
                 }
@@ -635,6 +645,8 @@ namespace {
             return std::lerp(scale[1], scale[0], split(i).left);
         }
 
+#include "scf_physical.ipp"
+
         bool step(bool warm = false) {
             auto const u = field();
             auto trial = gravity.scalarSource();
@@ -643,7 +655,9 @@ namespace {
             Pair scale = mirror ? Pair{gasTarget()[0] / (volume * raw.total()), 0} :
                                   raw.scales(gasTarget(), volume);
             double mismatch = 0;
-            if (!mirror && commonBarotrope(p)) {
+            if (physical) {
+                mismatch = adjustSurface(scale);
+            } else if (!mirror && commonBarotrope(p)) {
                 trialRatio = massRatio(raw);
                 mismatch = std::abs(trialRatio / p.massRatio - 1);
                 if (mismatch <= p.tolerance)
@@ -909,6 +923,20 @@ namespace {
         }
     };
 }    // namespace
+
+Model detail::solvePhysical(int width, double totalMass, Parameters const& p,
+    gravity::Options const& g, Physical const& physical) {
+    validate(width, 1., totalMass, p, g);
+    Iteration solution(width, 1., totalMass, p, g, &physical);
+    solution.seed();
+    for (int i = 1; i <= p.maxIterations; ++i) {
+        solution.model.iterations = i;
+        if (solution.step())
+            return std::move(solution.model);
+    }
+    throw std::runtime_error("Physical MESA equilibrium did not converge, defect = " +
+        std::to_string(solution.model.defect) + ". Check resolution and Roche-lobe overflow");
+}
 
 Model solve(int width, double length, double totalMass, Parameters const& parameters,
     gravity::Options gravity, Model const* initial) {

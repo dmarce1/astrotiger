@@ -650,6 +650,12 @@ if(OCTOII_DISTRIBUTED_GRAVITY)
   target_compile_options(gravity_scaling PRIVATE ${CXX_FLAGS})
 endif()
 target_sources(gravity PRIVATE src/scf.cpp)
+if(OCTOII_HELMHOLTZ AND OCTOII_NUCLEAR_NETWORK)
+  add_library(white_dwarf STATIC src/white_dwarf.cpp)
+  target_link_libraries(white_dwarf PUBLIC gravity astro_helmholtz)
+  target_compile_options(white_dwarf PRIVATE
+    $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+endif()
 add_library(fld STATIC src/fld.cpp src/fld_amr.cpp src/fld_regrid.cpp src/fld_reduce.cpp)
 target_link_libraries(fld PRIVATE amr_parallel)
 target_include_directories(fld PUBLIC ${PROJECT_SOURCE_DIR}/include)
@@ -1986,6 +1992,13 @@ if(BUILD_TESTING)
   target_compile_options(scf_tests PRIVATE
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
   gtest_discover_tests(scf_tests)
+  if(TARGET white_dwarf)
+    add_executable(white_dwarf_tests tests/test_white_dwarf.cpp)
+    target_link_libraries(white_dwarf_tests PRIVATE white_dwarf amr_hydro
+      GTest::gtest_main ${OCTOII_STACKTRACE_LIBRARY})
+    add_test(NAME Scf.WhiteDwarf COMMAND white_dwarf_tests)
+    set_tests_properties(Scf.WhiteDwarf PROPERTIES ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0")
+  endif()
 
   add_executable(gravity_tests tests/test_gravity.cpp tests/test_gravity_fmm.cpp tests/test_hermite.cpp
     tests/test_gravity_density.cpp tests/test_hermite_multipole.cpp tests/test_literature_gravity.cpp)
