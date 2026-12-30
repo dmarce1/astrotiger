@@ -7,21 +7,50 @@
 #include <cstddef>
 #include <limits>
 #include <span>
+#include <vector>
 
 #include "lepton_transport.hpp"
 
 namespace radiation::leptons {
 
+// Disjoint caller blocks, contiguous solver scratch. Keep the original
+// span in shared mode so indexing and storage there are unchanged.
+struct Joined {
+    std::span<double> minus, plus;
+
+    std::size_t size() const {
+        return minus.size() + plus.size();
+    }
+    double &operator[](std::size_t i) const {
+        return i < minus.size() ? minus[i] : plus[i - minus.size()];
+    }
+};
+
+template <bool separate>
+inline auto gather(std::vector<double> &dest, std::span<double> minus, std::span<double> plus) {
+    if constexpr (separate) {
+        dest.resize(minus.size() + plus.size());
+        std::copy(plus.begin(), plus.end(), std::copy(minus.begin(), minus.end(), dest.begin()));
+        return Joined{minus, plus};
+    } else {
+        dest.assign(minus.begin(), minus.end());
+        return minus;
+    }
+}
+
 // Split off the dense number solve. All higher moments obey the same
 // implicit loss equation. Free-to-free transitions transfer the donor
 // angular law. A particle kicked out of the rest bin starts isotropic.
+template <bool positive = false>
 inline bool updateFlux(auto& cache, PairModel const& model, std::span<double const> initial,
     std::size_t n, double countUnit, double step, double ratio, double& maxLoss) {
     auto const free = model.freeBins(), size = model.counts();
+    auto const first = positive ? size : 0;
+    auto const base = positive ? initial.size() : 0;
     double const scatter = ratio * model.leptonScattering;
     bool done = true;
     for (std::size_t k = 1; k < free; ++k) {
-        double loss = cache.leptons[k].decay + scatter;
+        double loss = cache.leptons[first + k].decay + scatter;
         auto gain = cache.photonFlux[k * n];
         gain.fill(0.);
         auto const add = [&](auto const& direction, double rate) {
@@ -32,16 +61,16 @@ inline bool updateFlux(auto& cache, PairModel const& model, std::span<double con
         for (std::size_t g = 0; g < n; ++g) {
             add(cache.photonFlux[k * n + g], cache.counts[g].energy / countUnit);
         }
-        double isotropic = scatter * cache.trial[k];
+        double isotropic = scatter * cache.trial[first + k];
         if (!cache.transitions.empty()) {
             for (std::size_t i = 0; i < size; ++i) {
                 loss += cache.transitions[k * size + i];
                 if (i == 0) {
-                    isotropic += cache.trial[0] * cache.transitions[k];
+                    isotropic += cache.trial[first] * cache.transitions[k];
                 } else if (i < free) {
                     double const rate = cache.transitions[i * size + k];
                     for (std::size_t j = 0; j < gain.size(); ++j) {
-                        gain[j] += rate * cache.flux[model.index(i, j + 1) - size];
+                        gain[j] += rate * cache.flux[base + model.index(i, j + 1) - size];
                     }
                 } else if (model.photoionization) {
                     add(cache.photoFlux[(i - free) * free + k], cache.trial[i]);
@@ -54,9 +83,9 @@ inline bool updateFlux(auto& cache, PairModel const& model, std::span<double con
             auto const i = model.index(k, j + 1) - size;
             double const source = gain[j] + isotropic * initialMoment(j + 1, 0.);
             double const target = (initial[i] + step * source) / denominator;
-            cache.trialFlux[i] = target;
-            cache.fluxRate[i] = source - loss * target;
-            done &= std::abs(target - cache.flux[i]) <= 3.e-13 * cache.trial[k];
+            cache.trialFlux[base + i] = target;
+            cache.fluxRate[base + i] = source - loss * target;
+            done &= std::abs(target - cache.flux[base + i]) <= 3.e-13 * cache.trial[first + k];
         }
     }
     return done;
@@ -71,16 +100,25 @@ struct FluidShell {
     double density;    // n'_shell / (z * n'_background)
 };
 
+template <bool separate = false>
 inline FluidShell fluidShell(auto const& cache, PairModel const& model, std::size_t k,
     Vector const& beta, double w) {
+    auto const zIndex = k;
+    std::size_t base = 0;
+    if constexpr (separate) {
+        if (k >= model.freeBins()) {
+            k -= model.freeBins();
+            base = model.bins() - model.counts();
+        }
+    }
     double const g = model.gammas[k];
     if (!model.leptonTransport) {
         return {g, 1.};
     }
-    double const speed = momentum(g) / g, z = cache.abundance[k];
+    double const speed = momentum(g) / g, z = cache.abundance[zIndex];
     double f2 = 0., b2 = 0., bf = 0.;
     for (int d = 0; d < 3; ++d) {
-        double const f = z > 0 ? cache.flux[3 * k + d] / z : 0.;
+        double const f = z > 0 ? cache.flux[base + 3 * k + d] / z : 0.;
         bf += beta[d] * f;
         f2 += f * f;
         b2 += beta[d] * beta[d];
@@ -89,7 +127,7 @@ inline FluidShell fluidShell(auto const& cache, PairModel const& model, std::siz
     double variance = (root - 1) * std::max(0., b2 / 3 - bf * bf / (2 + root));
     if (model.leptonOrder > 1 && z > 0 && k != 0) {
         auto const pressure = [&](int f) {
-            return cache.flux[model.index(k, f) - model.counts()] / z;
+            return cache.flux[base + model.index(k, f) - model.counts()] / z;
         };
         auto const [x, y, t] = beta;
         double const xx = pressure(4), yy = pressure(7);
