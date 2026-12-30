@@ -5090,6 +5090,14 @@ give the rationale and limits of the acoustic threshold.
   implies at least one ratio above √2. The test uses only the local pair
   and keeps the original Einfeldt bounds for a transverse trigger alone.
 
+On a planar finite-volume face that also meets the normal compression
+criterion, the normal pressure blend takes precedence. This keeps the
+transverse stencil from forcing the whole flux to HLLE where a curved
+front crosses both coordinate directions. A pressure-balanced contact
+with equal normal velocities along the front still gets transverse
+damping. The standalone and AMR solvers apply this rule to the same
+oriented face states, including each coarse–fine subface.
+
 On fixed-width uniform grids, modal DG, WENO and SIMD nodal Euler
 use one transverse decision per element face. They rebuild the flags
 at each Runge–Kutta stage or once per ADER step. Uniform ADER reads

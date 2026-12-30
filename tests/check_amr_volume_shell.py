@@ -112,7 +112,7 @@ def average(shell, n, offsets):
     return rho, heat, energy, flux, power
 
 
-class Grid:
+class Mesh:
     """Locate neighbours on the half-cell lattice, independently of patches."""
 
     def __init__(self, name, layout, mixed, first):
@@ -131,6 +131,100 @@ class Grid:
         self.dt = .8*self.dx*self.ratio/(3*C*self.seconds*(2 if mixed else 1))
         self.steps = math.ceil(self.end/self.dt)
         check((self.steps == 1) == first, (self.end, self.dt))
+
+    def positions(self):
+        for k, j, i in product(range(self.n), repeat=3):
+            yield i, j, k
+
+    def fine(self, p):
+        return self.mixed and all(i//self.b == self.n//(2*self.b) for i in p)
+
+    def size(self, a):
+        return 1 if self.fine(tuple(i//2 for i in a)) else 2
+
+    def children(self, p):
+        return product(*(range(2*i, 2*i+1+self.fine(p)) for i in p))
+
+    def neighbors(self, a, d, sign):
+        s = self.size(a)
+        q = list(a)
+        q[d] += s if sign > 0 else -1
+        if not 0 <= q[d] < 2*self.n:
+            yield None, 1.
+        elif self.size(q) == 2:
+            yield tuple(2*(i//2) for i in q), 1.
+        else:
+            for b in product(*(range(x, x+(1 if j == d else s)) for j, x in enumerate(q))):
+                yield b, 1/(s*s)
+
+    def partition(self, sites):
+        # The synchronized partition uses one Morton curve in finest half
+        # cells across both levels. Patch runs span x at fixed y,z.
+        def morton(center):
+            return sum(((x >> i) & 1) << (3*i+d)
+                       for d, x in enumerate(center) for i in range(8))
+
+        boxes = []
+        b = self.b
+        for z, y, x in product(range(0, self.n, b), repeat=3):
+            p = x, y, z
+            fine = self.fine(p)
+            length = b
+            if self.layout == "patch":
+                if x and self.fine((x-b, y, z)) == fine:
+                    continue
+                while x+length < self.n and self.fine((x+length, y, z)) == fine:
+                    length += b
+            sub = (length if self.layout == "patch" else b >> fine, b >> fine, b >> fine)
+            origins = [range(a, a+w, k) for a, w, k in zip(p, (length, b, b), sub)]
+            for z0, y0, x0 in product(*reversed(origins)):
+                corner = x0, y0, z0
+                key = morton([4*a+2*k for a, k in zip(corner, sub)])
+                boxes.append((key, math.prod(sub)*(8 if fine else 1), corner, sub))
+        layout = [(corner, sub) for _, _, corner, sub in boxes]
+        boxes.sort(reverse=True)
+        owner = {}
+        remaining = sum(item[1] for item in boxes)
+        check(remaining == self.n**3+7*self.b**3*self.mixed, "leaf count")
+        for rank in range(sites):
+            target = 2*remaining//(sites-rank)
+            weight = 0
+            while len(boxes) > sites-rank-1 and (not weight or 2*weight+boxes[-1][1] <= target):
+                _, count, corner, sub = boxes.pop()
+                weight += count
+                for p in product(*(range(a, a+k) for a, k in zip(corner, sub))):
+                    owner[p] = rank
+            remaining -= weight
+        check(not boxes and remaining == 0 and len(owner) == self.n**3, "partition coverage")
+        return layout, owner
+
+    def ownership(self, sites):
+        _, owner = self.partition(sites)
+        rows = plane = faces = mixed = 0
+        senders, halos, peers = set(), set(), set()
+        for p, rank in owner.items():
+            if rank:
+                rows += 1
+                if self.n//2 in p:
+                    plane += 1
+                    senders.add(rank)
+            for a in self.children(p):
+                for d in range(3):
+                    for b, _ in self.neighbors(a, d, 1):
+                        if b is None:
+                            continue
+                        peer = owner[tuple(i//2 for i in b)]
+                        if rank != peer:
+                            faces += 1
+                            mixed += self.size(a) != self.size(b)
+                            halos.update(((a, peer), (b, rank)))
+                            peers.update(((rank, peer), (peer, rank)))
+        return faces, mixed, len(halos), len(peers), rows, plane, len(senders)
+
+
+class Grid(Mesh):
+    def __init__(self, name, layout, mixed, first):
+        super().__init__(name, layout, mixed, first)
         self.initial = {}
         self.states = {}
         self.face_energy = [0.]*6
@@ -164,31 +258,6 @@ class Grid:
         self.source = POWER*self.seconds*self.end if self.shell else 0.
         if first:
             self.predict()
-
-    def positions(self):
-        for k, j, i in product(range(self.n), repeat=3):
-            yield i, j, k
-
-    def fine(self, p):
-        return self.mixed and all(i//self.b == self.n//(2*self.b) for i in p)
-
-    def size(self, a):
-        return 1 if self.fine(tuple(i//2 for i in a)) else 2
-
-    def children(self, p):
-        return product(*(range(2*i, 2*i+1+self.fine(p)) for i in p))
-
-    def neighbors(self, a, d, sign):
-        s = self.size(a)
-        q = list(a)
-        q[d] += s if sign > 0 else -1
-        if not 0 <= q[d] < 2*self.n:
-            yield None, 1.
-        elif self.size(q) == 2:
-            yield tuple(2*(i//2) for i in q), 1.
-        else:
-            for b in product(*(range(x, x+(1 if j == d else s)) for j, x in enumerate(q))):
-                yield b, 1/(s*s)
 
     def predict(self):
         # At t=0 all gas velocities vanish. Normal HLLC is then sufficient
@@ -255,61 +324,144 @@ class Grid:
                     total[j] += x*(s/2)**3
             self.expected[p] = total
 
-    def ownership(self, sites):
-        # The synchronized partition uses one Morton curve in finest half
-        # cells across both levels. Patch runs span x at fixed y,z.
-        def morton(center):
-            return sum(((x >> i) & 1) << (3*i+d)
-                       for d, x in enumerate(center) for i in range(8))
+# Regression fixtures for the two fixed mixed grids at c/chat=1. Reconstruct
+# from single-locality gas means *before* each step, without any traffic data.
+# For each positive-axis leaf pair (including all four fine subfaces) mark
+# that axis on both cells if max(p)/min(p) > sqrt(2) and vL-vR exceeds
+# float32(.06)*max(sqrt(gamma*p/rho)). See transverse_shocks.hpp. The
+# multidimensional pressure sensor idea is discussed by Simon & Mandal
+# (2018), https://arxiv.org/abs/1803.04954. The thresholds here are OctoII's.
+#
+# Baseline 97e8200b, Grid::sample(p,x).gas before each step. Octree W10
+# B2 and patch W12 B4 use the stop times in Mesh. All 12 serial profiles
+# agree under axis permutations and reflections, including every subface.
+# Each bit t denotes a mark at step t (initial step 0). C/F is the level.
+# The three digits are distances from the central pair of cells in units
+# of that level: normal first, then the sorted transverse distances. Check
+# all reflections/permutations before sharing a class across cells or moment orders.
+# Each row gives the active stage bits for M1, M2, M3 respectively.
+_SHOCKS = {
+    ("dusty_shell_3d", "octree"): (
+        ((0x3e, 0x3e, 0x3e), "C200 C300"),
+    ),
+    ("dusty_shell_3d", "patch"): (),
+    ("radiating_blast_3d", "octree"): (
+        ((0xe, 0xe, 0xe), "C100"),
+        ((0x78, 0xf8, 0xf8), "C101"),
+        ((0xfe0, 0xfe0, 0xfe0), "C102 C111 C202 C211"),
+        ((0xf00, 0xf00, 0xf00), "C103 C203 C312 C402 C411"),
+        ((0x800, 0x800, 0x800), "C104 C204 C313 C403"),
+        ((0xf80, 0xf80, 0xf80), "C112 C212"),
+        ((0xc00, 0xc00, 0xc00), "C113 C213 C412"),
+        ((0xe00, 0xe00, 0xe00), "C122 C222 C303"),
+        ((0xffe, 0xffe, 0xffe), "C200 C300"),
+        ((0xff8, 0xff8, 0xff8), "C201"),
+        ((0xff0, 0xff0, 0xff0), "C301 C400"),
+        ((0xfc0, 0xfc0, 0xfc0), "C302 C311 C401"),
+        ((0x800, 0xc00, 0xc00), "C322"),
+    ),
+    ("radiating_blast_3d", "patch"): (
+        ((0x3f80, 0x3f80, 0x3f80), "C102 C202"),
+        ((0x3e00, 0x3e00, 0x3e00), "C103 C112 C203 C212"),
+        ((0x2000, 0x2000, 0x2000), "C104 C204 C502"),
+        ((0, 0x3000, 0x3000), "C113 C213"),
+        ((0x3800, 0x3000, 0x3000), "C122 C222"),
+        ((0x3ffe, 0x3ffe, 0x3ffe), "C200"),
+        ((0x3ff0, 0x3ff0, 0x3ff0), "C201 C300 F312"),
+        ((0x3fc0, 0x3fc0, 0x3fc0), "C211 C301 F322"),
+        ((0x3f00, 0x3f00, 0x3f00), "C302 C401 C500"),
+        ((0x3000, 0x3800, 0x3800), "C303"),
+        ((0x3e00, 0x3f00, 0x3f00), "C311 F233 F333"),
+        ((0x3c00, 0x3c00, 0x3c00), "C312 C402 C411"),
+        ((0, 0x2000, 0x2000), "C313 C322 C403"),
+        ((0x3fe0, 0x3fe0, 0x3fe0), "C400 F303"),
+        ((0x2000, 0x3000, 0x3000), "C412 C511"),
+        ((0x3800, 0x3c00, 0x3c00), "C501"),
+        ((0x100, 0, 0), "F103"),
+        ((0x400, 0, 0), "F123"),
+        ((0x800, 0, 0), "F133"),
+        ((0x4, 0x4, 0x4), "F201"),
+        ((0x18, 0x38, 0x38), "F202"),
+        ((0x3e0, 0x1e0, 0x1e0), "F203"),
+        ((0x8, 0x18, 0x18), "F211"),
+        ((0x50, 0x70, 0x70), "F212"),
+        ((0x3f80, 0x3c0, 0x7c0), "F213 F313"),
+        ((0x80, 0x1c0, 0x1c0), "F222"),
+        ((0x3d00, 0x780, 0xf80), "F223"),
+        ((0x3ffe, 0x1ffe, 0xffe), "F300"),
+        ((0x1fe, 0x7fe, 0x7fe), "F301"),
+        ((0x3ff8, 0x3ff8, 0x3ff8), "F302"),
+        ((0x18, 0xf8, 0xf8), "F311"),
+        ((0x3f00, 0x3f80, 0x3f80), "F323"),
+    ),
+}
 
-        boxes = []
-        b = self.b
-        for p in product(range(0, self.n, b), repeat=3):
-            x, y, z = p
-            fine = self.fine(p)
-            length = b
-            if self.layout == "patch":
-                if x and self.fine((x-b, y, z)) == fine:
+
+def normal_key(mesh, a, axis):
+    s = mesh.size(a)
+    offsets = [abs(2*(i//s)+1-2*mesh.n//s)//2 for i in a]
+    normal = offsets.pop(axis)
+    return ("C" if s == 2 else "F")+str(normal)+"".join(map(str, sorted(offsets)))
+
+
+def mask_stages(mesh):
+    groups = _SHOCKS[mesh.name.rsplit("_m", 1)[0], mesh.layout]
+    flags = {}
+    for stages, cells in groups:
+        mask = stages[mesh.rank-1]
+        check(0 <= mask < (1 << mesh.steps) and not (mask & 1), (mesh.name, mask))
+        for cell in cells.split():
+            check(cell not in flags, ("duplicate shock class", cell))
+            flags[cell] = mask
+    return flags
+
+
+@lru_cache(maxsize=24)
+def shock_traffic(name, layout, sites):
+    """Logical bytes and nonempty directed packets for transverse flags."""
+    check(name in CASES and layout in ("patch", "octree") and sites in (1, 2, 3),
+          (name, layout, sites))
+    if sites == 1:
+        return 0, 0
+    mesh = Mesh(name, layout, True, False)
+    flags = mask_stages(mesh)
+    boxes, owner = mesh.partition(sites)
+    cursor, lengths = {}, {}
+
+    def visit(src, dst, a, axis):
+        pair = src, dst
+        slot = cursor.get(pair, 0)
+        cursor[pair] = slot+1
+        # Three bits per face, ten faces per uint32. Every encounter takes
+        # a slot, even if the same donor was already sent. Only trailing
+        # empty words are removed. The two directions can differ in length.
+        stages = 0
+        for normal in range(3):
+            if normal != axis:
+                stages |= flags.get(normal_key(mesh, a, normal), 0)
+        while stages:
+            step = stages.bit_length()-1
+            lengths[src, dst, step] = 1+slot//10
+            stages ^= 1 << step
+
+    # ExchangePlan traverses boxes in construction order, positive faces
+    # x,y,z, then z-fast leaf indices. Child digits use x as the low bit.
+    for corner, sub in boxes:
+        rank = owner[corner]
+        s = 1 if mesh.fine(corner) else 2
+        spans = [range(2*i, 2*(i+k), s) for i, k in zip(corner, sub)]
+        for d in range(3):
+            face = spans.copy()
+            face[d] = (face[d][-1],)
+            for a in product(*face):
+                if a[d]+s == 2*mesh.n:
                     continue
-                while x+length < self.n and self.fine((x+length, y, z)) == fine:
-                    length += b
-            sub = (length if self.layout == "patch" else b >> fine, b >> fine, b >> fine)
-            for corner in product(*(range(a, a+w, k) for a, w, k in zip(p, (length, b, b), sub))):
-                key = morton([4*a+2*k for a, k in zip(corner, sub)])
-                boxes.append((key, math.prod(sub)*(8 if fine else 1), corner, sub))
-        boxes.sort(reverse=True)
-        owner = {}
-        remaining = len(self.states)
-        for rank in range(sites):
-            target = 2*remaining//(sites-rank)
-            weight = 0
-            while len(boxes) > sites-rank-1 and (not weight or 2*weight+boxes[-1][1] <= target):
-                _, count, corner, sub = boxes.pop()
-                weight += count
-                for p in product(*(range(a, a+k) for a, k in zip(corner, sub))):
-                    owner[p] = rank
-            remaining -= weight
-        check(not boxes and remaining == 0 and len(owner) == self.n**3, "partition coverage")
-        rows = plane = faces = mixed = 0
-        senders, halos, peers = set(), set(), set()
-        for p, rank in owner.items():
-            if rank:
-                rows += 1
-                if self.n//2 in p:
-                    plane += 1
-                    senders.add(rank)
-            for a in self.children(p):
-                for d in range(3):
-                    for b, _ in self.neighbors(a, d, 1):
-                        if b is None:
-                            continue
-                        peer = owner[tuple(i//2 for i in b)]
-                        if rank != peer:
-                            faces += 1
-                            mixed += self.size(a) != self.size(b)
-                            halos.update(((a, peer), (b, rank)))
-                            peers.update(((rank, peer), (peer, rank)))
-        return faces, mixed, len(halos), len(peers), rows, plane, len(senders)
+                for b, _ in sorted(mesh.neighbors(a, d, 1), key=lambda pair: pair[0][::-1]):
+                    peer = owner[tuple(i//2 for i in b)]
+                    if rank != peer:
+                        visit(rank, peer, a, d)
+                        visit(peer, rank, b, d)
+    return 4*sum(lengths.values()), len(lengths)
 
 
 def traffic(ref, work, sites, silent):
@@ -320,9 +472,13 @@ def traffic(ref, work, sites, silent):
     expected = dict(sites=sites, steps=steps, cells=cells, fine_cells=8*(cells-ref.n**3)//7,
                     resident_cells=cells)
     faces, mixed, ghosts, peers, rows, plane, senders = ref.ownership(sites)
+    extra = packets = 0
+    if sites > 1:
+        check(ref.mixed and not ref.first and ref.ratio == 1, "missing shock reference")
+        extra, packets = shock_traffic(ref.name, ref.layout, sites)
     frames = 0 if silent else steps
     expected.update(remote_faces=faces, remote_mixed=mixed, ghost_cells=ghosts,
-                    halo_bytes=8*(fields+6)*steps*ghosts, halo_packets=peers*steps,
+                    halo_bytes=8*(fields+6)*steps*ghosts+extra, halo_packets=peers*steps+packets,
                     report_bytes=8*(31*(sites-1)+(4 if silent else fields+5)*rows+frames*plane),
                     report_packets=sites-1+frames*senders)
     check(all(t[k] == v for k, v in expected.items()), (work, expected))
@@ -528,7 +684,8 @@ def main():
     parser.add_argument("--three", required=True, help="three-locality HPX launcher")
     parser.add_argument("--case", action="append", choices=CASES)
     parser.add_argument("--layout", choices=("octree", "patch"))
-    parser.add_argument("--artifacts", type=Path, help="retain logs and profiles in this directory")
+    parser.add_argument("--artifacts", type=Path, default=os.getenv("OCTOII_VOLUME_SHELL_ARTIFACTS") or None,
+                        help="retain logs and profiles in this directory")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="volume_shell_") as tmp:
         root = args.artifacts.resolve() if args.artifacts else Path(tmp)

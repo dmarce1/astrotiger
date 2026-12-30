@@ -1,0 +1,101 @@
+"""Check the ARTIS v2026.11.9 interface without a transport run or atomic data."""
+
+import math
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools.supernova.artis import export
+
+
+def reference(directory):
+    # ARTIS docs/ownmodel.md, section 2. The reference uses this solar mass.
+    speeds = [i * 7.5e7 for i in range(21)]
+    weights = [(i**3 - (i-1)**3) * math.exp(-(i-.5)/4) for i in range(1, 21)]
+    masses = [1.989e33 * w / sum(weights) for w in weights]
+    composition = []
+    for i, mass in enumerate(masses):
+        nickel = .7 * mass if i < 8 else 0.
+        composition.append(dict(ni56=nickel, fe56=mass-nickel))
+    export(directory, speeds, masses, composition, 1.)
+
+
+class Artis(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.directory = Path(tmp.name) / "model"
+
+    def read(self):
+        lines = (self.directory / "model.txt").read_text().splitlines()
+        names = lines[2].split()
+        self.assertEqual(names[:8], ["#inputcellid", "vel_r_max_kmps", "logrho",
+                                     "X_Fegroup", "X_Ni56", "X_Co56", "X_Fe52", "X_Cr48"])
+        self.assertEqual(len(names), len(set(names)))
+        elements = (self.directory / "abundances.txt").read_text().splitlines()
+        self.assertEqual(len(elements), int(lines[0]))
+        self.assertEqual(len(lines), len(elements) + 3)
+        inner = 0.
+        for i, (line, abundances) in enumerate(zip(lines[3:], elements)):
+            fields = [float(x) for x in line.split()]
+            self.assertEqual(len(fields), len(names))
+            self.assertEqual(fields[0], i)
+            elemental = [float(x) for x in abundances.split()]
+            self.assertEqual(elemental[0], i)
+            outer = fields[1] * 1.e5 * float(lines[1]) * 86400
+            self.assertGreater(outer, inner)
+            rho = 10**fields[2] if fields[2] > -90 else 0.
+            mass = 4*math.pi/3 * (outer**3-inner**3) * rho
+            self.assertAlmostEqual(sum(elemental[1:]), float(mass > 0))
+            self.assertAlmostEqual(sum(fields[4:]), float(mass > 0))
+            self.assertAlmostEqual(fields[3], sum(elemental[22:29]))
+            yield mass, dict(zip(names, fields)), elemental
+            inner = outer
+
+    def test_published_profile(self):
+        reference(self.directory)
+        rows = list(self.read())
+        self.assertEqual(len(rows), 20)
+        self.assertEqual(rows[-1][1]["vel_r_max_kmps"], 15000.)
+        self.assertAlmostEqual(sum(m for m, _, _ in rows) / 1.989e33, 1., places=13)
+        nickel = sum(m*r["X_Ni56"] for m, r, _ in rows) / 1.989e33
+        self.assertAlmostEqual(nickel, .260, delta=.0005)
+        for i, (_, r, x) in enumerate(rows):
+            self.assertAlmostEqual(x[28], .7 if i < 8 else 0.)
+            self.assertAlmostEqual(x[26], 1.-x[28])
+            self.assertAlmostEqual(r["X_Ni56"], x[28])
+        with self.assertRaises(FileExistsError):
+            reference(self.directory)
+
+    def test_mixed_shells(self):
+        shells = [dict(co56=1., ni56=2., ni58=3., c12=4.), {}, dict(he4=1., ge64=1.)]
+        export(self.directory, [0, 1.e8, 4.e8, 8.e8], [10., 0., 2.], shells)
+        (mass, r, x), empty, outer = self.read()
+        self.assertAlmostEqual(mass, 10.)
+        self.assertAlmostEqual(r["X_Fegroup"], .6)
+        self.assertEqual(x[28], r["X_Ni56"] + r["X_Ni58"])
+        self.assertEqual(x[27], .1)
+        self.assertEqual(x[6], .4)
+        self.assertEqual(empty[0], 0.)
+        self.assertAlmostEqual(outer[0], 2.)
+        self.assertEqual(outer[2][32], .5)
+        self.assertEqual(outer[2][2], .5)
+
+    def test_input_limits(self):
+        for mix, day in [({"ni56": 1.}, 0), ({"fe56": 1.}, math.inf), ({"fe56": 1.}, 1.e40),
+                         ({"ni56": .7}, 1.), ({"n": 1.}, 1.), ({"ni65": 1.}, 1.)]:
+            with self.assertRaises(ValueError):
+                export(self.directory, [0, 1.e9], [1.], [mix], day)
+            self.assertFalse(self.directory.exists())
+        with self.assertWarnsRegex(UserWarning, "trace free neutrons"):
+            export(self.directory, [0, 1.e9], [1.], [dict(n=1.e-14, h1=1.-1.e-14)])
+        self.assertEqual(next(self.read())[2][1], 1.)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--write-reference":
+        reference(sys.argv[2])
+    else:
+        unittest.main()

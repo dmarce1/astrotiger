@@ -86,6 +86,30 @@ void periodic() {
         "Stable tags across representations");
 }
 
+void periodicLinkCutoff() {
+    // Mean spacing is 1/4. The two clumps may remain distinct phase-space
+    // halos even when they share one spatial friends-of-friends group.
+    std::vector<Particle> rows(64, {{0.25, 0., 0.5}, {}, 1. / 64});
+    for (double radius : {0.1, 0.125}) {
+        Settings const settings{.linkingLength = 4 * radius};
+        for (double gap : {std::nextafter(radius, 0.), radius, std::nextafter(radius, 1.)}) {
+            for (bool highFirst : {false, true}) {
+                for (std::size_t i = 0; i < rows.size(); ++i) {
+                    bool const high = i >= 32;
+                    // The x bin fixes traversal order. This one-ulp offset
+                    // cannot change the rounded squared separation.
+                    rows[i].position[0] = high == highFirst ? std::nextafter(0.25, 0.) : 0.25;
+                    rows[i].position[1] = high ? 0.96875 : gap - 0.03125;
+                }
+                auto const c = rockstar::find(rows, frame, 1., settings);
+                auto const left = c.halos.at(c.member[0]).fof;
+                auto const right = c.halos.at(c.member[32]).fof;
+                require((left == right) == (gap < radius), "Periodic FOF cutoff changed across seam");
+            }
+        }
+    }
+}
+
 void separateFofHosts() {
     // The smaller clump lies inside the larger virial sphere but beyond
     // the default FOF link (0.28 / 4). Translate the pair across the seam.
@@ -184,6 +208,7 @@ void output() {
 
 int main() {
     periodic();
+    periodicLinkCutoff();
     separateFofHosts();
     phaseAndHistory();
     output();

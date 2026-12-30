@@ -35,7 +35,7 @@ std::size_t initialWaveWidth(Options const &options) {
         throw std::invalid_argument(
             "Dark matter requires positive particleCount and totalMass");
     }
-    if (options.run.mode == "wave") {
+    if (options.run.mode == "wave" || options.run.mode == "boosted_wave") {
         // A cold, sinusoidally displaced lattice, with one wavelength in x.
         std::size_t const n = std::llround(std::cbrt(double(count)));
         if (n * n * n != count || n < 2) {
@@ -156,8 +156,14 @@ void reportParticles(Snapshot step, std::size_t count, ParticleTotals const &tot
         std::printf("residual=%.9g\n", residual);
 }
 
+void runAmrDarkMatter(double constant, double end);
+
 void runDarkMatter(Options const &options) {
-    if (options.amr.levels || options.amr.layout == "octree" ||
+    if (options.amr.levels > 0) {
+        runAmrDarkMatter(getCodeConstants().g, options.run.finalTime ? options.run.finalTime : 1.);
+        return;
+    }
+    if (options.amr.layout == "octree" ||
         options.hydro.integrator != "rk" || options.hydro.eos != "ideal" ||
         options.grid.omega.rotating()) {
         throw std::invalid_argument("Dark matter requires a uniform nonrotating mesh");

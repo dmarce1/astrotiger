@@ -168,8 +168,13 @@ void components(auto const &rows, Frame const &frame, Context const &context, do
                                 Vector x;
                                 for (int d = 0; d < 3; ++d) {
                                     double dx = body.position[d] - wrapped[d];
-                                    if (dx > 0.5 * box) dx -= box;
-                                    if (dx < -0.5 * box) dx += box;
+                                    // Subtract the high coordinate from the box first.
+                                    // Rounding a long displacement before wrapping can
+                                    // change which side of the strict link a pair is on.
+                                    if (dx > 0.5 * box)
+                                        dx = (body.position[d] - box) - wrapped[d];
+                                    else if (dx < -0.5 * box)
+                                        dx = body.position[d] + (box - wrapped[d]);
                                     x[d] = origin[d] + dx;
                                     r2 += dx * dx;
                                 }
