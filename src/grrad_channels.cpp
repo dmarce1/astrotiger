@@ -45,6 +45,14 @@ Channels &channels(Parallel const &p) {
     return *active;
 }
 
+// HPX channel get copies out of a const any. Share the vector for that
+// local copy, serialize only the payload and move it out once received.
+struct Face {
+    std::shared_ptr<std::vector<double>> data = std::make_shared<std::vector<double>>();
+
+    void serialize(auto &ar, unsigned) { ar & *data; }
+};
+
 struct Combine {
     Parallel::Vote operator()(Parallel::Vote a, Parallel::Vote const &b) const {
         for (int k = 0; k < 4; ++k) {
@@ -125,21 +133,21 @@ std::vector<double> Parallel::faces(std::vector<double> traces) const {
     using Buffer = std::vector<double>;
     if (ranks == 2) {
         std::swap_ranges(traces.begin(), middle, middle);
-        auto sent = c::set(ch.halo, left, std::move(traces), tag);
-        auto received = c::get<Buffer>(ch.halo, left, tag);
+        auto sent = c::set(ch.halo, left, Face{std::make_shared<Buffer>(std::move(traces))}, tag);
+        auto received = c::get<Face>(ch.halo, left, tag);
         sent.get();
-        return received.get();
+        return std::move(*received.get().data);
     }
     Buffer upper(middle, traces.end());
     traces.resize(half);
-    auto a = c::set(ch.halo, left, std::move(traces), tag);
-    auto b = c::set(ch.halo, right, std::move(upper), tag);
-    auto l = c::get<Buffer>(ch.halo, left, tag);
-    auto r = c::get<Buffer>(ch.halo, right, tag);
+    auto a = c::set(ch.halo, left, Face{std::make_shared<Buffer>(std::move(traces))}, tag);
+    auto b = c::set(ch.halo, right, Face{std::make_shared<Buffer>(std::move(upper))}, tag);
+    auto l = c::get<Face>(ch.halo, left, tag);
+    auto r = c::get<Face>(ch.halo, right, tag);
     a.get();
     b.get();
-    auto result = l.get();
-    auto other = r.get();
+    auto result = std::move(*l.get().data);
+    auto other = std::move(*r.get().data);
     result.insert(result.end(), other.begin(), other.end());
     return result;
 }

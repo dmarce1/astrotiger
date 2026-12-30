@@ -123,12 +123,53 @@ Callgrind sample of the console process around the profile run counted
 191.2 million instructions before and 74.2 million after, including
 runtime activity and excluding the peer.
 
-An experimental shared vector removed 160,000 cumulative allocation bytes
-per site at the channel's receive copy in the same 10,000-round probe.
-This measure excludes the cost of creating and sharing the vector. The
-production path keeps the ordinary vector pending a matched timing result
-for small and large faces. All three timing preflights failed the CPU
-idle requirement, so these results support no wall-time claim.
+The face packet shares its vector across HPX's local copy out of the
+channel. Serialization still writes just the vector. Once the receive
+completes, the sole consumer moves the vector out. The two-site path
+keeps one combined message. The larger ring still joins the two halves.
+
+The shared packet removed 160,000 cumulative allocation bytes per site
+at the receive copy in the 10,000-round probe. To include ownership costs
+we also measured all allocations on the console worker during warm
+exchanges. The table gives bytes allocated per exchange, rounded to
+the nearest byte, with the bounded tags in both variants.
+
+| Doubles per face | Exchanges | Two sites, vector → shared | Three sites, vector → shared |
+| ---: | ---: | ---: | ---: |
+| 1 | 256 | 6,756 → 6,755 | 14,255 → 14,271 |
+| 4,096 | 64 | 138,036 → 72,516 | 243,994 → 178,490 |
+| 65,536 | 16 | 2,104,218 → 1,055,599 | 3,684,628 → 2,636,014 |
+
+These jemalloc worker counters include HPX and measure cumulative
+allocation. The smallest three-site case cost 16 extra bytes per
+exchange. At the larger widths the savings approached the size of the
+two incoming faces. In a separate two-site Callgrind sample, console
+instructions in those three batches changed from 24.0 to 23.3 million,
+17.0 to 12.6 million and 27.7 to 25.7 million, respectively.
+
+### Two-locality timing
+
+On Sagan the two HPX localities had one worker each, pinned to CPUs 8
+and 3 with both siblings reserved. After a warm-up, ten matched triples
+alternated the execution order of the original, bounded and shared-buffer
+variants. Each face measurement used the slower site's second pass.
+The photon measurement averaged two warm runs without profile output.
+Ratios are geometric means of paired times with 95% Student t intervals
+on log ratios. A ratio below one favors the change.
+
+| Work per pass | Bounded / original | Shared / bounded |
+| --- | ---: | ---: |
+| 1 double per face × 1,024 exchanges | 0.985 [0.938, 1.033] | 0.779 [0.712, 0.853] |
+| 4,096 doubles × 256 | 0.999 [0.942, 1.059] | 0.782 [0.713, 0.857] |
+| 65,536 doubles × 48 | 0.985 [0.900, 1.077] | 0.848 [0.770, 0.934] |
+| 1,024 photon steps | 0.328 [0.321, 0.334] | 1.018 [0.979, 1.059] |
+| Entire probe including launch | 0.855 [0.846, 0.865] | 0.959 [0.922, 0.997] |
+
+The bounded variant includes the single-photon shortcut. Median photon
+time fell from 46.28 to 15.25 ms. Tag reuse alone had no resolved effect
+on face time. The shared buffer improved all three face intervals.
+These are single-host results. Three-site tests covered correctness
+and allocation behavior.
 
 The comparison used GCC 15, `-O2 -DNDEBUG -fno-fast-math -ffp-contract=off`,
 HPX 2.0.0 with jemalloc and the MPI parcelport, and APEX disabled at
