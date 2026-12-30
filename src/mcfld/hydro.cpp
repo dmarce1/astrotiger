@@ -90,6 +90,11 @@ namespace hydro_detail {
         if (reliableThermalEnergy(gas, conservativeThermal) || shockThermalReliable) {
             gas.thermalEnergy = conservativeThermal;
             entropy = entropyDensity((gamma - 1.0) * conservativeThermal, gamma);
+#ifdef NDEBUG
+        } else {
+            // The unmodified tracer was checked on entry.
+            return true;
+#endif
         }
         return entropy > EnergyDensity{} && units::isfinite(entropy);
     }

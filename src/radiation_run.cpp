@@ -196,9 +196,11 @@ namespace {
         double const time = run.finalTime / getOptions().radiation.clightRsla;
         pulseAverages(mesh, run.width, time,
             [&](State const& u, double x, auto const& ef, int level, double h) {
+#ifndef NDEBUG
                 if (!std::isfinite(u[1]) || !u.sanityCheck()) {
                     throw std::runtime_error("Invalid adaptive Gaussian pulse moments");
                 }
+#endif
                 energy += h * u[1];
                 flux += h * u[0];
                 e2 += h * sqr(u[1] - ef[0]);

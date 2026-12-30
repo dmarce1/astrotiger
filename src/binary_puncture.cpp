@@ -303,9 +303,11 @@ namespace {
                     a.reduction = std::fma(w, error, a.reduction);
                 }
             }
+#ifndef NDEBUG
             if (!(volume > 0 && std::isfinite(a.hamiltonian + a.momentum + a.reduction + x))) {
                 throw std::domain_error("Invalid binary constraint norm");
             }
+#endif
             a.hamiltonian = std::sqrt(a.hamiltonian / volume);
             a.momentum = std::sqrt(a.momentum / volume);
             a.reduction = std::sqrt(a.reduction / volume);

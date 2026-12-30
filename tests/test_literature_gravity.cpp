@@ -1,8 +1,11 @@
+#include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <vector>
 
 #include <gtest/gtest.h>
 
+#include "binary_components.hpp"
 #include "literature_gravity.hpp"
 
 namespace {
@@ -69,6 +72,117 @@ TEST(LiteratureGravity, DispersionAndColdCollapseReferences) {
         1 + std::numbers::e * 1.e-6, 1.e-15);
     EXPECT_NEAR(freeFallDensity(0), 3 / (4 * pi), 1.e-14);
     EXPECT_NEAR(freeFallDensity(fallTime * (0.5 + 1 / pi)), 6 / pi, 1.e-13);
+}
+
+namespace binary = binary_components;
+using binary::Component;
+
+TEST(BinaryComponents, BoundedOriginThroughFlow) {
+    Mesh3 const mesh{3, 1};
+    for (int d = 0; d < 3; ++d)
+        for (int sign : {-1, 1}) {
+            int const stride = d == 0 ? 9 : d == 1 ? 3 : 1;
+            int const mid = 13, source = mid - sign * stride, sink = mid + sign * stride;
+            std::vector<Vec> flux(mesh.size());
+            std::vector<double> donor(mesh.size()), scratch(mesh.size());
+            donor[source] = 1;
+            flux[std::min(source, mid)][d] = sign * 1.2;
+            flux[std::min(mid, sink)][d] = sign * 1.1;
+            // The middle cell loses more than its starting mass (1).
+            // Outflow-only material leaves the source's fraction unchanged.
+            auto const density = [&](int p, double left) {
+                if (p == source)
+                    return 0.7 + 1.3 * left;
+                if (p == mid)
+                    return 1.1 - 0.1 * left;
+                return p == sink ? 2.1 - 1.1 * left : 1.;
+            };
+            binary::advectOrigin(mesh, flux, donor, scratch, density);
+            EXPECT_EQ(donor[source], 1.);
+            EXPECT_GE(donor[mid], 0.);
+            EXPECT_LE(donor[mid], 1.);
+            EXPECT_GT(donor[sink], 0.);
+            EXPECT_LE(donor[sink], 1.);
+            EXPECT_NEAR(0.7 + 1.1 * donor[mid] + 2.1 * donor[sink] + 0.1, 2., 1.e-14);
+        }
+}
+
+TEST(BinaryComponents, MajorityAndEffectiveGravity) {
+    EXPECT_EQ(binary::majority(0.25), Component::accretor);
+    EXPECT_EQ(binary::majority(0.5), Component::neither);
+    EXPECT_EQ(binary::majority(0.75), Component::donor);
+    binary::Pair seed{};
+    seed[0].add(1, {-1, 0, 0}, {});
+    seed[1].add(1, {1, 0, 0}, {});
+    binary::Partition const owner(binary::Orbit(seed), seed, {});
+    // One-quarter of the equal-mass Eggleton radius is about 0.18946.
+    EXPECT_EQ(owner({-1, 0, 0}, {}), Component::accretor);
+    EXPECT_EQ(owner({1.189, 0, 0}, {1, 0, 0}), Component::donor);
+    EXPECT_EQ(owner({1.190, 0, 0}, {1, 0, 0}), Component::neither);
+    EXPECT_EQ(owner({}, {}), Component::neither);
+    EXPECT_EQ(owner({}, {0, 0, 1}), Component::neither);
+    EXPECT_EQ(owner({0, 0, 1}, {0, 0, -1}), Component::donor);
+    EXPECT_EQ(owner({0.6, 1, 0}, {-1, -1, 0}), Component::accretor);
+    // Both point inward. Comparing unnormalized products would pick star one.
+    EXPECT_EQ(owner({0.6, 1, 0}, {-0.1, -1, 0}), Component::donor);
+    EXPECT_EQ(owner({0.6, 1, 0}, {1, 1, 0}), Component::neither);
+}
+
+TEST(BinaryComponents, OffsetAxisAndThreeDimensionalOrbit) {
+    binary::Pair seed{};
+    seed[0].add(2, {4, 7, -1}, {6, 4, 0});
+    seed[1].add(1, {6, 7, 1}, {3, -2, 0});
+    binary::Orbit const orbit(seed);
+    EXPECT_DOUBLE_EQ(orbit.separation, std::sqrt(8.));
+    EXPECT_DOUBLE_EQ(orbit.omega, -1.);
+    binary::Partition const owner(orbit, seed, {5, 7, 0});
+    EXPECT_EQ(owner({4, 7, -1}, {}), Component::accretor);
+    EXPECT_EQ(owner({5, 7, 0}, {}), Component::neither);
+    EXPECT_EQ(owner({5.5, 7, 0}, {}), Component::donor);
+    EXPECT_EQ(owner({5.5, 7, 0}, {-0.6, 0, 0}), Component::accretor);
+    EXPECT_EQ(owner({5, 7, 2}, {0, 0, -1}), Component::accretor);
+}
+
+TEST(BinaryComponents, ReassignsStreamAndExcludesExteriorGas) {
+    binary::Pair seed{};
+    seed[0].add(2, {-1, 0, 0}, {0, 2, 0});
+    seed[1].add(2, {1, 0, 0}, {0, -2, 0});
+    // Donor-origin material on the donor side flows toward the accretor.
+    seed[1].add(0.2, {0.25, 0, 0}, {0, -0.05, 0});
+    int passes = 1;
+    auto const result = binary::identify(seed, {}, [&](auto visit) {
+        ++passes;
+        visit({-1, 0, 0}, {}, 2, {0, 2, 0});
+        visit({1, 0, 0}, {}, 2, {0, -2, 0});
+        visit({0.25, 0, 0}, {-1, 0, 0}, 0.2, {0, -0.05, 0});
+        visit({3, 0, 0}, {}, 0.1, {0, 0.2, 0});
+    });
+    ASSERT_TRUE(result);
+    EXPECT_EQ(passes, 5);
+    EXPECT_EQ(result->partition({0.25, 0, 0}, {-1, 0, 0}), Component::accretor);
+    EXPECT_EQ(result->partition({3, 0, 0}, {}), Component::neither);
+    EXPECT_DOUBLE_EQ(result->stars[0].mass, 2.2);
+    EXPECT_DOUBLE_EQ(result->stars[1].mass, 2);
+    EXPECT_DOUBLE_EQ(result->orbit.center[0][0], -1.95 / 2.2);
+    EXPECT_DOUBLE_EQ(result->orbit.separation, 1 + 1.95 / 2.2);
+    EXPECT_DOUBLE_EQ(result->orbit.omega, -1);
+    EXPECT_DOUBLE_EQ(result->angular[0], -2.0125);
+    EXPECT_DOUBLE_EQ(result->angular[1], -2);
+    EXPECT_DOUBLE_EQ(result->outsideMass, 0.1);
+    EXPECT_DOUBLE_EQ(result->outsideAngular, 0.6);
+}
+
+TEST(BinaryComponents, UnresolvedStars) {
+    binary::Pair seed{};
+    seed[0].add(1, {-1, 0, 0}, {});
+    auto const noPass = [](auto) { FAIL() << "Invalid seed visited the mesh"; };
+    EXPECT_FALSE(binary::identify(seed, {}, noPass));
+    seed[1] = seed[0];
+    EXPECT_FALSE(binary::identify(seed, {}, noPass));
+    seed[1].first[0] = 1;
+    EXPECT_FALSE(binary::identify(seed, {}, [](auto visit) {
+        visit({-1, 0, 0}, {}, 1, {});
+    }));
 }
 
 }    // namespace

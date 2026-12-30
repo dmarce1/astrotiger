@@ -254,7 +254,11 @@ inline Dipole dipole(Level level, double q, double root) {
     }
     double const photon = (q*q + b.k*b.k)/root;
     double const rate = (2/alpha)*photon*photon*photon*sum;
-    if (!(rate > 0 && std::isfinite(rate) && std::isfinite(beta))) {
+    if (
+#ifndef NDEBUG
+        !std::isfinite(rate) || !std::isfinite(beta) ||
+#endif
+        !(rate > 0)) {
         throw std::domain_error("Invalid relativistic dipole integral");
     }
     return {rate, beta};

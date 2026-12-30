@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "binary_components.hpp"
 #include "euler_state.hpp"
 #include "gravity.hpp"
 #include "literature_gravity.hpp"
@@ -24,6 +25,7 @@
 namespace problems {
 namespace {
     using namespace self_gravity;
+    namespace components = binary_components;
     using Gas = EulerStateHLLC<double, 3>;
     using Grid = std::vector<Gas>;
     constexpr double gammaGas = Gas::kGamma;
@@ -144,7 +146,8 @@ namespace {
         Grid u, half, next;
         std::vector<Faces> faces;
         std::vector<Vec> transport;
-        std::vector<double> phi;
+        std::vector<double> phi, donorFraction;
+        components::Partition partition;
         Budget budget;
         struct Loss {
             std::size_t p;
@@ -345,13 +348,19 @@ namespace {
             }
         }
 
+        Vec inertialMomentum(Gas const &cell, Vec const &x, double m) const {
+            return {dv * cell[0] - frame.omega * m * x[1],
+                dv * cell[1] + frame.omega * m * x[0], dv * cell[2]};
+        }
+
         struct Integrated {
             double mass = 0, kinetic = 0, thermal = 0, binding = 0, rotation = 0;
             Vec momentum{};
             double shockRadius = 0;
             double peak = 0, center = 0, separation = 0, orbital = 0;
+            double omega = 0, outsideMass = 0, outsideAngular = 0, gridAngular = 0;
             double angular() const {
-                return orbital + spin[0] + spin[1];
+                return gridAngular;
             }
             std::array<double, 2> starMass{}, spin{};
             double total() const {
@@ -359,9 +368,10 @@ namespace {
             }
         };
 
-        Integrated measure() const {
+        Integrated measure() {
             Integrated total;
-            std::array<Vec, 2> xsum{}, psum{};
+            components::Pair seed{};
+            Vec barycenter{};
             std::vector<double> radialMass(evrard ? mesh.n / 2 : 0);
             std::vector<double> radialMomentum(radialMass.size());
             mesh.each([&](std::size_t p, int i, int j, int k) {
@@ -391,31 +401,45 @@ namespace {
                 if (!binary)
                     return;
                 total.rotation += m * frame.centrifugal(x);
-                // Synchronized-frame diagnostic. Count material on either
-                // side of the initial L1 plane, including the atmosphere.
-                int const s = x[0] > frame.l1;
                 x[0] -= frame.axis;
-                double const px = dv * cell[0] - frame.omega * m * x[1];
-                double const py = dv * cell[1] + frame.omega * m * x[0];
-                total.starMass[s] += m;
-                total.spin[s] += x[0] * py - x[1] * px;
-                psum[s][0] += px;
-                psum[s][1] += py;
-                for (int d = 0; d < 3; ++d)
-                    xsum[s][d] += m * x[d];
+                Vec const momentum = inertialMomentum(cell, x, m);
+                total.gridAngular += components::crossZ(x, momentum);
+                for (int d = 0; d < 2; ++d)
+                    barycenter[d] += m * x[d];
+                auto const owner = components::majority(donorFraction[p]);
+                if (owner != components::Component::neither)
+                    seed[owner == components::Component::donor].add(m, x, momentum);
             });
             if (binary) {
-                Vec delta;
-                for (int s = 0; s < 2; ++s) {
-                    for (double& x : xsum[s])
-                        x /= total.starMass[s];
-                    double const orbit = xsum[s][0] * psum[s][1] - xsum[s][1] * psum[s][0];
-                    total.orbital += orbit;
-                    total.spin[s] -= orbit;
+                for (int d = 0; d < 2; ++d)
+                    barycenter[d] /= total.mass;
+                auto const result = components::identify(seed, barycenter, [&](auto visit) {
+                    mesh.each([&](std::size_t p, int i, int j, int k) {
+                        Vec x = mesh.point(i, j, k);
+                        x[0] -= frame.axis;
+                        double const m = dv * u[p][3];
+                        visit(x, solver.acceleration(i, j, k), m, inertialMomentum(u[p], x, m));
+                    });
+                });
+                if (!result) {
+                    // A disrupted or coincident pair has no binary diagnostics.
+                    partition = {};
+                    total.outsideMass = total.mass;
+                    total.outsideAngular = total.gridAngular;
+                    return total;
                 }
-                for (int d = 0; d < 3; ++d)
-                    delta[d] = xsum[0][d] - xsum[1][d];
-                total.separation = std::sqrt(norm2(delta));
+                partition = result->partition;
+                total.separation = result->orbit.separation;
+                total.omega = result->orbit.omega;
+                total.outsideMass = result->outsideMass;
+                total.outsideAngular = result->outsideAngular;
+                for (int s = 0; s < 2; ++s) {
+                    auto const &star = result->stars[s];
+                    double const orbit = components::crossZ(result->orbit.center[s], star.momentum);
+                    total.starMass[s] = star.mass;
+                    total.orbital += orbit;
+                    total.spin[s] = result->angular[s] - orbit;
+                }
             }
             // Track the steepest compressive jump in shell-averaged radial
             // velocity. Pre-bounce this is only a compression marker.
@@ -453,7 +477,16 @@ namespace {
 
         void evolve(double target, bool driven, bool control) {
             double const period = frame.period(), end = period * target;
+            if (binary) {
+                // Both control and driven runs start from the original SCF state.
+                donorFraction.resize(mesh.size());
+                mesh.each([&](std::size_t p, int i, int, int) {
+                    donorFraction[p] = mesh.point(i, 0, 0)[0] > frame.l1;
+                });
+            }
             Integrated const start = measure();
+            if (binary && !start.separation)
+                throw std::runtime_error("Could not identify both initial stars");
             budget = {};
             std::ofstream history;
             if (run.output && !control) {
@@ -465,7 +498,7 @@ namespace {
                     history << ",compression_radius";
                 if (binary)
                     history << ",separation,accretor_mass,donor_mass,spin_a,spin_d,J_out,dJ_drive,"
-                               "work_drive,J_orb,J_total,J_defect";
+                               "work_drive,J_orb,J_total,J_defect,omega_orb,outside_mass,J_outside";
                 history << '\n' << std::setprecision(17);
             }
             int steps = 0;
@@ -497,7 +530,9 @@ namespace {
                                 << ',' << budget.work << ',' << current.orbital << ','
                                 << current.angular() << ','
                                 << current.angular() + budget.angular - start.angular() -
-                                budget.torque;
+                                budget.torque
+                                << ',' << current.omega << ',' << current.outsideMass << ','
+                                << current.outsideAngular;
                     history << '\n';
                 }
                 if (time >= end)
@@ -521,6 +556,13 @@ namespace {
                         field(u);
                         dt *= 0.5;
                     }
+                }
+                if (binary) {
+                    // The averaged potential is dead after the energy update.
+                    components::advectOrigin(mesh, transport, donorFraction, phi,
+                        [&](std::size_t p, double left) {
+                            return left ? std::lerp(next[p][3], u[p][3], left) : next[p][3];
+                        });
                 }
                 u.swap(next);
                 time += dt;
@@ -547,12 +589,13 @@ namespace {
             } else if (binary) {
                 std::printf(
                     " preflight=%d separation=%.9g spin_a=%.9g spin_d=%.9g "
-                    "donor_loss=%.9g J_out=%.9g dJ_drive=%.9g J_orb=%.9g J_relative_defect=%.9g",
+                    "donor_loss=%.9g J_out=%.9g dJ_drive=%.9g J_orb=%.9g J_relative_defect=%.9g "
+                    "omega_orb=%.9g outside_mass=%.9g J_outside=%.9g",
                     control, current.separation, current.spin[0], current.spin[1],
                     start.starMass[1] - current.starMass[1], budget.angular, budget.torque,
                     current.orbital,
                     (current.angular() + budget.angular - start.angular() - budget.torque) /
-                        start.angular());
+                        start.angular(), current.omega, current.outsideMass, current.outsideAngular);
                 if (control &&
                     !(std::abs(current.separation / start.separation - 1) < 0.05 &&
                         std::abs(current.starMass[1] / start.starMass[1] - 1) < 0.05))
@@ -574,6 +617,8 @@ namespace {
                 csv.exceptions(std::ios::badbit | std::ios::failbit);
                 csv.open(std::string(run.name) + ".csv");
                 csv << "x,y,z,rho,vx,vy,vz,p,E,phi";
+                if (binary)
+                    csv << ",component";
                 if (periodic)
                     csv << ",rho_ref,mx_ref,my_ref,mz_ref,E_ref";
                 csv << '\n' << std::setprecision(17);
@@ -589,6 +634,11 @@ namespace {
                         csv << ',' << a[d] / a[3];
                     csv << ',' << a.getPressure() << ',' << a[4] << ','
                         << solver.potential(i, j, k);
+                    if (binary) {
+                        Vec relative = x;
+                        relative[0] -= frame.axis;
+                        csv << ',' << int(partition(relative, solver.acceleration(i, j, k)));
+                    }
                 }
                 if (periodic) {
                     Gas const ref = wave(x, h, run.finalTime, slab, unstable);

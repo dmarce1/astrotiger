@@ -70,22 +70,26 @@ template <int D, class T>
     }
 }
 
-// Storage-only control. Decode once, use native double SIMD and re-encode.
-template <int D>
-[[gnu::noinline]] void storage(
-    Rows<Storage, modes<D>> const& input, Rows<Storage, outputs<D>>& output, int n) {
+// Each input block uses its own exponent. Only the decoded inputs are
+// paired. Reuse the output scratch after packing each independent block.
+template <int D, int blocks>
+[[gnu::always_inline]] inline void storageBatch(
+    Rows<Storage, modes<D>> const& input, Rows<Storage, outputs<D>>& output, int i) {
     using V = std::experimental::native_simd<double>;
-    static_assert(lanes % V::size() == 0);
-    for (int i = 0; i < n / lanes; ++i) {
-        std::array<std::array<double, lanes>, modes<D>> x;
-        std::array<std::array<double, lanes>, outputs<D>> out;
-        for (int j = 0; j < modes<D>; ++j) {
-            input[j][i].store(x[j].data());
+    static_assert(lanes % V::size() == 0 && (blocks == 1 || blocks == 2));
+    std::array<std::array<double, lanes * blocks>, modes<D>> x;
+    std::array<std::array<double, lanes>, outputs<D>> out;
+    for (int j = 0; j < modes<D>; ++j) {
+        input[j][i].store(x[j].data());
+        if constexpr (blocks == 2) {
+            input[j][i + 1].store(x[j].data() + lanes);
         }
+    }
+    for (int b = 0; b < blocks; ++b) {
         for (int k = 0; k < lanes; k += V::size()) {
             std::array<V, modes<D>> m;
             for (int j = 0; j < modes<D>; ++j) {
-                m[j] = cell_simd::load<V>(x[j].data() + k);
+                m[j] = cell_simd::load<V>(x[j].data() + b * lanes + k);
             }
             auto const y = nativeVolume<D>(m);
             for (int j = 0; j < outputs<D>; ++j) {
@@ -93,8 +97,24 @@ template <int D>
             }
         }
         for (int j = 0; j < outputs<D>; ++j) {
-            output[j][i].assign(out[j].data());
+            output[j][i + b].assign(out[j].data());
         }
+    }
+}
+
+// Keep the one-block loop as both the storage control and odd tail.
+template <int D, bool paired = false>
+[[gnu::noinline]] void storage(
+    Rows<Storage, modes<D>> const& input, Rows<Storage, outputs<D>>& output, int n) {
+    int const count = n / lanes;
+    int i = 0;
+    if constexpr (paired) {
+        for (; i + 1 < count; i += 2) {
+            storageBatch<D, 2>(input, output, i);
+        }
+    }
+    for (; i < count; ++i) {
+        storageBatch<D, 1>(input, output, i);
     }
 }
 
@@ -191,7 +211,7 @@ struct Case {
         }
     }
 
-    void run(int id, int reps = 1) {
+    void run(int id, int reps = 1, bool paired = false) {
         auto repeat = [&](auto op) {
             for (int r = 0; r < reps; ++r) {
                 op();
@@ -206,7 +226,11 @@ struct Case {
             repeat([&] { native<D>(xd, yd, n); });
             break;
         case 2:
-            repeat([&] { storage<D>(xs, ys, n); });
+            if (paired) {
+                repeat([&] { storage<D, true>(xs, ys, n); });
+            } else {
+                repeat([&] { storage<D>(xs, ys, n); });
+            }
             break;
         case 3:
             repeat([&] { direct<Policy::separate, D>(xb, separate, n); });
@@ -276,32 +300,73 @@ struct Case {
                 std::sqrt(error[id].sum2 / count), error[id].peak);
         }
     }
-    void measure(int rounds) {
+    void checkStorage() {
+        int const count = n / lanes;
+        Rows<Storage, outputs<D>> result(count);
+        auto const compare = [&] {
+            // Different sentinels catch missed writes, including zero tails.
+            for (int j = 0; j < outputs<D>; ++j) {
+                for (int i = 0; i < count; ++i) {
+                    ys[j][i].mantissa.fill(17);
+                    result[j][i].mantissa.fill(-19);
+                }
+            }
+            storage<D>(xs, ys, n);
+            storage<D, true>(xs, result, n);
+            for (int j = 0; j < outputs<D>; ++j) {
+                for (int i = 0; i < count; ++i) {
+                    require(same(ys[j][i], result[j][i]), "paired storage mismatch");
+                }
+            }
+        };
+        compare();
+        // Stress independent scales within a pair and across pairs. Include
+        // an all-zero block and both positive and negative coefficients.
+        constexpr std::array shifts{-35, 31, 0, -18, 20};
+        for (int j = 0; j < modes<D>; ++j) {
+            for (int i = 0; i < count; ++i) {
+                auto& x = xs[j][i];
+                if (i % 5 == 2) {
+                    x = {};
+                } else {
+                    x.exponent += shifts[i % 5];
+                    for (int k = 0; k < lanes; k += 2) {
+                        x.mantissa[k] = -x.mantissa[k];
+                    }
+                }
+            }
+        }
+        compare();
+        std::printf("%d,%d,%d,%d\n", D, count, n, 2 * n * outputs<D>);
+    }
+
+    void measure(int rounds, bool compareStorage = false) {
         cpu_set_t mask;
         require(sched_getaffinity(0, sizeof(mask), &mask) == 0 && CPU_COUNT(&mask) == 1,
             "pin to one CPU");
         using Clock = std::chrono::steady_clock;
-        int const total = int(names.size());
+        int const total = compareStorage ? 2 : int(names.size());
         int const cpu = sched_getcpu();
         for (int r = 0; r < rounds; ++r) {
             for (int k = 0; k < total; ++k) {
-                int const id = (r + (r / total % 2 ? total - k : k)) % total;
+                int const id = compareStorage ? 2 : (r + (r / total % 2 ? total - k : k)) % total;
+                bool const paired = compareStorage && (r + k) % 2 == 1;
                 // A single warm-up leaves short samples sensitive to the previous
                 // method's AVX frequency state. Time a full warmed batch instead.
                 int const chunk = std::max(1, (id < 3 ? 32768 : 2048) / n);
                 int reps = 0;
                 auto const warm = Clock::now();
                 do {
-                    run(id, chunk);
+                    run(id, chunk, paired);
                     reps += chunk;
                 } while (Clock::now() - warm < std::chrono::milliseconds(3));
                 auto const start = Clock::now();
-                run(id, reps);
+                run(id, reps, paired);
                 auto const stop = Clock::now();
                 require(cpu == sched_getcpu(), "CPU migration");
                 double const ns =
                     std::chrono::duration<double, std::nano>(stop - start).count() / (reps * n);
-                std::printf("%d,%d,%s,%d,%.9f\n", D, n, names[id], r, ns);
+                std::printf("%d,%d,%s,%d,%.9f\n", D, n, paired ? "storage_pair" : names[id], r, ns);
             }
         }
     }
@@ -314,6 +379,19 @@ int main(int argc, char** argv) {
             std::puts("dimension,cells,method,coefficients,rms,max_abs");
             Case<2>(4096).check();
             Case<3>(4096).check();
+        } else if (argc == 2 && std::string_view(argv[1]) == "--check-storage") {
+            std::puts("dimension,blocks,cells,coefficients_checked");
+            for (int count : {0, 1, 2, 3, 4, 5, 7, 31, 127, 128, 129, 2048}) {
+                Case<2>(count * lanes).checkStorage();
+                Case<3>(count * lanes).checkStorage();
+            }
+        } else if (argc == 2 && std::string_view(argv[1]) == "--time-storage") {
+            std::puts("dimension,cells,method,round,ns_per_field_cell");
+            for (int n : {32, 64, 96, 4096, 65536}) {
+                int const rounds = n == 4096 ? 36 : 24;
+                Case<2>(n).measure(rounds, true);
+                Case<3>(n).measure(rounds, true);
+            }
         } else if (argc == 2 && std::string_view(argv[1]) == "--time") {
             std::puts("dimension,cells,method,round,ns_per_field_cell");
             for (int n : {64, 4096, 65536}) {
@@ -322,7 +400,7 @@ int main(int argc, char** argv) {
                 Case<3>(n).measure(rounds);
             }
         } else {
-            throw std::runtime_error("Usage: dg_bfp [--time]");
+            throw std::runtime_error("Usage: dg_bfp [--time | --check-storage | --time-storage]");
         }
     } catch (std::exception const& e) {
         std::fprintf(stderr, "%s\n", e.what());

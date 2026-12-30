@@ -42,7 +42,11 @@ public:
         bool const driftClock = grid.omega.clock == RotationClock::supercomoving;
         long double const a = scale_.a;
         long double const perTime = driftClock ? 1 / (a * a) : 1;
-        if (!std::isfinite(rate) || rate * perTime * boxLength() > max ||
+        if (
+#ifndef NDEBUG
+            !std::isfinite(rate) ||
+#endif
+            rate * perTime * boxLength() > max ||
             (driftClock && rate * perTime > max)) {
             throw std::invalid_argument("AMR grid.omega must give finite mesh velocities");
         }

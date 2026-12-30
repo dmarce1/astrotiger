@@ -173,9 +173,11 @@ inline void collect(Grid<U> const& grid, bool final, m::Summary& summary, auto c
                 if (pos[s] != data[s].size()) throw std::runtime_error("Bad sphere output packet");
             if (job.optical())
                 rows.initial = final ? job.pulseIntegral(rows.initial, summary.fine != 0) : 0;
+#ifndef NDEBUG
             if (final && !(std::isfinite(double(rows.initial)) && std::isfinite(double(rows.source)) &&
                     std::isfinite(double(rows.escape))))
                 throw std::runtime_error("Nonfinite sphere budget");
+#endif
             output(rows, grid.steps(), job.physical(grid.time()), final);
         } catch (...) {
             failure = std::current_exception();

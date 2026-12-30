@@ -30,9 +30,35 @@ def inventory(name="octoII"):
 def index():
     audit = (HERE / "equation_audit.md").read_text()
     rows = re.findall(r"^\| \[(\d+)\]\((.+?)\) \| (.+)$", audit, re.M)
-    assert len(rows) == 90
+    assert len(rows) == 102
     assert [(int(n), link) for n, link, _ in rows] == list(enumerate(inventory(), 1))
     assert all(re.search(r"/blob/[a-f0-9]{40}/.+#L\d+-L\d+", text) for _, _, text in rows)
+
+
+def flux_moments():
+    # SSPRK(10,4) at one fine subface node. Repeated times have distinct inputs.
+    c = [F(k, 6) for k in (0, 1, 2, 3, 4, 2, 3, 4, 5, 6)]
+    b = F(1, len(c))
+    legendre = [2*x - 1 for x in c]
+    assert [sum(b*z**k for z in legendre) for k in range(3)] == [1, 0, F(1, 3)]
+    parent = [x**3 + F(i, 13) for i, x in enumerate(c)]
+    for r in (2, 3):
+        mean = moment = 0
+        for s in range(r):
+            for i, x in enumerate(c):
+                u = (s + x)/r
+                predictor = u**3 + F(i, 13*r)
+                flux = predictor + 2 + 5*(2*u - 1)
+                mean += b*flux/r
+                moment += 3*b*(2*u - 1)*(flux - predictor)/r
+        assert moment == 5
+        delta = mean - b*sum(parent)
+        stages = [v + delta + z*moment for v, z in zip(parent, legendre)]
+        assert b*sum(stages) == mean
+        assert 3*b*sum(z*(g-v) for z, g, v in zip(legendre, stages, parent)) == moment
+        floor_stages = [mean]*len(c)
+        assert b*sum(floor_stages) == mean
+        assert floor_stages != [v + delta for v in parent]
 
 
 def reconstruction():
@@ -236,10 +262,73 @@ def taper_checks():
         assert math.isclose(analytic, 2 * q * factor, rel_tol=1e-15)
 
 
+
+def treepm_checks():
+    # Mesh units, Gm = 1. Each CIC interpolation supplies sinc squared.
+    for x in (0., 0.1, 0.8, math.pi / 2):
+        window = (math.sin(x) / x)**2 if x else 1.
+        weight = (x / math.sin(x))**4 * math.exp(-4*x*x) if x else 1.
+        assert math.isclose(window**2 * weight, math.exp(-4*x*x), rel_tol=1e-15)
+
+    def potential(r):
+        if r >= 5:
+            return 0.
+        newton = 2*(3 - 16*r*r) if r < 0.25 else 1/r
+        return math.erf(r/2)/r - newton + math.erfc(2.5)/5
+
+    for r in (0.05, 0.2, 0.3, 1., 2., 4.9, 5.1):
+        step = 1.e-6
+        radial = (potential(r + step) - potential(r - step)) / (2*step)
+        u = r / 2
+        factor = min(1, (4*r)**3) - math.erf(u) + 2*u*math.exp(-u*u)/math.sqrt(math.pi)
+        assert math.isclose(radial, factor/r**2 if r < 5 else 0., rel_tol=2e-8, abs_tol=7e-11)
+        if r < 0.25:
+            t = u*u
+            smooth = sum((-t)**i/(2*math.factorial(i)*(2*i+3)) for i in range(6))
+            assert math.isclose(factor/r**3, 64 - smooth/math.sqrt(math.pi), rel_tol=1e-14)
+    for side, distance in ((F(1, 4), 2), (F(1, 8), 2), (F(1, 4), 1)):
+        assert (8*side < distance) == (256*(side/2)**2 < distance**2)
+
+
+def phase_checks():
+    # An entire dust cell intersects gas cells of unequal volumes.
+    overlaps = (F(1, 4), F(1, 2))
+    volumes = (F(1), F(2))
+    incoming = (F(1), F(4))
+    mean = sum(w*q for w, q in zip(overlaps, incoming)) / sum(overlaps)
+    s, seed, k = F(1), F(2), F(1, 8)
+    for outgoing, core in ((1, 0), (3, 0), (5, 0), (11, F(1, 2)), (11, 0)):
+        new = max(F(core), s + k*(mean - outgoing))
+        swept = seed * (s*s + s*new + new*new)
+        dm = [w*swept*(new - s + k*(q - mean)) for w, q in zip(overlaps, incoming)]
+        assert sum(dm) == sum(overlaps)*seed*(new**3 - s**3)
+        if outgoing == mean:
+            assert dm[0] < 0 < dm[1] and new == s
+        if not new:
+            assert sum(dm) == -sum(overlaps)*seed*s**3
+        vapor = [-mass/vol for vol, mass in zip(volumes, dm)]
+        assert sum(v*q for v, q in zip(volumes, vapor)) + sum(dm) == 0
+        # No mechanical work. Count the vapor offset once. Give the dust
+        # one energy unit from radiation with a speed ratio of ten.
+        latent, heat, tg, td = 7, 3, 2, 5
+        carried = sum(mass*heat*(tg if mass > 0 else td) for mass in dm)
+        solid = carried + latent*sum(dm) + 1
+        gas = -carried + latent*sum(v*q for v, q in zip(volumes, vapor))
+        assert solid + gas + 10*F(-1, 10) == 0
+    for temp in (25., 200., 1000.):
+        pressure = 3*math.exp(40*(1/200 - 1/temp))
+        density = pressure/(2*temp)
+        assert math.isclose(density*2*math.sqrt(temp), pressure/math.sqrt(temp))
+        ratio = 1.5*math.exp(-70/temp)
+        fraction = ratio/(1+ratio)
+        assert math.isclose(fraction/(1-fraction), ratio)
+
+
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Enable Python assertions to run equation checks.")
     index()
+    flux_moments()
     reconstruction()
     fluid_and_drag()
     radiation()
@@ -248,4 +337,6 @@ if __name__ == "__main__":
     adaptive_checks()
     grain_checks()
     taper_checks()
-    print("90 indexed equations and selected independent algebra checks passed.")
+    treepm_checks()
+    phase_checks()
+    print("102 indexed equations and selected independent algebra checks passed.")

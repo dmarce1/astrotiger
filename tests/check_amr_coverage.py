@@ -235,6 +235,72 @@ class Coverage(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     coverage.check_hydro_budget({**state, "gas_left": 1, "gas_right": 1}, 6, 7, 2, boundary=name)
 
+    def test_volume_optics(self):
+        self.assertEqual(len(coverage.VOLUME_OPTICS), 11)
+        self.assertNotIn("single_shadow_3d_m4", self.cases)
+        for name in coverage.VOLUME_OPTICS:
+            self.assertEqual(self.cases[name], ["rad", 10, .5])
+            flags = coverage.options(name, *self.cases[name])
+            for option in ("grid.order=1", "amr.blockSize=2", "radiation.clightRsla=1", "output.interval=1"):
+                self.assertIn("--" + option, flags)
+        state = dict(initial_integral=0., radiation_integral=.5, c_over_chat=2, energy_residual=0,
+                     boundary_xlo=1.5, boundary_xhi=-.1, boundary_ylo=0., boundary_yhi=0.,
+                     absorbed_integral=.4, underflow_integral=0.)
+        coverage.check_light_budget(state, .5, False)
+        for field in state:
+            with self.assertRaises(ValueError):
+                coverage.check_light_budget({**state, field: math.nan}, .5, False)
+        for change in (dict(c_over_chat=1), dict(initial_integral=1.), dict(boundary_xhi=.1),
+                       dict(boundary_xlo=1., absorbed_integral=-.1)):
+            with self.assertRaises(ValueError):
+                coverage.check_light_budget({**state, **change}, .5, False)
+        with self.assertRaises(ValueError):
+            coverage.check_light_budget(state, .5, True)
+        crossing = dict(state, boundary_xlo=0., boundary_xhi=0., boundary_ylo=1., absorbed_integral=0.)
+        coverage.check_light_budget(crossing, .5, True)
+        pair = dict(state, boundary_xlo=1., boundary_ylo=.25, boundary_yhi=.25)
+        coverage.check_light_budget(pair, .5, False, pair=True)
+        with self.assertRaises(ValueError):
+            coverage.check_light_budget(pair, .5, False)
+        for side in ("boundary_ylo", "boundary_yhi"):
+            with self.assertRaises(ValueError):
+                coverage.check_light_budget({**pair, side: 0., "boundary_xlo": 1.25}, .5, False, pair=True)
+
+    def test_plane_optics(self):
+        self.assertEqual(len(coverage.PLANE_OPTICS), 16)
+        for name in coverage.PLANE_OPTICS:
+            self.assertEqual(self.cases[name], ["rad", 20, .5])
+            flags = coverage.options(name, *self.cases[name])
+            self.assertIn("--grid.order=1", flags)
+            self.assertIn("--amr.blockSize=4" if "_shadow_" in name else "--amr.blockSize=2", flags)
+            self.assertIn("--amr.subcycle=false", flags)
+            self.assertIn("--radiation.clightRsla=1", flags)
+        self.assertEqual(coverage.plane_shape("crossing_beams_m2", 20), (80, 1, 4, "E_rays"))
+        self.assertEqual(coverage.plane_shape("single_shadow_m3", 20), (12, 1, .6, "chi"))
+        state = dict(initial_energy=0, incoming=.6, outgoing=.05, absorbed=.15,
+                     energy=.4, underflow_energy=0, energy_residual=0, downstream_center_E=0)
+        coverage.check_plane_budget(state, "single_shadow_m1", .4)
+        for key in state:
+            with self.assertRaises(ValueError):
+                coverage.check_plane_budget({**state, key: math.nan}, "single_shadow_m1", .4)
+        for key in ("incoming", "absorbed", "outgoing", "energy"):
+            with self.assertRaises(ValueError):
+                coverage.check_plane_budget({**state, key: 0}, "single_shadow_m1", .4)
+
+    def test_plane_leaf_coverage(self):
+        header = "x,y,E,Fx,Fy,Pxx,Pxy,Pyy,r,level,dx,dy"
+        cells = [(x, y, 1) for x in (-1.5, -.5) for y in (-1.5, -.5)]
+        cells += [(-1, 1, 2), (1, -1, 2), (1, 1, 2)]
+
+        def check(data):
+            lines = [f"{x},{y},1,0,0,.3,0,.3,1,{2 - h},{h},{h}" for x, y, h in data]
+            return coverage.check_plane_profile(csv.DictReader([header, *lines]), "line_source_m1", 2, 7)
+
+        self.assertEqual(check(cells), 16.)
+        for bad in (cells[:-1], cells[:-1] + [cells[-2]], cells[:-1] + [(.5, 1, 2)]):
+            with self.assertRaises(ValueError):
+                check(bad)
+
     def test_radiating_blast(self):
         for name, degree in coverage.BLAST_SLAB.items():
             self.assertEqual(self.cases[name], ["rad", 24, .02])

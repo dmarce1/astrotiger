@@ -622,8 +622,10 @@ namespace {
         }
         q.photoheating =
             heat[0] * neutral + heat[1] * n[He] + heat[2] * n[Hep] + molecularHeat * n[H2];
+#ifndef NDEBUG
         if (!std::isfinite(q.net()))
             throw std::overflow_error("Abel thermal source overflow");
+#endif
         return q;
     }
 

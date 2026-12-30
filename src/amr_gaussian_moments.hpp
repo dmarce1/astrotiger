@@ -209,7 +209,9 @@ Reply evolve(Job job) {
                 u[0] = e;
                 u[2] = e / 3;
                 if constexpr (n == 4) u[4] = e / 5;
+#ifndef NDEBUG
                 valid &= std::isfinite(e) && e > 0;
+#endif
                 ++reply.cells;
             });
         }

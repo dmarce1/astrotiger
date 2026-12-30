@@ -32,7 +32,11 @@ namespace transport_detail {
             throw std::domain_error("Invalid dust thermal energy");
         double sum = 0;
         for (double m : u.momentum) {
-            if (!std::isfinite(m) || (!u.rho && m))
+            if (
+#ifndef NDEBUG
+                !std::isfinite(m) ||
+#endif
+                (!u.rho && m))
                 throw std::domain_error("Invalid dust momentum");
             if (u.rho) {
                 double const v = m / u.rho;

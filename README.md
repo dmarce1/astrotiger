@@ -28,12 +28,19 @@ ctest --test-dir build -R '^Dg' --output-on-failure
 ```
 
 For optional GPU builds, solver coverage and CPU comparison tests, see
-[CUDA solvers](CUDA.md).
+[CUDA solvers](CUDA.md). See [local and Slurm launches](docs/cuda_localities.md) for HPX placement per GPU.
 
 For gray implicit Monte Carlo coupled to deterministic diffusion, see
 [MCFLD](MCFLD.md) or run `./build/octoII --run.problem=mcfld`.
 
 For constant-density burns, see [Nuclear networks](NUCLEAR.md).
+
+OctoII includes the [block floating point library](bfp/README.md) for CPUs and CUDA.
+The [DG benchmark](benchmark/dg_bfp/README.md) uses its header-only `bfp` CMake target.
+For standalone builds, tests and measurements, run the library instructions
+from the `bfp/` directory. The import preserves the history of
+[dmarce1/bfp through 98a5e13](https://github.com/dmarce1/bfp/tree/98a5e133ac53558ff37bf1e7fa36401804a92c8f)
+so the comparison scripts can recover the original kernels from a full clone.
 
 The DG operators are header-only C++23 templates. The solver, tests and
 benchmarks link the `dg_transforms` CMake interface target. The compiler

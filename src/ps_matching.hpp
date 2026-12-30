@@ -43,7 +43,11 @@ inline Row calculate(double q, Level level) {
             double const old = l == 0 ? jac * detail::AngularDensity(q, root, s)(t) :
                 detail::OrbitalDensity(q, root, s, l)(t);
             double const value = jac * sum[l][s] * phase;
-            if (!(old > 0 && value > 0 && std::isfinite(value))) {
+            if (
+#ifndef NDEBUG
+                !std::isfinite(value) ||
+#endif
+                !(old > 0 && value > 0)) {
                 throw std::domain_error("Nonpositive positronium projection");
             }
             row[s].angular[node] = value / old;

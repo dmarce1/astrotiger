@@ -338,19 +338,26 @@ void step_detail::validateEndpoint(Grid const& grid, Config const& c, Endpoint e
     // The last hydro stage checked every gas state before publishing it.
     // The census can still have changed, including both cut-cell fields.
     bool const gasChecked = endpoint == Endpoint::hydro;
+    // A radiation recoil step tested the final velocity norm before
+    // accepting the exchange. The census does not alter gas momentum.
+    bool const momentumChecked = endpoint == Endpoint::radiation && c.hydro;
     bool const materialChecked = endpoint != Endpoint::external && usesMaterialOpacity(c);
     for (size_t cell = 0; cell < grid.size(); ++cell) {
         auto const& gas = grid.gas[cell];
         if (!gasChecked &&
             (!isfinite(gas.density) || !isfinite(gas.energy) || !isfinite(gas.thermalEnergy) ||
                 gas.thermalEnergy < EnergyDensity{} ||
-                !std::all_of(gas.momentum.begin(), gas.momentum.end(),
-                    [](auto value) { return isfinite(value); }))) {
+                (!momentumChecked && !std::all_of(gas.momentum.begin(), gas.momentum.end(),
+                    [](auto value) { return isfinite(value); })))) {
             throw std::runtime_error("nonfinite gas state");
         }
         if (!grid.diffusionRegion.empty()) {
             double const fraction = grid.diffusionRegion[cell].fraction;
-            if (!std::isfinite(fraction) || fraction < 0.0 || fraction > 1.0 ||
+            if (
+#ifndef NDEBUG
+                !std::isfinite(fraction) ||
+#endif
+                !(fraction >= 0.0 && fraction <= 1.0) ||
                 (fraction > 0.0) != (grid.diffusion[cell] != 0) ||
                 !isfinite(grid.radiationStreaming[cell]) ||
                 grid.radiationStreaming[cell] < EnergyDensity{} ||

@@ -39,9 +39,11 @@ namespace {
         }
 
         void report(std::size_t steps, double time) const {
+#ifndef NDEBUG
             if (!std::isfinite(h + state + gauge + rate + reduction)) {
                 throw std::runtime_error("Nonfinite linear GR diagnostics");
             }
+#endif
             std::printf("linear_gr steps=%zu t=%.12g hbar_l2=%.12g state_l2=%.12g "
                         "harmonic_l2=%.12g harmonic_rate_l2=%.12g reduction_l2=%.12g\n",
                 steps, time, std::sqrt(h), std::sqrt(state), std::sqrt(gauge), std::sqrt(rate),

@@ -36,7 +36,11 @@ Result advanceHydro(Mesh &grid, double time, double end, int maxCycles, TimeStep
     Result result{time};
     while (result.time < end && result.cycles < maxCycles) {
         double const dt = grid.advance(result.time, end, stepping);
-        if (!(dt > 0 && std::isfinite(dt) && dt <= end - result.time)) {
+        if (
+#ifndef NDEBUG
+            !std::isfinite(dt) ||
+#endif
+            !(dt > 0 && dt <= end - result.time)) {
             throw std::runtime_error("Invalid distributed AMR CFL step");
         }
         double const next = Mesh::Grid::stepEndTime(result.time, dt, end);

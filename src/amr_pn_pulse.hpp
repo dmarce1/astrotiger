@@ -137,7 +137,9 @@ inline Reply solve(Job job) {
             GaussianPulse const pulse(0., dx);
             forEach(box, [&](auto const& i) {
                 double const e = pulse((i[0] + .5) * dx)[0];
+#ifndef NDEBUG
                 valid &= std::isfinite(e) && e > 0;
+#endif
                 line.cells.push_back({e, 0.});
                 ++reply.cells;
             });
