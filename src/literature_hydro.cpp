@@ -82,9 +82,7 @@ namespace {
             double const contact = tube->x0 + time * tube->uStar;
             double const shock = tube->x0 + time * tube->shock;
             double const mid = 0.5 * (contact + shock);
-            auto const x = strongest(0, tube->x0, mid, [](auto const& l, auto const& r) {
-                return std::abs(l.getDensity() - r.getDensity());
-            });
+            auto const x = strongest(0, tube->x0, mid, tube->contactJump());
             double peak = 0;
             for (int i = 0; i < d.nx; ++i) {
                 auto const& u = cells[i];
