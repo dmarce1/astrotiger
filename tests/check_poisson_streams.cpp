@@ -17,6 +17,7 @@
 #include <hpx/hpx.hpp>
 #include <hpx/hpx_init.hpp>
 
+#include "amr_apex.hpp"
 #include "amr_collectives.hpp"
 #include "amr_launch.hpp"
 #include "amr_poisson.hpp"
@@ -36,6 +37,7 @@ int option(char const *name, int fallback) {
 }
 
 int verify(int n, int solves, bool device, bool timed) {
+    OCTOII_APEX_PHASE(verifyTime, "poisson.verify");
     d::PeriodicPoisson field(n, 1., .7, 24, device);
     auto source = field.scalarSource();
     size_t const offset = size_t(field.firstPlane()) * n * n;

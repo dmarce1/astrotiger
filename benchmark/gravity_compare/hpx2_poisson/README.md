@@ -110,6 +110,30 @@ single wire type also avoids a second set of HPX action instantiations.
 Release object text measured 357,588 bytes before, 357,011 with tags
 alone and 361,750 with the buffer.
 
+### Two-site CPU solve time
+
+Cores 8 and 3 each hosted one locality and one worker. Both SMT siblings
+were reserved. Each of ten blocks alternated between forward and reverse
+order of the three builds. A fresh process per build ran one warm solve
+followed by five measured width-32 solves with 24 symmetric V-cycles.
+We took the maximum elapsed time across localities per solve, then the
+median within that process. All 30 field summaries matched, including
+8,094 logical packets and 28,496,400 bytes per six solves across both ranks.
+
+| Change | Median across blocks, ms | Geometric mean ratio to original (95% interval) |
+| --- | ---: | ---: |
+| Original | 25.75 | 1 |
+| Reuse tags | 24.36 | 0.927 (0.908–0.946) |
+| Reuse tags and change packets | 24.57 | 0.935 (0.915–0.955) |
+
+Intervals use a paired Student calculation on the ten log ratios. Both
+variants beat the original in every block. The full change divided by
+tag reuse alone was 1.008 (0.998–1.018). The case for changing packets
+comes from removing the extra live 8N-byte receive buffer and the
+outgoing slice copy, and the lower instruction counts for large packets.
+This comparison gives no evidence of an additional wall-time speedup
+from the packet change. The CPU result covers one host only.
+
 ## CUDA routing experiment
 
 The controlled branch of the experiment used 9d1e138f on MrCharlie
@@ -162,6 +186,11 @@ each revision. For CUDA, supply the corresponding compiled slab object
 with `-DSLAB_OBJECT=/absolute/path/to/slab.o` and set `POISSON_DEVICE=1`
 at runtime. The driver selects device execution explicitly and checks
 that an owned device slab was actually allocated.
+
+For a separate profile, use an APEX-enabled HPX build and configure
+with `-DOCTOII_WITH_APEX=ON`. Run with `APEX_DISABLE=0 APEX_SCREEN_OUTPUT=1`.
+The `octoII.amr.poisson.verify.us` counter covers the complete verification
+action on its executing locality, including setup, solves and checks.
 
 The default test first rejects a nonfinite source, then solves a new
 source, a constant source and a different source using one instance.
