@@ -1130,6 +1130,11 @@ if(BUILD_TESTING)
   problem_test(DarkMatterBadWave --run.problem=dark_matter --run.mode=wave --initial.particleCount=7)
   problem_test(DarkMatterDistributedNeedsPeers --run.problem=dark_matter --amr.distributed=true)
   if(OCTOII_AMR_LAUNCHER)
+    add_test(NAME AmrDistributed.StarFormation COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_distributed_stars.py $<TARGET_FILE:octoII>
+      --compare $<TARGET_FILE:compare_patch_fields> --launcher "${OCTOII_AMR_LAUNCHER}")
+    set_tests_properties(AmrDistributed.StarFormation PROPERTIES PROCESSORS 2 TIMEOUT 360
+      ENVIRONMENT "APEX_DISABLE=1")
     set(dm_check_args --launcher "${OCTOII_AMR_LAUNCHER}")
     if(OCTOII_DISTRIBUTED_2LPT)
       list(APPEND dm_check_args --lpt)

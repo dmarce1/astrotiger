@@ -1,7 +1,7 @@
 # Enzo star formation
 
 `--starFormation.enabled=true` turns on [Enzo Method 0](https://enzo.readthedocs.io/en/latest/physics/star_particles.html#method-0-cen-ostriker)
-(`StarParticleCreation = 1`) in the local 3D periodic gas and particle solver.
+(`StarParticleCreation = 1`) in the local and distributed 3D periodic gas and particle solvers.
 Both RK and ADER use the same source at the end of each accepted coarse step,
 including when the finer levels subcycle. This corresponds to Enzo's
 [once-per-root-step option](https://github.com/enzo-project/enzo-dev/blob/ff0939231ba3900ef579244f2084c6749da1e817/src/enzo/Grid_StarParticleHandler.C#L808-L844).
@@ -26,9 +26,7 @@ The gas projection stores unresolved velocity variance as heat. In the
 initial conditions and the default adiabatic setting it created none.
 
 A fresh 2LPT start needs FFTW3. For other periodic Euler–Poisson problems,
-enable `--gravity.darkMatter=true`. Distributed particle ownership requires
-fixed global ID ranges during a step, so `--amr.distributed=true` is
-rejected when creation is enabled. The implementation covers formation and
+enable `--gravity.darkMatter=true`. The implementation covers formation and
 subsequent collisionless motion. It does not inject supernova energy,
 ejecta or radiation.
 
@@ -97,6 +95,41 @@ set the cgs scales, with $t_{\rm unit}=\sqrt{G_{\rm code}/(G_{\rm cgs}\rho_{\rm 
 The conversions use OctoII's physical constants and Enzo's $3.15\times10^7$
 seconds per year.
 
+## Distributed formation
+
+Use `--amr.distributed=true` with two or more HPX localities. The
+[distributed AMR setup](../README.md#dark-matter-with-distributed-amr-gas)
+also applies to stars. A fresh distributed `cosmology_3d` start needs
+`OCTOII_DISTRIBUTED_2LPT=ON`. A joint checkpoint already contains the
+initial conditions. For a small test without a 2LPT generator, pass these
+options to each locality of a two-locality run.
+
+```sh
+--run.problem=sod_3d --grid.cellsPerAxis=8 --amr.layout=octree \
+  --amr.blockSize=4 --amr.distributed=true --run.finalTime=0.025 \
+  --gravity.darkMatter=true --initial.particleCount=32 --initial.totalMass=0.01 \
+  --hydro.velocityUnit=1e5 --starFormation.enabled=true --starFormation.useJeans=false \
+  --starFormation.minimumMass=0 --starFormation.overdensityThreshold=0 \
+  --checkpoint.interval=1 --output.interval=1
+```
+
+This shock-tube test turns off the Jeans criterion to exercise births on
+a small mesh. The production default keeps it enabled.
+
+Each gas owner tests only its leaves. It requests remote normal velocities
+for the divergence stencil, using momentum and density separately wherever
+a coarse cell needs a restricted neighbor. A particle whose cloud overlaps
+another owner sends its ID, position and mass once to that destination.
+Owners accumulate contributions in ID order, before any new star exists.
+
+[Enzo assigns new IDs using per-grid creation counts](https://github.com/enzo-project/enzo-dev/blob/ff0939231ba3900ef579244f2084c6749da1e817/src/enzo/CommunicationUpdateStarParticleCount.C#L59-L153).
+OctoII sends counts for productive patches to locality zero, which returns
+each owner's starting IDs and the new total. Ordering by level, patch and
+cell reproduces local creation order even when patches change owners.
+Every owner, including one with no births, rebuilds the field after a
+nonempty formation step. This happens before the next kick or the binding
+energy calculation for a regrid. A field refresh alone never creates stars.
+
 ## Output and restart
 
 The particle CSV includes the original dark matter followed by stars in
@@ -110,6 +143,9 @@ Re-use the same options and supply `--checkpoint.restart=<file>`.
 Version 12 stores the birth records, reference density and formation
 settings alongside the gas and seven-column particle rows. It checks
 metadata and stellar records before publishing the restored state.
+Local and distributed runs can restart one another. Moving particles
+retain stable IDs. Their immutable birth records stay on the creating
+owner until restart and are read and written in bounded blocks.
 Runs with formation disabled retain version 8 for mixed checkpoints.
 The two versions are deliberately incompatible to avoid silently
 reclassifying existing particles.
@@ -118,3 +154,7 @@ Build the `star_formation_tests` target and run
 `ctest -R '^(CenOstriker|StarFormation)\.' --output-on-failure`.
 Build `octoII` and run `ctest -R '^Problems[.]StarFormationRestart$' --output-on-failure`
 to compare both particle tables at restart and after further evolution.
+
+With `OCTOII_AMR_LAUNCHER` configured for two HPX localities, build
+`octoII` and `compare_patch_fields`, then run
+`ctest -R '^AmrDistributed[.]StarFormation$' --output-on-failure`.

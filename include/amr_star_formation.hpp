@@ -1,4 +1,4 @@
-// Synchronized leaf-cell source for the local periodic Euler-Poisson solver.
+// Synchronized leaf-cell source for the periodic Euler-Poisson solver.
 #pragma once
 
 #include <algorithm>
@@ -47,22 +47,28 @@ inline Model makeModel(Options const &opts, double gravity, double referenceDens
 
 namespace detail {
 
-    // Restrict fine neighbors conservatively before dividing momentum by
-    // density. A coarse donor supplies its piecewise-constant mean.
-    template <typename Mesh>
-    std::array<double, 2> neighbor(Mesh const &mesh, int level, amr::PointD<3> x, int d) {
-        auto const [patch, cell] = mesh.locateCell(level, x);
-        if (mesh.region(patch).level <= level) {
+    struct LocalValues {
+        std::array<double, 2> operator()(auto const &mesh, std::size_t patch,
+            std::size_t cell, int d, bool) const {
             auto const &u = mesh.state(patch);
             return {u[d][0][cell], u[3][0][cell]};
         }
+    };
+
+    // Restrict fine neighbors conservatively before dividing momentum by
+    // density. A coarse donor supplies its piecewise-constant mean.
+    template <typename Mesh, typename Values = LocalValues>
+    std::array<double, 2> neighbor(Mesh const &mesh, int level, amr::PointD<3> x, int d,
+        Values const &read = {}, bool restricted = false) {
+        auto const [patch, cell] = mesh.locateCell(level, x);
+        if (mesh.region(patch).level <= level) return read(mesh, patch, cell, d, restricted);
         auto const r = amr::refinementRatio();
         std::array<double, 2> sum{};
         for (int i = 0; i < r; ++i)
             for (int j = 0; j < r; ++j)
                 for (int k = 0; k < r; ++k) {
                     auto const child = neighbor(mesh, level + 1,
-                        {x[0] * r + i, x[1] * r + j, x[2] * r + k}, d);
+                        {x[0] * r + i, x[1] * r + j, x[2] * r + k}, d, read, true);
                     sum[0] += child[0];
                     sum[1] += child[1];
                 }
@@ -70,13 +76,14 @@ namespace detail {
         return {sum[0] * w, sum[1] * w};
     }
 
-    inline double divergenceSign(auto const &mesh, int level, int n, amr::PointD<3> x) {
+    template <typename Values = LocalValues>
+    double divergenceSign(auto const &mesh, int level, int n, amr::PointD<3> x, Values const &read = {}) {
         double sum = 0;
         for (int d = 0; d < 3; ++d) {
             auto const velocity = [&](int i) {
                 auto y = x;
                 y[d] = i < 0 ? n - 1 : i == n ? 0 : i;
-                auto const [momentum, rho] = neighbor(mesh, level, y, d);
+                auto const [momentum, rho] = neighbor(mesh, level, y, d, read);
                 return rho > 0 ? momentum / rho : 0.;
             };
             sum += velocity(x[d] + 1) - velocity(x[d] - 1);
@@ -86,24 +93,34 @@ namespace detail {
 
     // Deposit in the target level's coordinates, just as for a uniform
     // patch. Never allocate a uniform mesh at the finest AMR resolution.
-    inline auto deposit(auto const &mesh, int level, int n, double length,
-        std::span<dark_matter::Particle const> particles) {
+    inline auto depositClouds(auto const &mesh, int level, int n, double length, auto visit) {
         std::vector<std::vector<double>> density(mesh.size());
         dark_matter::detail::Cloud const cloud(n, length);
         double const inverseVolume = double(dark_matter::detail::inverseCellVolume(n, length));
-        for (auto const &particle : particles) {
+        visit([&](auto const &particle) {
             double const rho = particle.mass * inverseVolume;
             cloud.visit(particle.position, [&](int i, int j, int k, double weight) {
                 if (!weight) return;
                 auto const [patch, cell] = mesh.locateCell(level, {i, j, k});
                 auto const &region = mesh.region(patch);
-                if (region.level != level) return;
+                if (region.level != level || !mesh.owns(patch)) return;
                 auto &values = density[patch];
                 if (values.empty()) values.resize(region.box.volume());
                 values[cell] += weight * rho;
             });
-        }
+        });
         return density;
+    }
+
+    inline auto deposit(auto const &mesh, int level, int n, double length,
+        std::span<dark_matter::Particle const> particles) {
+        return depositClouds(mesh, level, n, length, [&](auto add) {
+            for (auto const &particle : particles) add(particle);
+        });
+    }
+
+    inline bool possible(Model const &model, double rho, double volume) {
+        return rho >= model.densityThreshold && rho > 0 && 0.9 * (rho * volume) >= model.minimumMass;
     }
 
     struct Event {
@@ -128,6 +145,83 @@ namespace detail {
         }
     }
 
+    // Use the same ordered reduction, gates and cell traversal on every
+    // mesh. Remote stencils and crossing clouds are supplied by the owner.
+    template <typename Mesh>
+    std::vector<Event> select(Mesh const &gas, double length, double dt, Model const &model,
+        auto coolingTime, auto const &read, auto visit) {
+        auto const &composition = getOptions().hydro.composition;
+        std::vector<Event> events;
+        for (int level = 0; level <= gas.maxLevel(); ++level) {
+            int const n = gas.baseWidth() * amr::refinementPower(level);
+            double const dx = length / n, volume = dx * dx * dx;
+            std::vector<std::vector<double>> density;
+            for (std::size_t p = 0; p < gas.size(); ++p) {
+                auto const &region = gas.region(p);
+                if (region.level != level || !gas.owns(p)) continue;
+                auto const &fields = gas.state(p);
+                forEach(region.box, [&](auto const &x) {
+                    auto const i = region.box.flatten(x);
+                    double const rho = fields[3][0][i];
+                    if (!possible(model, rho, volume))
+                        return;
+                    double const div = divergenceSign(gas, level, n, x, read);
+                    if (div >= 0) return;
+                    typename Mesh::State u;
+                    for (int f = 0; f < 6; ++f) u[f] = fields[f][0][i];
+                    // Anonymous gas uses the same isothermal conversion as Enzo.
+                    double kelvin = (u.getPressure() / rho) / model.soundSpeedSquaredPerKelvin;
+                    if (!composition.empty())
+                        kelvin *= (1.3095e8 / 8.314462618e7) * composition.meanMolecularWeight(gas.species(p), i);
+                    if (!model.eligible(rho, dx, kelvin, div)) return;
+                    double const cooling = kelvin <= model.temperatureThreshold ? 0. : coolingTime(p, i);
+                    if (cooling == std::numeric_limits<double>::infinity()) return;
+                    if (density.empty()) density = depositClouds(gas, level, n, length, visit);
+                    double const other = density[p].empty() ? 0. : density[p][i];
+                    auto const conversion = model.convert(rho, other, rho * volume, kelvin, cooling, dt);
+                    if (conversion.fraction > 0) events.push_back({p, x, conversion});
+                });
+            }
+        }
+        return events;
+    }
+
+    struct Metals {
+        chemistry::Projection hydrogen, helium;
+        Metals() {
+            auto const &composition = getOptions().hydro.composition;
+            if (!composition.empty()) {
+                hydrogen = composition.element("H");
+                helium = composition.element("He");
+            }
+        }
+    };
+
+    void apply(auto &mesh, double length, double time, std::span<Event const> events,
+        Metals const &metals, auto append) {
+        auto const &gas = std::as_const(mesh);
+        for (auto const &[p, x, conversion] : events) {
+            auto const &[level, box] = gas.region(p);
+            double const dx = length / (gas.baseWidth() * amr::refinementPower(level));
+            auto const i = box.flatten(x);
+            auto const &u = gas.state(p);
+            double const rho = u[3][0][i];
+            dark_matter::Particle body;
+            body.mass = conversion.fraction * (rho * (dx * dx * dx));
+            for (int d = 0; d < 3; ++d) {
+                body.position[d] = (x[d] + 0.5) * dx;
+                body.momentum[d] = u[d][0][i] / rho;
+            }
+            double z = 0;
+            if (!getOptions().hydro.composition.empty()) {
+                auto const parts = gas.species(p);
+                z = std::clamp(1 - (metals.hydrogen(parts, i) + metals.helium(parts, i)) / rho, 0., 1.);
+            }
+            append(body, Birth{time, conversion.dynamicalTime, z});
+            removeGas(mesh, p, i, 1 - conversion.fraction);
+        }
+    }
+
 }    // namespace detail
 
 // Evaluate an entire accepted step from the same state. In particular, new
@@ -137,71 +231,18 @@ bool form(Mesh &mesh, double length, double time, double dt, Model const &model,
     Population &stars, std::vector<dark_matter::Particle> &particles, auto releaseGravity,
     auto coolingTime) {
     if (!model.efficiency) return false;
-    auto const &gas = std::as_const(mesh);
-    auto const &composition = getOptions().hydro.composition;
-    std::vector<detail::Event> events;
-    for (int level = 0; level <= gas.maxLevel(); ++level) {
-        int const n = gas.baseWidth() * amr::refinementPower(level);
-        double const dx = length / n, volume = dx * dx * dx;
-        std::vector<std::vector<double>> density;
-        for (std::size_t p = 0; p < gas.size(); ++p) {
-            auto const &region = gas.region(p);
-            if (region.level != level) continue;
-            auto const &fields = gas.state(p);
-            forEach(region.box, [&](auto const &x) {
-                auto const i = region.box.flatten(x);
-                double const rho = fields[3][0][i];
-                if (rho < model.densityThreshold || !(rho > 0) || 0.9 * (rho * volume) < model.minimumMass)
-                    return;
-                double const div = detail::divergenceSign(gas, level, n, x);
-                if (div >= 0) return;
-                typename Mesh::State u;
-                for (int f = 0; f < 6; ++f) u[f] = fields[f][0][i];
-                // Anonymous gas uses the same isothermal conversion as Enzo.
-                double kelvin = (u.getPressure() / rho) / model.soundSpeedSquaredPerKelvin;
-                if (!composition.empty())
-                    kelvin *= (1.3095e8 / 8.314462618e7) * composition.meanMolecularWeight(gas.species(p), i);
-                if (!model.eligible(rho, dx, kelvin, div)) return;
-                double const cooling = kelvin <= model.temperatureThreshold ? 0. : coolingTime(p, i);
-                if (cooling == std::numeric_limits<double>::infinity()) return;
-                if (density.empty()) density = detail::deposit(gas, level, n, length, particles);
-                double const other = density[p].empty() ? 0. : density[p][i];
-                auto const conversion = model.convert(rho, other, rho * volume, kelvin, cooling, dt);
-                if (conversion.fraction > 0) events.push_back({p, x, conversion});
-            });
-        }
-    }
+    auto const events = detail::select(std::as_const(mesh), length, dt, model, coolingTime,
+        detail::LocalValues{}, [&](auto add) {
+            for (auto const &particle : particles) add(particle);
+        });
     if (events.empty()) return false;
-
-    chemistry::Projection hydrogen, helium;
-    if (!composition.empty()) {
-        hydrogen = composition.element("H");
-        helium = composition.element("He");
-    }
-    // The field solver retains spans into the particle vector. Release it
-    // before the first possible reallocation and rebuild only after births.
+    detail::Metals const metals;
+    // Release the field solver's particle spans before the first possible reallocation.
     releaseGravity();
-    for (auto const &[p, x, conversion] : events) {
-        auto const &[level, box] = gas.region(p);
-        double const dx = length / (gas.baseWidth() * amr::refinementPower(level));
-        auto const i = box.flatten(x);
-        auto const &u = gas.state(p);
-        double const rho = u[3][0][i];
-        dark_matter::Particle body;
-        body.mass = conversion.fraction * (rho * (dx * dx * dx));
-        for (int d = 0; d < 3; ++d) {
-            body.position[d] = (x[d] + 0.5) * dx;
-            body.momentum[d] = u[d][0][i] / rho;
-        }
-        double z = 0;
-        if (!composition.empty()) {
-            auto const parts = gas.species(p);
-            z = std::clamp(1 - (hydrogen(parts, i) + helium(parts, i)) / rho, 0., 1.);
-        }
-        stars.births.push_back({time, conversion.dynamicalTime, z});
+    detail::apply(mesh, length, time, events, metals, [&](auto const &body, auto const &birth) {
+        stars.births.push_back(birth);
         particles.push_back(body);
-        detail::removeGas(mesh, p, i, 1 - conversion.fraction);
-    }
+    });
     return true;
 }
 
