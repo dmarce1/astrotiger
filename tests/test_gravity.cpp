@@ -13,11 +13,16 @@
 #include "../src/gravity_boundary.hpp"
 #include "gravity.hpp"
 #include "gravity_hermite.hpp"
+#include "signed_gravity_check.hpp"
 
 namespace {
 
 using gravity::Boundary;
 using gravity::Solver;
+
+TEST(Gravity, SignedPeriodicCentering) {
+    EXPECT_TRUE(signed_gravity::scalar(gravity::Method::multigrid));
+}
 
 TEST(Gravity, InvalidRequestsAndNonconvergence) {
     EXPECT_THROW(Solver(12, 1), std::invalid_argument);

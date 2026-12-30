@@ -11,6 +11,7 @@
 #include "saha_data.hpp"
 #include "saha_inventory.ipp"
 #include "saha_molecules.ipp"
+#include "saha_correction.ipp"
 
 namespace stellar_eos {
 namespace {
@@ -38,6 +39,20 @@ namespace {
             return total;
         }
 
+        // Use the actual atomic C and C+ populations, including the Saha
+        // exponent guards. Both channels bind a neutral hydrogen isotope.
+        double carbonPair(IonStages const& c, Molecule const& a, Molecule const& b, double t) {
+            double const atom = c.atom * a.association, ion = c.ion * b.association;
+            double const sum = atom + ion;
+            if (sum > 0) {
+                neutral = atom / sum;
+                positive = ion / sum;
+                change = c.positive + (-1) * c.neutral;
+                change.temp += (a.gap - b.gap) / t;
+            }
+            return sum;
+        }
+
         void split(Response rate, double number, Moment& molecule, Moment& ion) const {
             molecule = (rate + (-positive) * change).population(neutral * number);
             ion = (rate + neutral * change).population(positive * number);
@@ -46,8 +61,8 @@ namespace {
 
     template <bool ions, bool isotopes = false>
     void hydrogenPopulations(Hydrogen const& gas, double t, double abar, double neutralWeight,
-        double logEta, double logT, double offset, PartnerStages const& he, LithiumStages const& li,
-        PartnerStages const& carbon, PartnerStages const& oxygen, Equilibrium& result) {
+        double logEta, double logT, double offset, PartnerStages const& he, IonStages const& li,
+        IonStages const& carbon, PartnerStages const& oxygen, Equilibrium& result) {
         double const p = 1 / (1 + neutralWeight), a = neutralWeight * p;
         Response const ladder{logEta, logT, 0};
         AtomicStages const h(a, p, ladder, offset, ions ? affinity : 0, t);
@@ -77,7 +92,8 @@ namespace {
         Oxygen balance{};
         MolecularIon coIon, ohIon, waterIon;
         MolecularIon odIon, hdoIon, d2oIon;
-        if (gas.bindsOxygen()) {
+        MolecularIon chIon, cdIon;
+        if (gas.bindsCarbonOrOxygen()) {
             double co = gas.co.association, oh = gas.oh.association, water = gas.h2o.association;
             double od = gas.od.association, hdo = gas.hdo.association, d2o = gas.d2o.association;
             if (gas.oxygenIons || gas.heavyOxygenIons) {
@@ -118,6 +134,11 @@ namespace {
                     balance.kHD2O = gas.hd2oPlus.association * d.atom * h.ion * hdO;
                     balance.kD3O = gas.d3oPlus.association * gas.d * gas.d * d.atom * d.ion * hdO;
                 }
+            }
+            if (gas.carbonHydrides()) {
+                balance.kCH = chIon.carbonPair(carbon, gas.ch, gas.chPlus, t) * h.atom;
+                balance.kCD = cdIon.carbonPair(carbon, gas.cd, gas.cdPlus, t) * d.atom;
+                balance.deuterium = gas.d;
             }
             if (gas.h > 0 || balance.deuterium > 0)
                 light.oxygen = &balance;
@@ -230,10 +251,11 @@ namespace {
         Oxygen::Balance o{};
         Response coRate{}, ohRate{}, waterRate{}, oRate{};
         Response hcoRate{}, dcoRate{};
+        Response chRate{}, cdRate{};
         Response odRate{}, hdoRate{}, d2oRate{}, hydroniumRate{};
         Response h2doRate{}, hd2oRate{}, d3oRate{};
         double hSlope = 0, dSlope = 0;
-        if (gas.bindsOxygen()) {
+        if (gas.bindsCarbonOrOxygen()) {
             o = balance.at(x, y);
             coRate = carbon.neutral + oxygen.neutral + rate(gas.co);
             ohRate = h.neutral + oxygen.neutral + rate(gas.oh);
@@ -246,12 +268,20 @@ namespace {
             }
             // Each water binds one oxygen. Count both isotopes when
             // differentiating the common oxygen balance.
-            Response bound = (o.co * o.c) * coRate + o.oh * ohRate + o.water * waterRate;
+            double const pool = o.pool();
+            Response bound = (o.co * pool) * coRate + o.oh * ohRate + o.water * waterRate;
+            Response displacement{};
+            if (gas.carbonHydrides()) {
+                chRate = carbon.neutral + h.neutral + rate(gas.ch) + chIon.positive * chIon.change;
+                cdRate = carbon.neutral + d.neutral + rate(gas.cd) + cdIon.positive * cdIon.change;
+                displacement = o.oxygenated() * (o.f.cH * chRate + o.f.cD * cdRate);
+                bound = bound + (-1) * displacement;
+            }
             if (balance.formyl()) {
                 auto const atoms = carbon.neutral + oxygen.neutral;
                 hcoRate = atoms + h.positive + rate(gas.hcoPlus, 2);
                 dcoRate = atoms + d.positive + rate(gas.dcoPlus, 2);
-                bound = bound + o.c * (o.f.hco * hcoRate + o.f.dco * dcoRate);
+                bound = bound + pool * (o.f.hco * hcoRate + o.f.dco * dcoRate);
             }
             if (balance.deuterium > 0) {
                 odRate = d.neutral + oxygen.neutral + rate(gas.od);
@@ -276,10 +306,10 @@ namespace {
             // Expand waterRate + oRate before subtracting the nearly
             // identical rates in the cold, water-dominated limit.
             auto const relative = [&](Response r) {
-                Response sum = o.o * r + (o.co * o.c) * (r + (-1) * coRate) +
+                Response sum = o.o * r + (o.co * pool) * (r + (-1) * coRate) +
                     o.oh * (r + (-1) * ohRate) + o.water * (r + (-1) * waterRate);
                 if (balance.formyl())
-                    sum = sum + o.c * (o.f.hco * (r + (-1) * hcoRate) + o.f.dco * (r + (-1) * dcoRate));
+                    sum = sum + pool * (o.f.hco * (r + (-1) * hcoRate) + o.f.dco * (r + (-1) * dcoRate));
                 if (balance.deuterium > 0)
                     sum = sum + o.od * (r + (-1) * odRate) + o.hdo * (r + (-1) * hdoRate) +
                         o.d2o * (r + (-1) * d2oRate);
@@ -288,7 +318,7 @@ namespace {
                 if (gas.heavyOxygenIons)
                     sum = sum + o.h2do * (r + (-1) * h2doRate) + o.hd2o * (r + (-1) * hd2oRate) +
                         o.d3o * (r + (-1) * d3oRate);
-                return (1 / o.denominator) * sum;
+                return (1 / o.denominator) * (sum + displacement);
             };
             u = u + o.hOH * (ohRate + oRate) + o.hWater * relative(waterRate);
             if (balance.deuterium > 0) {
@@ -303,7 +333,15 @@ namespace {
                 u = u + o.hH2DO * q + o.hHD2O * r;
                 v = v + o.dH2DO * q + o.dHD2O * r + o.dD3O * relative(d3oRate);
             }
-            if (balance.formyl()) {
+            if (gas.carbonHydrides()) {
+                // Eliminate C after accounting for the free-O response.
+                auto const& f = o.f;
+                auto const a = hcoRate + oRate, b = dcoRate + oRate;
+                auto const shift = (-f.cCO) * (coRate + oRate) + (-f.cHCO) * a + (-f.cDCO) * b +
+                    (-f.cH) * chRate + (-f.cD) * cdRate;
+                u = u + f.hHCO * (a + shift) + f.hCH * (chRate + shift);
+                v = v + f.dDCO * (b + shift) + f.dCD * (cdRate + shift);
+            } else if (balance.formyl()) {
                 // The C row removes the common response of all three
                 // carbon channels. Use differences to retain trace ions.
                 auto const& f = o.f;
@@ -361,7 +399,7 @@ namespace {
             add(result.charge, positive, abar);
             add(result.energy, positive, avo * ev * atomic::potential[3]);
         }
-        if (gas.bindsOxygen()) {
+        if (gas.bindsCarbonOrOxygen()) {
             Response const lo = oRate + (-hSlope) * lx + (-dSlope) * ly;
             Response lc = (-balance.kCO * gas.oxygen * o.o * o.c) * (coRate + lo);
             result.freeCarbon = o.c;
@@ -370,11 +408,24 @@ namespace {
                 add(result.charge, ion, abar);
                 add(result.energy, ion, avo * k * threshold);
             };
+            if (balance.formyl())
+                lc = lc + (-o.f.cHCO) * (hcoRate + lx + lo) + (-o.f.cDCO) * (dcoRate + ly + lo);
             Response co = o.c * (coRate + lo);
+            if (gas.carbonHydrides()) {
+                auto const a = chRate + lx, b = cdRate + ly;
+                lc = lc + (-o.f.cH) * a + (-o.f.cD) * b;
+                co = co + o.f.cH * (coRate + lo + (-1) * a) + o.f.cD * (coRate + lo + (-1) * b);
+                chIon.split(a + lc, gas.carbon * o.f.cH, result.ch, result.chPlus);
+                cdIon.split(b + lc, gas.carbon * o.f.cD, result.cd, result.cdPlus);
+                // Charge and ionization energy transferred from the C+ ladder.
+                Moment positive = result.chPlus;
+                add(positive, result.cdPlus, 1);
+                add(result.charge, positive, abar);
+                add(result.energy, positive, avo * ev * atomic::potential[15]);
+            }
             if (balance.formyl()) {
                 auto const& f = o.f;
                 auto const hr = hcoRate + lx, dr = dcoRate + ly;
-                lc = lc + (-f.cHCO) * (hr + lo) + (-f.cDCO) * (dr + lo);
                 co = co + f.cHCO * (coRate + (-1) * hr) + f.cDCO * (coRate + (-1) * dr);
                 result.hcoPlus = (hr + lc + lo).population(gas.oxygen * f.hco);
                 result.dcoPlus = (dr + lc + lo).population(gas.oxygen * f.dco);
@@ -456,9 +507,10 @@ namespace {
         double const offset = eta - rho / densityScale;
         double const beta = ev / (k * t);
         Equilibrium result;
-        PartnerStages he, carbon, oxygen;
-        LithiumStages li;
+        PartnerStages he, oxygen;
+        IonStages li, carbon;
         auto const addElement = [&](int z, double abundance) {
+            IonStages* stages = z == 3 && h2.li > 0 ? &li : z == 6 && h2.carbonHydrides() ? &carbon : nullptr;
             auto const* chi = atomic::potential + z * (z - 1) / 2;
             auto const* g = atomic::weight + (z - 1) * (z + 2) / 2;
             double const cap = 200.0 / z;
@@ -468,9 +520,9 @@ namespace {
             // normalized moments, including the response of the denominator.
             double w = 1, logEta = 0, logT = 0;
             for (int q = z; q > 0; --q) {
-                if (z == 3 && h2.li > 0 && q == 1) {
-                    li.ion = w;
-                    li.positive = {logEta, logT, 0};
+                if (stages && q == 1) {
+                    stages->ion = w;
+                    stages->positive = {logEta, logT, 0};
                 }
                 norm.add(w, logEta, logT);
                 charge.add(q * w, logEta, logT);
@@ -494,7 +546,7 @@ namespace {
                     }
                 }
             }
-            if (z == 1 && (h2.abundance() > 0 || h2.bindsOxygen())) {
+            if (z == 1 && (h2.abundance() > 0 || h2.bindsCarbonOrOxygen())) {
                 if (h.sahaDeuteriumIons && h2.d > 0)
                     hydrogenPopulations<true, true>(h2, t, h.abar, w, logEta, logT, offset,
                         he, li, carbon, oxygen, result);
@@ -507,18 +559,19 @@ namespace {
                 return;
             }
             norm.add(w, logEta, logT);    // Neutral atoms
-            if (z == 3 && h2.li > 0) {
+            if (stages) {
                 Response const minusNorm{-norm.dEta / norm.value, -norm.dLogT / norm.value, 0};
-                li.atom = w / norm.value;
-                li.neutral = Response{logEta, logT, 0} + minusNorm;
-                li.ion /= norm.value;
-                li.positive = li.positive + minusNorm;
-                li.charge.accumulate(charge, norm, h.abar * abundance);
-                li.energy.accumulate(energy, norm, avo * ev * abundance);
+                stages->atom = w / norm.value;
+                stages->neutral = Response{logEta, logT, 0} + minusNorm;
+                stages->ion /= norm.value;
+                stages->positive = stages->positive + minusNorm;
+                stages->charge.accumulate(charge, norm, h.abar * abundance);
+                stages->energy.accumulate(energy, norm, avo * ev * abundance);
                 return;
             }
-            if ((z == 2 && h2.he > 0) || ((z == 6 || z == 8) && h2.bindsOxygen())) {
-                auto& partner = z == 2 ? he : z == 6 ? carbon : oxygen;
+            if ((z == 2 && h2.he > 0) ||
+                ((z == 6 || (z == 8 && h2.oxygen > 0)) && h2.bindsCarbonOrOxygen())) {
+                PartnerStages& partner = z == 2 ? he : z == 6 ? static_cast<PartnerStages&>(carbon) : oxygen;
                 partner.atom = w / norm.value;
                 partner.neutral = {logEta - norm.dEta / norm.value, logT - norm.dLogT / norm.value, 0};
                 partner.charge.accumulate(charge, norm, h.abar * abundance);
@@ -533,18 +586,19 @@ namespace {
             addElement(3, h2.li);
         if (h2.he > 0)
             addElement(2, h2.he);
-        if (h2.bindsOxygen()) {
+        if (h2.bindsCarbonOrOxygen()) {
             if (h2.carbon > 0)
                 addElement(6, h2.carbon);
-            addElement(8, h2.oxygen);
+            if (h2.oxygen > 0)
+                addElement(8, h2.oxygen);
         }
         // Run the common balance even for hydrogen-free CO.
-        if (h2.abundance() > 0 || h2.bindsOxygen())
+        if (h2.abundance() > 0 || h2.bindsCarbonOrOxygen())
             addElement(1, h2.abundance());
         auto const separate = [&](int charge) {
             return (charge != 1 || h2.abundance() == 0) && (charge != 2 || h2.he == 0) &&
                 (charge != 3 || h2.li == 0) &&
-                ((charge != 6 && charge != 8) || !h2.bindsOxygen());
+                ((charge != 6 && (charge != 8 || h2.oxygen == 0)) || !h2.bindsCarbonOrOxygen());
         };
         for (auto const& n : h.fixed)
             if (separate(n.charge))
@@ -645,96 +699,6 @@ namespace {
         return false;
     }
 
-    // HELM already counts each nucleus as a monatomic particle. Take H2
-    // and D2 at rest as the energy zeros. Each free nucleus carries half
-    // its homonuclear binding energy, so the HD ground energy is
-    // (D_H2 + D_D2)/2 - D_HD. Preserve the isotope exchange heat.
-    void molecularCorrection(Hydrogen const& gas, Equilibrium const& eq, double rho, double t,
-        double offsetT, double offsetRho, SahaState& s) {
-        constexpr double unit = avo * k;
-        s.energy.value += 0.5 * unit * (gas.h * hh.binding + gas.d * dd.binding);
-        s.entropy -= unit * (gas.h * std::log(eq.freeH) + gas.d * std::log(eq.freeD));
-        auto const correct = [&](Molecule const& pair, Moment const& n, int loss = 1) {
-            double const number = unit * n.value;
-            double const nt = unit * (n.dLogT / t + n.dEta * offsetT);
-            double const nr = unit * (n.dLogRho / rho + n.dEta * offsetRho);
-            s.pressure.value -= loss * number * rho * t;
-            s.pressure.dTemperature -= loss * rho * (number + t * nt);
-            s.pressure.dDensity -= loss * t * (number + rho * nr);
-            s.energy.value -= number * pair.gap;
-            s.energy.dTemperature += number * (pair.cv - 1.5 * loss) - nt * pair.gap;
-            s.energy.dDensity -= nr * pair.gap;
-            s.entropy -= number * (loss + pair.gap / t);
-        };
-        if (gas.he > 0) {
-            s.entropy -= unit * gas.he * std::log(eq.freeHe);
-            correct(gas.hehPlus, eq.hehPlus);
-            correct(gas.hedPlus, eq.hedPlus);
-        }
-        if (gas.li > 0) {
-            s.entropy -= unit * gas.li * std::log(eq.freeLi);
-            correct(gas.lih, eq.lih);
-            correct(gas.lid, eq.lid);
-            correct(gas.lihPlus, eq.lihPlus);
-            correct(gas.lidPlus, eq.lidPlus);
-        }
-        if (gas.carbon > 0 || gas.oxygen > 0) {
-            // Linear per-nucleus energy references preserve mixing energy
-            // and set the CO and H2O ground states to zero alongside H2.
-            constexpr double oxygenZero = waterBinding - hh.binding;
-            constexpr double carbonZero = coBinding - oxygenZero;
-            s.energy.value += unit * (gas.carbon * carbonZero + gas.oxygen * oxygenZero);
-            s.entropy -= unit * (gas.carbon * std::log(eq.freeCarbon) +
-                gas.oxygen * std::log(eq.freeOxygen));
-            correct(gas.co, eq.co);
-            if (gas.hcoPlus.association > 0 || gas.dcoPlus.association > 0) {
-                correct(gas.hcoPlus, eq.hcoPlus, 2);
-                correct(gas.dcoPlus, eq.dcoPlus, 2);
-            }
-            correct(gas.oh, eq.oh);
-            correct(gas.h2o, eq.h2o, 2);
-            if (gas.oxygenIons) {
-                correct(gas.coPlus, eq.coPlus);
-                correct(gas.ohPlus, eq.ohPlus);
-                correct(gas.h2oPlus, eq.h2oPlus, 2);
-                correct(gas.h3oPlus, eq.h3oPlus, 3);
-            }
-            if (gas.od.association > 0) {
-                correct(gas.od, eq.od);
-                correct(gas.hdo, eq.hdo, 2);
-                correct(gas.d2o, eq.d2o, 2);
-            }
-            if (gas.heavyOxygenIons) {
-                correct(gas.odPlus, eq.odPlus);
-                correct(gas.hdoPlus, eq.hdoPlus, 2);
-                correct(gas.d2oPlus, eq.d2oPlus, 2);
-                correct(gas.h2doPlus, eq.h2doPlus, 3);
-                correct(gas.hd2oPlus, eq.hd2oPlus, 3);
-                correct(gas.d3oPlus, eq.d3oPlus, 3);
-            }
-        }
-        if (gas.h > 0)
-            correct(gas.h2, eq.h2);
-        if (gas.h2Plus.association > 0) {
-            correct(gas.h2Plus, eq.h2Plus);
-            correct(gas.h3Plus, eq.h3Plus, 2);
-        }
-        if (gas.d > 0) {
-            correct(gas.d2, eq.d2);
-            if (gas.d2Plus.association > 0) {
-                correct(gas.d2Plus, eq.d2Plus);
-                correct(gas.d3Plus, eq.d3Plus, 2);
-                if (gas.h > 0) {
-                    correct(gas.hdPlus, eq.hdPlus);
-                    correct(gas.h2dPlus, eq.h2dPlus, 2);
-                    correct(gas.hd2Plus, eq.hd2Plus, 2);
-                }
-            }
-            if (gas.h > 0)
-                correct(gas.hdGas, eq.hdGas);
-        }
-    }
-
     // Timmes's coulomb_ion uses the nuclear Zbar and a free-electron sphere.
     // The HELM correction for a fully ionized single mean ion is disabled.
     void coulomb(SahaMixture const& h, double rho, double t, double dzdt, double dzdr,
@@ -785,7 +749,7 @@ bool evaluateSaha(helmholtz::TableView const& table, SahaMixture const& h, doubl
         return false;
     if ((h.sahaDeuteratedOxygen || h.sahaOxygenIons || h.sahaFormylIons) && !h.sahaOxygenMolecules)
         return false;
-    if ((h.sahaHeliumHydrides || h.sahaLithiumHydrides || h.sahaOxygenMolecules) &&
+    if ((h.sahaHeliumHydrides || h.sahaLithiumHydrides || h.sahaCarbonHydrides || h.sahaOxygenMolecules) &&
         !(h.sahaH2 && h.sahaDeuterium))
         return false;
     if (h.sahaDeuteriumIons && !(h.sahaH2 && h.sahaDeuterium && h.sahaHydrogenIons))
@@ -819,6 +783,11 @@ bool evaluateSaha(helmholtz::TableView const& table, SahaMixture const& h, doubl
     };
     s.freeCharge = z;
     // One O per molecule, independent of the hydrogen inventory.
+    double const totalC = h2.carbon > 0 ? h2.carbon : 1;
+    s.chFraction = eq.ch.value / totalC;
+    s.cdFraction = eq.cd.value / totalC;
+    s.chPlusFraction = eq.chPlus.value / totalC;
+    s.cdPlusFraction = eq.cdPlus.value / totalC;
     double const totalO = h2.oxygen > 0 ? h2.oxygen : 1;
     s.coFraction = eq.co.value / totalO;
     s.ohFraction = eq.oh.value / totalO;
@@ -872,7 +841,8 @@ bool evaluateSaha(helmholtz::TableView const& table, SahaMixture const& h, doubl
         eq.coPlus.value + eq.ohPlus.value + 2 * eq.h2oPlus.value + 3 * eq.h3oPlus.value +
         eq.odPlus.value + 2 * (eq.hdoPlus.value + eq.d2oPlus.value) +
         3 * (eq.h2doPlus.value + eq.hd2oPlus.value + eq.d3oPlus.value) +
-        2 * (eq.hcoPlus.value + eq.dcoPlus.value);
+        2 * (eq.hcoPlus.value + eq.dcoPlus.value) +
+        eq.ch.value + eq.cd.value + eq.chPlus.value + eq.cdPlus.value;
     s.molecularWeight = h.abar / (1 + z - loss * h.abar);
     s.eta = eta.value;
     s.ionizationEnergy = u.value;
@@ -923,7 +893,13 @@ bool invertSaha(helmholtz::TableView const& table, SahaMixture const& h, double 
         auto const& q = energy ? state.energy : state.pressure;
         double const residual = q.value - target;
         // Require a residual even when the bracket closes at a Coulomb switch.
-        if (std::abs(residual) <= 2e-12 * target) {
+        // A carbon binding offset can dominate the thermal energy in cold
+        // gas. Also bound the inferred temperature error for trace species
+        // while a resolvable Newton correction remains inside the bracket.
+        bool const refine = h.sahaCarbonHydrides && q.dTemperature > 0 &&
+            std::abs(residual) > 2e-12 * t * q.dTemperature && high - low > 2e-12 * t &&
+            (residual > 0 ? t > low : t < high);
+        if (!refine && std::abs(residual) <= 2e-12 * target) {
             return state.pressure.value > 0 && state.energy.value > 0 &&
                 state.energy.dTemperature > 0 && std::isfinite(state.energy.dTemperature) &&
                 state.soundSquared > 0 && std::isfinite(state.soundSquared);

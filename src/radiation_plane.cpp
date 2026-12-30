@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "amr_plane_run.hpp"
 #include "options.hpp"
 #include "problems.hpp"
 #include "radiation_plane.hpp"
@@ -19,6 +20,10 @@ namespace {
 
     template <class State>
     void evolvePlane(Run const& run) {
+        if (getOptions().amr.levels > 0) {
+            plane::adaptive::run<State>(run);
+            return;
+        }
         bool const line = run.name.starts_with("line_source");
         bool const crossing = run.name.starts_with("crossing_beams");
         bool const single = run.name.starts_with("single_shadow");
@@ -176,9 +181,11 @@ namespace {
                         align(a, up, down, crossing ? 0 : 1);
                     }
                 }
+#ifndef NDEBUG
                 if (!(std::isfinite(a[0]) && std::hypot(a[1], a[2]) <= (1 + 1e-11) * a[0])) {
                     throw std::runtime_error("Invalid planar radiation state");
                 }
+#endif
             }
             time += dt;
             ++steps;

@@ -57,7 +57,7 @@ Over the next 16 intervals it reproduced all 1905 recorded quantities. The mesh 
 \subsection{Grain Mixtures, Radiation Pressure, and Molecular Equilibrium}\label{sec:mixture}
 \runin{One gas impulse}
 Multiple pressureless grain sizes share a dust mesh that can refine independently of the gas.
-Each size conserves its own mass. The total grain density controls tagging.
+In this fixed-size model each bin conserves its own mass (see Section~\ref{sec:phase} for phase change). The total grain density controls tagging.
 Updating the gas sequentially for each size would make the answer depend on their order.
 The \currentguide{include/dust_drag.hpp}{implicit drag operator} instead freezes one gas state for all sizes.
 When the gas is coarser, the single-size elimination extends to all overlapping cells and bins.
@@ -220,7 +220,7 @@ All 58 first-order fields evolve on a stretched three-dimensional grid of $(2N)^
 At $t=23.52$ in code units the rms Hamiltonian constraint on $1.5\leq r\leq3$ was 0.01170, 0.01552, 0.01388, and 0.003828 for $N=32,40,48,64$.
 All three shell norms improved at each of the 48 noninitial samples on both of the last two refinements.
 The first refinement failed this test.
-Only $N=64$ passed the late common-surface area criterion, with nine consecutive accepted marginally outer trapped surfaces from $t=19.60$ to 23.52.
+In this series only $N=64$ passed the late common-surface area criterion, with nine consecutive accepted marginally outer trapped surfaces from $t=19.60$ to 23.52.
 These samples support a merger on the finest mesh. They do not establish a converged formation time or waveform.
 The separate \currentguide{benchmark/movie_review/stars/README.md}{binary neutron star visualizations} use cell-centered finite volumes without equilibrium subtraction. Their dense-center diagnostic measures matter near the origin and cannot identify a horizon.
 

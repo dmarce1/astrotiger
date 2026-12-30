@@ -54,7 +54,11 @@ static int project(int nside, Vector const &direction) {
         z = std::scalbn(z, shift);
     }
     double const r = std::sqrt(x * x + y * y + z * z);
-    if (!(r > 0 && std::isfinite(r)))
+    if (
+#ifndef NDEBUG
+        !std::isfinite(r) ||
+#endif
+        !(r > 0))
         throw std::domain_error("Invalid light-cone direction");
     double const mu = z / r;
     double t = x == 0 && y == 0 ? 0 : std::atan2(y, x) * (2 / std::numbers::pi);

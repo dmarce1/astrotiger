@@ -11,6 +11,7 @@
 namespace scf {
 
 class MesaProfile;
+class Flow;
 
 struct Star {
     double index = 1.5;           // Envelope or single polytropic index.
@@ -21,6 +22,7 @@ struct Star {
     std::string mesaProfile{};    // MESA profile.data or OctoTiger profile.
     double mesaCoreRadius = 0;    // Fraction of input radius replaced by n=3 gas.
     bool mesaParticle = false;    // Fit a spline-softened mass inside that gas.
+    bool mesaRotation = false;    // Preserve the imported circulation distribution.
     double mesaMass = 0;          // Physical mass in solar units, zero reads it from the file.
 };
 
@@ -30,6 +32,8 @@ struct Parameters {
     double axisRatio = 1;    // Polar / equatorial radius for a single star.
     double massRatio = 1;    // Secondary / primary for a binary.
     double contact = 0;      // Zero uses independent fills, positive shares the envelope.
+    double flowTolerance =
+        .025;    // Resolved detached velocity/force residuals in dynamical units.
     double relaxation = 0.6;
     double tolerance = 1.e-5;    // Relative unrelaxed mass defect.
     int maxIterations = 400;
@@ -39,9 +43,9 @@ struct Parameters {
     void serialize(auto& ar, unsigned) {
         for (auto& s : star)
             ar & s.index & s.coreIndex & s.interface & s.densityJump & s.fill & s.mesaProfile &
-                s.mesaCoreRadius & s.mesaParticle & s.mesaMass;
-        ar & size & axisRatio & massRatio & contact & relaxation & tolerance & maxIterations &
-            binary & freeMassRatio;
+                s.mesaCoreRadius & s.mesaParticle & s.mesaRotation & s.mesaMass;
+        ar & size & axisRatio & massRatio & contact & flowTolerance & relaxation & tolerance &
+            maxIterations & binary & freeMassRatio;
     }
 };
 
@@ -77,7 +81,11 @@ struct Particle {
 
 struct Component {
     Structure eos;
-    Particle particle;    // Included in both mass and coreMass, excluded from gas cells.
+    std::shared_ptr<Flow const> flow;
+    double referenceSpin = 0, spin = 0;    // Gas angular momentum about the local axis.
+    double forceError = 0, fluxError = 0;
+    double unresolvedSpin = 0;    // Intrinsic spin assigned to an excised mass.
+    Particle particle;            // Included in both mass and coreMass, excluded from gas cells.
     double mass = 0, coreMass = 0, center = 0, constant = 0;
 };
 
@@ -118,12 +126,13 @@ struct Model {
     int component(int i) const {
         return star[1].mass > 0 && (i + 0.5 - width / 2) * spacing > l1.x;
     }
-    std::array<double, 3> velocity(double x, double y) const {
-        return {-omega * y, omega * (x - axis), 0};
-    }
+    // Inertial gas velocity. omega is the frame rate (zero for an isolated MESA rotator).
+    std::array<double, 3> velocity(double x, double y, double z = 0) const;
+    // B - |velocity in rotating frame|^2 / 2, for the gas at x,y,z.
+    double level(double x, double y, double z) const;
 };
 
-// Uniform, isolated, synchronously rotating Euler-Poisson equilibrium.
+// Uniform grid, isolated gravity. Synchronous rotation unless mesaRotation is enabled.
 // Optional initial density for free-q contact on the same or a doubled grid.
 // Throws on invalid data, unresolved geometry or failure to converge.
 Model solve(int width, double length, double totalMass, Parameters const& parameters = {},

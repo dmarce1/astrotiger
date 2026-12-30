@@ -32,13 +32,29 @@ struct EulerIO {
     static void checkNode(Gas const &u) {
         double const rho = u.getDensity();
         double const energy = u.getEnergy();
+        double const scaledDensity = std::min(1., rho);
         if (!u.sanityCheck() || !std::isnormal(rho) ||
-            energy > std::min(1., rho) * (std::numeric_limits<double>::max() / 4))
+            energy > scaledDensity * (std::numeric_limits<double>::max() / 4))
             throw std::runtime_error("Invalid nodal checkpoint state");
         double const bound = std::sqrt(rho) * std::sqrt(energy);
         if (0.5 * std::max(std::abs(u[0]), std::abs(u[1])) > bound)
             throw std::runtime_error("Invalid nodal checkpoint state");
         Grid::check(u);
+        // Only the active dual-energy branch evaluates tau^gamma. Bound
+        // gamma*p and gamma*p/rho before the first CFL vote. Leave room
+        // for rounding of pow, the reciprocal and the products.
+        static_assert(Gas::kGamma <= 2 && Gas::kGamma * Gas::kGammaMinusOne >= 1);
+        constexpr double margin = 1 - 8 * std::numeric_limits<double>::epsilon();
+        constexpr double limit = std::numeric_limits<double>::max() * margin /
+            (Gas::kGamma * Gas::kGammaMinusOne);
+        double const tau = u.getTau();
+        // For m = scaledDensity in (0,1], m sqrt(limit) <= sqrt(m limit).
+        // Below this lower threshold even tau squared fits the budget.
+        if (tau > scaledDensity * std::sqrt(limit) && u.useTau(u.energyResidual(1 / rho))) {
+            // The half power cannot overflow, even for a malformed tracer.
+            if (std::pow(tau, 0.5 * Gas::kGamma) > std::sqrt(scaledDensity * limit))
+                throw std::runtime_error("Invalid nodal checkpoint tracer pressure");
+        }
     }
 
     // Reuse the idle stage buffer for the five Silo zone averages and coordinates.

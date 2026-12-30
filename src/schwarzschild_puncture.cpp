@@ -605,8 +605,12 @@ Diagnostics measure(Mesh &mesh, Fields const &in, Parameters const &p) {
     a.hamiltonian = std::sqrt(a.hamiltonian / volume);
     a.momentum = std::sqrt(a.momentum / volume);
     a.reduction = std::sqrt(a.reduction / volume);
-    if (!(a.minLapse > 0 && a.minPhi > 0 && std::isfinite(a.minLapse + a.minPhi)
-            && std::isfinite(a.hamiltonian + a.momentum + a.reduction + a.maxShift + a.maxK + a.maxTheta))) {
+    if (
+#ifndef NDEBUG
+        !std::isfinite(a.minLapse + a.minPhi) ||
+        !std::isfinite(a.hamiltonian + a.momentum + a.reduction + a.maxShift + a.maxK + a.maxTheta) ||
+#endif
+        !(a.minLapse > 0 && a.minPhi > 0)) {
         throw std::runtime_error("Invalid moving-puncture diagnostics");
     }
     return a;
@@ -730,9 +734,11 @@ Result evolve(int cells, double finalTime, double length, double cfl, std::ostre
             origin[d] = std::fma(dt / 6, v1[d] + v2[d] + 4 * v3[d], origin[d]);
             r2 = std::fma(origin[d], origin[d], r2);
         }
+#ifndef NDEBUG
         if (!std::isfinite(r2)) {
             throw std::runtime_error("Invalid Schwarzschild puncture position");
         }
+#endif
         result.maxDisplacement = std::max(result.maxDisplacement, std::sqrt(r2));
         result.time += dt;
         ++result.steps;

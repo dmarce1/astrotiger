@@ -44,7 +44,16 @@ void finish(Pair scale, std::span<double const> trial, Vec const& u) {
                             force[t] -= w * dx / r2;
                     }
                 }
-                model.kinetic += .5 * dm * v2;
+                auto& component = model.star[s];
+                if (auto const& flow = component.flow) {
+                    auto const u = flow->relative(x(i), x(j), x(k), model.omega);
+                    double const vx = u[0] - model.omega * x(j),
+                                 vy = u[1] + model.omega * (x(i) - model.axis);
+                    model.kinetic += .5 * dm * (vx * vx + vy * vy + u[2] * u[2]);
+                    double const dx = x(i) - flow->origin;
+                    component.spin += dm * (dx * (u[1] + model.omega * dx) - x(j) * vx);
+                } else
+                    model.kinetic += .5 * dm * v2;
                 auto const pr = profile(u, i, j, k, e);
                 double const H = u[index(i, j, k)] * unit();
                 bool const isCore = e.coreIndex && H > e.interfaceH;
@@ -86,7 +95,7 @@ void finish(Pair scale, std::span<double const> trial, Vec const& u) {
         // A surface root beyond the corotation barrier would cut
         // off an unbound equatorial layer.
         double const slope = (singlePotential(size + .5 * h) - singlePotential(size - .5 * h)) / h;
-        if (!(slope > square(model.omega) * size))
+        if (!(slope > square(model.velocity(size, 0)[1]) / size))
             throw std::runtime_error("SCF star exceeds the mass-shedding limit");
     } else if (mirror) {
         model.star[1] = model.star[0];
@@ -103,6 +112,7 @@ void finish(Pair scale, std::span<double const> trial, Vec const& u) {
         if (!positive(a.mass))
             throw std::runtime_error("Invalid SCF component mass");
         a.center /= a.mass;
+        checkFlow(s);
         if (a.eos.coreIndex && !(a.coreMass > 0 && a.coreMass < a.mass))
             throw std::runtime_error("SCF core or envelope is unresolved");
     }

@@ -27,6 +27,8 @@ OXYGEN_IONS = tuple(f"equilibrium_{label}_plus_fraction" for label in ("co", "oh
 D_OXYGEN_IONS = tuple(f"equilibrium_{label}_plus_fraction" for label in
                       ("od", "hdo", "d2o", "h2do", "hd2o", "d3o"))
 FORMYL = ("equilibrium_hco_plus_fraction", "equilibrium_dco_plus_fraction")
+CARBON = ("equilibrium_ch_fraction", "equilibrium_cd_fraction",
+          "equilibrium_ch_plus_fraction", "equilibrium_cd_plus_fraction")
 ISOFORMYL = ("equilibrium_hoc_plus_fraction", "equilibrium_doc_plus_fraction")
 D_OXYGEN = ("equilibrium_od_fraction", "equilibrium_hdo_fraction", "equilibrium_d2o_fraction")
 # The two Sod fronts coincide with stripe boundaries at x = 1/4 and 3/4.
@@ -338,6 +340,8 @@ def check_deuterium_ions(driver, root):
 def check_hydrides(driver, root, partner):
     if partner == "He":
         flag, mass, charge, fields, tag = "sahaHeliumHydrides", 4.0026, 2, HYDRIDES, -10
+    elif partner == "C":
+        flag, mass, charge, fields, tag = "sahaCarbonHydrides", 12.011, 6, CARBON, -519
     else:
         flag, mass, charge, fields, tag = "sahaLithiumHydrides", 6.94, 3, LI_HYDRIDES, -13
     labels = f"H,{partner},{partner}H+,{partner}D+"
@@ -386,7 +390,7 @@ def check_hydrides(driver, root, partner):
             if not (np.all(values >= 0) and np.any(values > 0)):
                 raise AssertionError(f"Missing {name} on restart")
             np.testing.assert_array_equal(values[(isotope == 0) | (available == 0)], 0.)
-            used += values * (nh + nd)
+            used += values * (available if partner == "C" else nh + nd)
         if np.any(used_h > nh + 1.e-12) or np.any(used_d > nd + 1.e-12):
             raise AssertionError("Hydrides exceed local isotope inventory")
         if np.any(used_h + used_d > available + 1.e-12):
@@ -559,6 +563,8 @@ def check_formyl(driver, root, iso=False):
                 f"--hydro.composition={labels}")[-1]
     with h5py.File(fixed.with_suffix("").with_suffix(".silo"), "r") as a, \
             h5py.File(local.with_suffix("").with_suffix(".silo"), "r") as b:
+        if any(name in b for name in CARBON):
+            raise AssertionError("Carbon hydrides unexpectedly enabled")
         if not iso and any(name in b for name in ISOFORMYL):
             raise AssertionError("Isoformyl ions unexpectedly enabled")
         for name in (*FORMYL, *extra, *OXYGEN, FIELD, H2, HD, D2):
@@ -619,6 +625,8 @@ def check_distributed(args, root, mode):
     if mode == "hydrides":
         # Two hydride stripes around pure helium, each occupying a third of the box.
         cases = (("HeH+,He,HeD+", [25 / 96, 1 / 24, 25 / 96]),)
+    if mode == "carbon":
+        cases = (("CH,CO,CD+", [25 / 96, 1 / 24, 25 / 96]),)
     if mode == "lithium":
         cases = (("LiH,He,LiD+", [25 / 96, 1 / 24, 25 / 96]),)
     if mode == "oxygen":
@@ -639,7 +647,9 @@ def check_distributed(args, root, mode):
                    "--amr.layout=octree", "--amr.levels=1", "--amr.subcycle=true",
                    "--output.interval=0", "--checkpoint.interval=1"]
         restart = mode == "saha" and len(masses) > 1
-        if mode in ("oxygen", "hdo", "oxygen_ions", "heavy_ions", "formyl", "isoformyl"):
+        if mode in ("oxygen", "hdo", "oxygen_ions", "heavy_ions", "formyl", "isoformyl", "carbon"):
+            if mode == "carbon":
+                options.append("--hydro.sahaCarbonHydrides=true")
             if mode == "isoformyl":
                 options.append("--hydro.sahaIsoformylIons=true")
             if mode in ("formyl", "isoformyl"):
@@ -710,7 +720,7 @@ if __name__ == "__main__":
         check_deuterium(args.driver, root)
         check_ions(args.driver, root)
         check_deuterium_ions(args.driver, root)
-        for partner in ("He", "Li"):
+        for partner in ("He", "Li", "C"):
             check_hydrides(args.driver, root, partner)
         check_oxygen(args.driver, root)
         check_deuterated_oxygen(args.driver, root)
@@ -720,5 +730,5 @@ if __name__ == "__main__":
         check_formyl(args.driver, root, iso=True)
         if args.launcher:
             for mode in ("full", "saha", "h2", "hd", "ions", "dions", "hydrides", "lithium",
-                         "oxygen", "hdo", "oxygen_ions", "heavy_ions", "formyl", "isoformyl"):
+                         "oxygen", "hdo", "oxygen_ions", "heavy_ions", "formyl", "isoformyl", "carbon"):
                 check_distributed(args, root, mode)

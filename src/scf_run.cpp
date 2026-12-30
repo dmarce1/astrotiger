@@ -1,3 +1,4 @@
+#include <array>
 #include <cstddef>
 #include <cstdio>
 #include <fstream>
@@ -26,14 +27,15 @@ namespace {
             int const s = model.component(i);
             double const fraction = model.primaryFraction(i);
             for (int j = 0; j < n; ++j) {
-                auto const v = model.velocity(pos(i), pos(j));
                 for (int k = 0; k < n; ++k) {
                     double const rho = model.density[cell++];
                     auto const state = model.state(i, j, k);
+                    auto const v =
+                        rho ? model.velocity(pos(i), pos(j), pos(k)) : std::array<double, 3>{};
                     out << pos(i) << ',' << pos(j) << ',' << pos(k) << ',' << rho << ','
-                        << state.pressure << ',' << state.enthalpy << ',' << (rho ? v[0] : 0) << ','
-                        << (rho ? v[1] : 0) << ",0," << (rho ? s + 1 : 0) << ',' << state.core
-                        << ',' << (rho ? fraction : 0) << '\n';
+                        << state.pressure << ',' << state.enthalpy << ',' << v[0] << ',' << v[1]
+                        << ',' << v[2] << ',' << (rho ? s + 1 : 0) << ',' << state.core << ','
+                        << (rho ? fraction : 0) << '\n';
                 }
             }
         }
@@ -46,9 +48,9 @@ namespace {
             auto const& pt = model.star[s].particle;
             if (!pt.mass)
                 continue;
-            auto const v = model.velocity(pt.x, 0);
-            out << s + 1 << ',' << pt.mass << ',' << pt.softening << ',' << pt.x << ",0,0,0,"
-                << v[1] << ",0," << pt.acceleration << '\n';
+            double const vy = model.omega * (pt.x - model.axis);
+            out << s + 1 << ',' << pt.mass << ',' << pt.softening << ',' << pt.x << ",0,0,0," << vy
+                << ",0," << pt.acceleration << '\n';
         }
         out.close();
     }
@@ -87,8 +89,12 @@ void runScf(Options const& options) {
             std::printf("star=%d particle_mass=%.12g particle_softening=%.12g particle_x=%.12g "
                         "particle_vy=%.12g particle_ax_rotating=%.12g gas_mass=%.12g "
                         "gravitational_virial=%.12g\n",
-                s + 1, pt.mass, pt.softening, pt.x, model.velocity(pt.x, 0)[1], pt.acceleration,
-                a.mass - pt.mass, model.virial);
+                s + 1, pt.mass, pt.softening, pt.x, model.omega * (pt.x - model.axis),
+                pt.acceleration, a.mass - pt.mass, model.virial);
+        if (a.flow)
+            std::printf("star=%d mesa_reference_spin=%.12g gas_spin=%.12g excised_spin=%.12g "
+                        "flow_force=%.9g flow_divergence=%.9g\n",
+                s + 1, a.referenceSpin, a.spin, a.unresolvedSpin, a.forceError, a.fluxError);
         if (a.eos.mesa)
             std::printf("star=%d mesa_profile=%s mesa_core_radius=%.12g "
                         "mesa_density_scale=%.12g mesa_enthalpy_scale=%.12g\n",

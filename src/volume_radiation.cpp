@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "amr_volume_m1_run.hpp"
+#include "amr_volume_optical_run.hpp"
 #include "amr_volume_sphere_run.hpp"
 #include "euler_state.hpp"
 #include "m2_transport.hpp"
@@ -519,6 +520,44 @@ void runP2(Run const &run, std::string_view name, int rank) {
 }
 
 template <class U>
+void adaptiveOptical(Run const& run, std::string_view name) {
+    auto const& options = getOptions();
+    auto const& a = options.amr;
+    auto const& mode = options.run.mode;
+    bool const crossing = name == "crossing_beams";
+    if (run.order != 1 || run.integrator != "rk" || !run.restart.empty() ||
+        (!mode.empty() && !(crossing && mode == "one_beam")) ||
+        (a.layout != "patch" && a.layout != "octree") || a.levels != 1 || a.ratio != 2 ||
+        a.regridInterval || a.batchCycles || a.subcycle || a.regridByFineStep ||
+        a.partition != AmrPartition::level || (!a.distributed && amr::distributed::sites() > 1))
+        throw std::invalid_argument("Expected fixed Cartesian optical FV1 AMR with one 2:1 level");
+
+    double const ratio = options.radiation.clightRsla;
+    auto const problem = crossing ? optical::Case::crossing :
+        name == "single_shadow" ? optical::Case::single : optical::Case::pair;
+    optical::Job const job{run.width, a.blockSize, a.layout == "octree", mode == "one_beam",
+        a.threshold, ratio, run.finalTime, run.output ? run.outputEvery : 0,
+        run.output && run.movieSlice, run.output && !run.movieSlice, problem};
+    AmrOptics<U> const optics(name, mode, run.width);
+    auto const& box = optics.box;
+    long long steps = 0;
+    auto const summary = optical::launch<U>(job, [&](auto const& rows, long long step, double t, bool final) {
+        snapshot(run, box, rows, step, t, 1, final);
+        if (final) {
+            auto const& [xl, xh, yl, yh, absorbed, underflow] = rows.budget;
+            long double const net = xl + xh + yl + yh - absorbed - underflow;
+            double const dv = box.h[0] * box.h[1] * box.h[2];
+            finish(run, box, rows, step, 0, net / dv, ratio, optics.origin);
+            std::printf("initial_integral=0 boundary_xlo=%.17g boundary_xhi=%.17g "
+                "boundary_ylo=%.17g boundary_yhi=%.17g absorbed_integral=%.17g underflow_integral=%.17g\n",
+                double(xl), double(xh), double(yl), double(yh), double(absorbed), double(underflow));
+            steps = step;
+        }
+    });
+    summary.print(steps, adaptive_m1::momentOrder<U>);
+}
+
+template <class U>
 void adaptiveSphere(Run const& run) {
     auto const& options = getOptions();
     auto const& a = options.amr;
@@ -670,6 +709,14 @@ void adaptiveMoments(Run const& run, std::string_view name) {
 void runVolumeRadiation(Run const& run) {
     auto const name = run.name.substr(0, run.name.size() - 6);
     if (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree") {
+        if (name == "crossing_beams" || name == "single_shadow" || name == "double_shadow") {
+            if (run.name.ends_with("_m1")) return volume::adaptiveOptical<volume::M1>(run, name);
+            if (run.name.ends_with("_m2")) return volume::adaptiveOptical<volume::M2>(run, name);
+            if (run.name.ends_with("_m3")) return volume::adaptiveOptical<volume::M3>(run, name);
+            if (run.name.ends_with("_m4") && name != "single_shadow")
+                return volume::adaptiveOptical<volume::M4>(run, name);
+            throw std::invalid_argument("Unsupported adaptive Cartesian optical order");
+        }
         if (run.name == "emitting_sphere_3d_m1" || run.name == "equilibrium_sphere_3d_m1" ||
             run.name == "ensman_heating_3d_m1" || run.name == "ensman_cooling_3d_m1" ||
             run.name == "point_source_3d_m1" || run.name == "line_source_3d_m1")

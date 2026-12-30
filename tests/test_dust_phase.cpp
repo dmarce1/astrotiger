@@ -4,6 +4,7 @@
 #include <exception>
 #include <limits>
 #include <numbers>
+#include <numeric>
 #include <span>
 #include <stdexcept>
 #include <vector>
@@ -346,3 +347,5 @@ TEST(DustPhase, IndependentGasDustAndRadiationMeshes) {
 }
 
 }    // namespace
+
+#include "test_dust_phase_mixture.ipp"

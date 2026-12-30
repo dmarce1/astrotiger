@@ -16,6 +16,7 @@
 #include "scf.hpp"
 #include "scf_cells.hpp"
 #include "scf_particle.hpp"
+#include "scf_spin.hpp"
 
 namespace scf {
 
@@ -29,6 +30,7 @@ class MesaProfile {
     std::vector<Zone> table;
     double rhoUnit, hUnit;
     bool replaceCore;
+    detail::SpinLaw rotation;
     double particleFraction = 0;
     std::vector<double> seedCore;
 
@@ -56,11 +58,15 @@ class MesaProfile {
     struct Scales {
         double mass = 0;
         bool cm = false;
+        int j = -1, omega = -1, speed = -1, inertia = -1, weight = -1;
+        bool faceWeight = false, masses = false;
+        std::vector<detail::SpinFace> spin;
     };
 
     Scales read(Star const& star) {
         auto const& file = star.mesaProfile;
-        Scales scales{star.mesaMass};
+        Scales scales{};
+        scales.mass = star.mesaMass;
         std::ifstream input(file);
         if (!input)
             throw std::invalid_argument("Cannot open MESA profile " + file);
@@ -92,11 +98,31 @@ class MesaProfile {
                 if (!named && table.empty()) {
                     bool zone = false;
                     rho = pressure = radius = mass = {};
+                    scales.j = scales.omega = scales.speed = scales.inertia = scales.weight = -1;
+                    scales.faceWeight = false;
                     int i = 0;
                     do {
                         for (char& c : word)
                             c = char(std::tolower(static_cast<unsigned char>(c)));
-                        if (star.mesaParticle && !scales.mass) {
+                        if (star.mesaRotation) {
+                            if (word == "j_rot")
+                                scales.j = i;
+                            if (word == "omega")
+                                scales.omega = i;
+                            if (word == "i_rot")
+                                scales.inertia = i;
+                            if (word == "v_rot")
+                                scales.speed = i;
+                            if (word == "dm_bar") {
+                                scales.weight = i;
+                                scales.faceWeight = true;
+                            }
+                            if (word == "dm" && !scales.faceWeight)
+                                scales.weight = i;
+                            if (word == "mass")
+                                mass = {i, false};
+                        }
+                        if ((star.mesaParticle || star.mesaRotation) && !scales.mass) {
                             if (word == "star_mass")
                                 metadata = i;
                             if (word == "mass")
@@ -136,17 +162,31 @@ class MesaProfile {
                     pressure = {3, true};
                     radius = {4, true};
                     scales.cm = true;
+                    if (star.mesaRotation)
+                        scales.speed = 5;
                     fields.clear();
                     fields.seekg(0);
                     fields >> word;
                 }
                 Zone z{};
+                detail::SpinFace spin{};
+                if (star.mesaRotation && std::max({scales.j, scales.omega, scales.speed}) < 0)
+                    throw std::invalid_argument("mesaRotation needs j_rot, omega or v_rot");
                 double zoneMass = 0;
                 int const last =
-                    std::max({rho.position, pressure.position, radius.position, mass.position});
+                    std::max({rho.position, pressure.position, radius.position, mass.position,
+                        scales.j, scales.omega, scales.speed, scales.inertia, scales.weight});
                 for (int i = 0; i <= last; ++i) {
                     if (i && !(fields >> word))
                         throw std::invalid_argument("missing zone data");
+                    if (i == scales.j)
+                        spin.j = number(word, false);
+                    if (i == scales.inertia)
+                        spin.inertia = number(word, false);
+                    if (i == scales.weight)
+                        spin.weight = number(word, false);
+                    if (i == scales.omega || (scales.omega < 0 && i == scales.speed))
+                        spin.omega = number(word, false);
                     if (i == rho.position)
                         z.rho = number(word, rho.log);
                     if (i == pressure.position)
@@ -159,7 +199,15 @@ class MesaProfile {
                 if (!(z.rho > 0 && z.pressure > 0 && z.radius >= 0))
                     throw std::invalid_argument(
                         "expected positive density and pressure and nonnegative radius");
-                if (mass.position >= 0 && z.radius > surface) {
+                if (star.mesaRotation) {
+                    spin.radius = z.radius * (scales.cm ? 1. : 6.957e10);
+                    spin.rho = z.rho;
+                    spin.mass = zoneMass;
+                    scales.masses = mass.position >= 0;
+                    scales.spin.push_back(spin);
+                }
+                if (mass.position >= 0 && z.radius > surface && !star.mesaMass &&
+                    (surface >= 0 || !scales.mass)) {
                     surface = z.radius;
                     scales.mass = zoneMass;
                 }
@@ -203,9 +251,11 @@ class MesaProfile {
 public:
     explicit MesaProfile(Star const& star)
       : replaceCore(star.mesaCoreRadius > 0) {
-        auto const scales = read(star);
-        if (table.front().radius < table.back().radius)
+        auto scales = read(star);
+        if (table.front().radius < table.back().radius) {
             std::reverse(table.begin(), table.end());
+            std::reverse(scales.spin.begin(), scales.spin.end());
+        }
         auto fail = [&](std::string const& why) {
             throw std::invalid_argument(star.mesaProfile + ": " + why);
         };
@@ -266,6 +316,10 @@ public:
             }
             rhoUnit = b.rho * std::pow(1 + (hUnit - b.h) / hc, 3);
         }
+        if (star.mesaRotation)
+            rotation.build(scales.spin, scales.mass * 1.98847e33, scales.spin.front().radius,
+                particleFraction, scales.j >= 0, scales.omega < 0, scales.inertia >= 0,
+                scales.weight >= 0, scales.masses);
         if (!(rhoUnit > 0 && std::isfinite(rhoUnit)))
             fail("invalid density scale");
         for (auto& z : table) {
@@ -277,6 +331,9 @@ public:
         }
     }
 
+    detail::SpinLaw const& spin() const {
+        return rotation;
+    }
     double particleMassFraction() const {
         return particleFraction;
     }

@@ -364,7 +364,9 @@ void checkMolecularResponse(Hydro h) {
                      &SahaState::odPlusFraction, &SahaState::hdoPlusFraction, &SahaState::d2oPlusFraction,
                      &SahaState::h2doPlusFraction, &SahaState::hd2oPlusFraction, &SahaState::d3oPlusFraction,
                      &SahaState::hcoPlusFraction, &SahaState::dcoPlusFraction,
-                     &SahaState::hocPlusFraction, &SahaState::docPlusFraction})
+                     &SahaState::hocPlusFraction, &SahaState::docPlusFraction,
+                     &SahaState::chFraction, &SahaState::cdFraction,
+                     &SahaState::chPlusFraction, &SahaState::cdPlusFraction})
                 EXPECT_NEAR(recovered.*member, s.*member, 1.e-9 * (s.*member));
         }
         if (t < 2000)
@@ -988,5 +990,6 @@ TEST_F(HelmholtzLocalSaha, MolecularHydrogenDependsOnNucleiAndThermalState) {
 }
 
 #include "saha_oxygen.ipp"
+#include "saha_carbon.ipp"
 
 }    // namespace

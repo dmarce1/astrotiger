@@ -169,6 +169,7 @@ struct Options {
         bool sahaDeuteratedOxygenIons = false;    // OD+, HDO+, D2O+, H2DO+, HD2O+ and D3O+.
         bool sahaFormylIons = false;    // HCO+ and DCO+.
         bool sahaIsoformylIons = false;    // HOC+ and DOC+.
+        bool sahaCarbonHydrides = false;    // CH, CD and their singly charged ions.
         chemistry::Composition::Ionization sahaProjection;
         void useLocalSaha() {
             if (composition.empty())
@@ -313,7 +314,7 @@ struct Options {
         ar & hydro.sahaOxygenIons;
         ar & hydro.sahaDeuteratedOxygenIons;
         ar & hydro.sahaFormylIons;
-        ar & hydro.sahaIsoformylIons;
+        ar & hydro.sahaIsoformylIons & hydro.sahaCarbonHydrides;
         if constexpr (requires { ar >> hydro.localSaha; }) {
             if (hydro.localSaha)
                 hydro.useLocalSaha();

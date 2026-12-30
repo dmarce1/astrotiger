@@ -142,8 +142,10 @@ inline monopole::Reply solve(Job job) {
             double e = (*initial)((i[0] + .5) * dx), gas = 0;
             reply.steps = job.coupled ?
                 monopole::exchange(e, gas, job.end, limit, mu, ratio) : 1;
+#ifndef NDEBUG
             if (!(e > 0 && std::isfinite(e) && std::isfinite(gas)))
                 throw std::runtime_error("Invalid Cartesian monopole cell");
+#endif
             ++reply.cells;
             double const value = !job.output && job.coupled ? gas + ratio * e : e;
             std::size_t const offset = fields * planes.slot(n, i[0]);

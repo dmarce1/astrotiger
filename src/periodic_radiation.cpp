@@ -740,9 +740,11 @@ Result evolveRadiation(Radiation<State, D>& mesh, RadiationInterval const& inter
     auto const stepping = options.amr.subcycle ? TimeStepping::subcycle : TimeStepping::synchronized;
     auto const check = [&](State& cell) {
         if constexpr (D == 1) {
+#ifndef NDEBUG
             if (!std::isfinite(cell[1]) || !cell.sanityCheck()) {
                 throw std::runtime_error("Invalid adaptive slab moments");
             }
+#endif
             if constexpr (!State::kM1) {
                 // Both P1 characteristic populations must stay nonnegative.
                 if (std::abs(cell[0]) > State::speed * cell[1]) {

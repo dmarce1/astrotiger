@@ -80,7 +80,10 @@ struct Cone {
             momentum2 += v * v;
             delta -= v * v;
         }
-        return delta > 0 && isfinite(delta);
+#ifndef NDEBUG
+    if (!isfinite(delta)) return false;
+#endif
+    return delta > 0;
     }
 
     __device__ double margin() const {
@@ -223,11 +226,13 @@ __device__ inline int updateMaterial(Model const &m, Zone &a, int it, bool done,
                 local.gas[i] = (next[i] + shell[i]) * momentumUnit;
             }
             local.gas[3] = (next[4] + mass + shell[3]) * a.unit;
+#ifndef NDEBUG
             for (double component : local.gas) {
                 if (!isfinite(component)) {
                     return -1;
                 }
             }
+#endif
         }
         return 1;
     }

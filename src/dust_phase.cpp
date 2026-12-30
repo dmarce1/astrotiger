@@ -4,10 +4,12 @@
 #include <cstddef>
 #include <limits>
 #include <numbers>
+#include <span>
 #include <stdexcept>
 #include <vector>
 
 #include "dust_phase.hpp"
+#include "dust_phase_mixture.hpp"
 #include "dust_phase_newton.hpp"
 
 namespace dust {
@@ -443,3 +445,5 @@ void PhaseSystem::solve(double dt) {
 }
 
 }    // namespace dust
+
+#include "dust_phase_mixture.ipp"

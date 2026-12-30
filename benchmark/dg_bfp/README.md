@@ -1,6 +1,6 @@
 # Fused block floating point volume kernels
 
-This standalone experiment evaluates order 3 total-degree DG in two and three dimensions. It leaves OctoII's solver defaults unchanged. The BFP library is an optional Git submodule.
+This standalone experiment evaluates order 3 total-degree DG in two and three dimensions. It leaves OctoII's solver defaults unchanged. The benchmark links OctoII’s [header-only BFP library](../../bfp/README.md).
 
 ## Build and run
 
@@ -9,7 +9,6 @@ Use Linux with GCC 13 or newer, libstdc++ experimental SIMD, Boost.Multiprecisio
 From the OctoII root, after reserving a physical core and its sibling, set `cpu` to the logical CPU on which to run.
 
 ```sh
-git submodule update --init -- third_party/bfp
 export TMPDIR=/var/tmp
 build=$(mktemp -d /var/tmp/octoII_dg_bfp.XXXXXXXX)
 cmake -S benchmark/dg_bfp -B "$build" -DCMAKE_BUILD_TYPE=Release
@@ -92,6 +91,24 @@ When the high part still needs a right shift after cancellation, the kernel uses
 The tests cover hand-derived cases, 960 seeded original dots, 1,280 seeded pairs of mirrored rows, 320 seeded direct projections, 1,280 seeded specialized projections and 512 seeded squares. Additional cases cover shift and square thresholds, the half tie, mixed matched and unmatched pairs, cancellation and exponent boundaries. Streamed tests add 320 seeded pairs of flux rows, 64 in-place volumes with reused scratch and signed threshold cases with fractional remainders. They verify scalar contraction order against OctoII and compare every output mantissa and exponent of all fused methods with the exact path.
 
 [Kohl, McCormick and Tamstorf](https://arxiv.org/abs/2307.00124) study BFP matrix-vector products with controlled intermediate precision. [De Dinechin et al., section 4.3](https://www.cl.cam.ac.uk/research/srg/han/ACS-P35/readinglist/when-floating-point-is-better-on-fpga-DINECHIN-2007.pdf#page=8) discuss exact accumulation of products. [Neal](https://arxiv.org/abs/1505.05571) uses overlapping integer chunks to defer carries. These short DG rows typically need only two chunks per SIMD lane.
+
+## Paired double unpacking
+
+The separate storage comparison ports [BFP's two-block loop](../../bfp/bench/cpu_field.hpp) to the DG volume kernel. The imported headers from 98a5e133 are identical to those at 87bab9f3. [The upstream results](../../bfp/docs/unpack/README.md) measure conversion alone. Unrolling can expose independent memory operations and increase register pressure, as described in [MIT-LCS-TR-938](https://publications.csail.mit.edu/lcs/pubs/pdf/MIT-LCS-TR-938.pdf#page=2). Here both timings include unpacking, native double SIMD, and output packing.
+
+The original `storage` control unpacks one block per mode. The `storage_pair` path reads two adjacent blocks of the same mode into separate halves of a 64-double row. Each load uses the stored exponent of that block. The second block reuses the output scratch only after the first is packed. A final unpaired block uses the one-block code. Decoded input scratch grows from 1,536 to 3,072 bytes in 2D and from 2,560 to 5,120 bytes in 3D. Output scratch is unchanged. The integer methods and the default nine-method timing run are unchanged.
+
+After building as above, run the focused comparison on a reserved core.
+
+```sh
+taskset -c "$cpu" "$build/dg_bfp" --check-storage
+for run in 1 2 3; do
+    taskset -c "$cpu" "$build/dg_bfp" --time-storage > "$build/storage$run.csv"
+done
+python3 benchmark/dg_bfp/summarize_storage.py "$build"/storage[123].csv
+```
+
+The storage test compares every output mantissa and exponent for 0, 1, 2, 3, 4, 5, 7, 31, 127, 128, 129 and 2,048 blocks. It repeats the check with alternating signs, widely separated exponents and zero blocks. The unit of a tail is a complete 32-cell block. The benchmark runs both methods on the same arrays and alternates which runs first each round. Each sample uses the warm-up and batch protocol below. The 32- and 96-cell cases exercise the tail alone and after a pair. Each pass includes 36 pairs at 4,096 cells and 24 at every other size. The summary pools samples across the supplied files. A positive change_pct means the paired version took more time. The paired median change uses the individual same-round ratios.
 
 ## Timing protocol
 

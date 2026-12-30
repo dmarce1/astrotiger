@@ -43,7 +43,7 @@ void checkBalance(scf::Model const& model, scf::Parameters const& p,
             continue;
         sum[s] = core[s] = pt.mass;
         moment[s] = pt.mass * pt.x;
-        double const vy = model.velocity(pt.x, 0)[1];
+        double const vy = model.omega * (pt.x - model.axis);
         kinetic += .5 * pt.mass * vy * vy;
         acc[s] = model.omega * vy;
         auto const& other = model.star[1 - s].particle;
@@ -57,27 +57,27 @@ void checkBalance(scf::Model const& model, scf::Parameters const& p,
     auto const x = [&](int i) { return (i + 0.5 - n / 2) * h; };
     std::size_t cell = 0;
     for (int i = 0; i < n; ++i) {
-        int const s = model.component(i);
         double const stop =
             p.binary ? std::clamp(model.l1.x, x(i) - .5 * h, x(i) + .5 * h) : x(i) + .5 * h;
         double const l = (stop - (x(i) - .5 * h)) / h;
         EXPECT_NEAR(model.primaryFraction(i), l, 1.e-13);
-        auto const& a = model.star[s];
         for (int j = 0; j < n; ++j) {
-            auto const v = model.velocity(x(i), x(j));
             for (int k = 0; k < n; ++k) {
                 double const rho = model.density[cell++];
                 if (!rho)
                     continue;
                 ASSERT_TRUE(rho > 0 && std::isfinite(rho));
                 ASSERT_GT(std::min({i, j, k, n - i - 1, n - j - 1, n - k - 1}), 0);
+                auto const v = model.velocity(x(i), x(j), x(k));
                 auto const state = model.state(i, j, k);
                 double const h0 = state.enthalpy;
                 ASSERT_GT(state.pressure, 0.);
                 pressure += state.pressure * dv;
                 double const gas = gravity.potential(i, j, k), dmGas = rho * dv;
-                double const T = .5 * (v[0] * v[0] + v[1] * v[1]);
-                double phi = gas - T;
+                double const T = .5 * (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+                double phi = gas -
+                    .5 * model.omega * model.omega *
+                        ((x(i) - model.axis) * (x(i) - model.axis) + x(j) * x(j));
                 kinetic += dmGas * T;
                 binding += .5 * dmGas * gas;
                 virial += .5 * dmGas * gas;
@@ -100,7 +100,7 @@ void checkBalance(scf::Model const& model, scf::Parameters const& p,
                     if (state.core)
                         core[side] += dm;
                 }
-                residual += rho * std::abs(h0 + phi - a.constant);
+                residual += rho * std::abs(h0 + phi - model.level(x(i), x(j), x(k)));
                 norm += rho * h0;
             }
         }
@@ -110,7 +110,8 @@ void checkBalance(scf::Model const& model, scf::Parameters const& p,
     EXPECT_LT(model.virialError, virialLimit);
     EXPECT_NEAR(pressure, model.pressureIntegral, 2.e-12);
     EXPECT_LT(model.binding, 0);
-    if (p.star[0].mesaParticle || p.star[1].mesaParticle) {
+    if (model.star[0].flow || model.star[1].flow || p.star[0].mesaParticle ||
+        p.star[1].mesaParticle) {
         EXPECT_NEAR(model.kinetic, kinetic, 1.e-11);
         EXPECT_NEAR(model.binding / binding, 1., 5 * p.tolerance);
         EXPECT_NEAR(model.virial / virial, 1., 5 * p.tolerance);
@@ -162,10 +163,11 @@ void checkBalance(scf::Model const& model, scf::Parameters const& p,
 // Use private files to exercise the same parser and lifetime as the CLI.
 class MesaFile {
 public:
-    std::string const path = testing::TempDir() + "octoii_mesa_" + std::to_string(getpid()) + "_" +
-        testing::UnitTest::GetInstance()->current_test_info()->name() + ".data";
+    std::string const path;
 
-    explicit MesaFile(std::string const& data) {
+    explicit MesaFile(std::string const& data, std::string const& suffix = "")
+      : path(testing::TempDir() + "octoii_mesa_" + std::to_string(getpid()) + "_" +
+            testing::UnitTest::GetInstance()->current_test_info()->name() + suffix + ".data") {
         std::ofstream out(path, std::ios::out | std::ios::noreplace);
         out.exceptions(std::ios::badbit | std::ios::failbit);
         out << data;
@@ -216,11 +218,12 @@ constexpr double solarMass = 1.98847e33, solarRadius = 6.957e10;
 constexpr double Hunit = 6.67430e-8 * solarMass / solarRadius;
 constexpr double Dunit = solarMass / (solarRadius * solarRadius * solarRadius);
 constexpr double kR = 1.3;
-std::string loadedEnvelope(bool header = true, bool column = false) {
+std::string loadedEnvelope(bool header = true, bool column = false, bool spin = false) {
     std::ostringstream out;
     if (header)
         out << "model_number star_mass\n7 1D0\n";
-    out << "zone rho pressure " << (column ? "radius_cm mass" : "radius") << "\n"
+    out << "zone rho pressure " << (column ? "radius_cm mass" : "radius")
+        << (spin ? " i_rot omega dm_bar" : "") << "\n"
         << std::setprecision(17);
     for (int i = 64; i > 0; --i) {
         double const r = i / 64.;
@@ -230,9 +233,159 @@ std::string loadedEnvelope(bool header = true, bool column = false) {
             << r * (column ? solarRadius : 1.);
         if (column)
             out << ' ' << r * (h + std::cos(kR * (1 - r)));
+        if (spin)
+            out << ' ' << .6 * solarRadius * solarRadius * r * r << ' '
+                << -.04 * (1 - .25 * r * r) * std::sqrt(Hunit) / solarRadius << ' ' << rho * r * r;
         out << '\n';
     }
     return out.str();
+}
+
+// An n=1 sphere with a prescribed shellular spin, both supplied in CGS.
+// The exact face weights also give an independent check on total spin.
+std::string spinningProfile(double speed, double& mean, bool useJ = false) {
+    std::ostringstream out;
+    out << "star_mass\n1\nzone radius rho pressure dm_bar " << (useJ ? "j_rot" : "omega") << '\n'
+        << std::setprecision(17);
+    mean = 0;
+    double total = 0;
+    for (int i = 128; i > 0; --i) {
+        double const r = i / 128.;
+        double const d = std::max(1.e-10, std::sin(std::numbers::pi * r) / r);
+        double const dm = d * r * r;
+        double const w = speed * (1 - .5 * r * r);
+        double const j = (2. / 3) * w * r * r;
+        total += dm;
+        mean += dm * j;
+        out << 129 - i << ' ' << r << ' ' << d << ' ' << 1.e15 * d * d << ' ' << dm << ' '
+            << (useJ ? j * solarRadius * std::sqrt(Hunit) : w * std::sqrt(Hunit) / solarRadius)
+            << '\n';
+    }
+    mean /= total;
+    return out.str();
+}
+
+TEST(Scf, MesaRotationSingle) {
+    double mean;
+    MesaFile file(spinningProfile(.31, mean));
+    scf::Parameters p;
+    p.tolerance = 1.e-7;
+    p.star[0] = {.mesaProfile = file.path, .mesaRotation = true};
+    auto const model = scf::solve(32, 1, 1, p, field);
+    checkBalance(model, p);
+    auto const& a = model.star[0];
+    ASSERT_TRUE(a.flow);
+    EXPECT_NEAR(a.referenceSpin, mean * std::sqrt(p.size), 1.e-13);
+    EXPECT_NEAR(a.spin / a.referenceSpin, 1, 4 * p.tolerance);
+    double const wi = model.velocity(.05, 0)[1] / .05;
+    double const wo = model.velocity(.28, 0)[1] / .28;
+    EXPECT_GT(wi, 1.1 * wo);
+    EXPECT_GT(wo, 0.);
+    EXPECT_EQ(model.velocity(.05, 0, .1), model.velocity(.05, 0));
+    // d(centrifugal integral)/ds = v_phi^2/s.
+    for (double s : {.023, .082, .173, .269}) {
+        double const v = model.velocity(s, 0)[1];
+        double const derivative =
+            (model.level(s + 1.e-6, 0, 0) - model.level(s - 1.e-6, 0, 0)) / 2.e-6;
+        EXPECT_NEAR(derivative, v * v / s, 1.e-8);
+    }
+    p.axisRatio = .92;
+    EXPECT_THROW(scf::solve(32, 1, 1, p, field), std::invalid_argument);
+}
+
+TEST(Scf, MesaRotationDetached) {
+    std::array<double, 2> mean{};
+    MesaFile left(spinningProfile(.16, mean[0]));
+    MesaFile right(spinningProfile(.24, mean[1], true), "_secondary");
+    scf::Parameters p;
+    p.binary = true;
+    p.size = .35;
+    p.star[0] = {.fill = .9, .mesaProfile = left.path, .mesaRotation = true};
+    p.star[1] = {.fill = .9, .mesaProfile = right.path, .mesaRotation = true};
+    auto const m = scf::solve(64, 1, 1, p, field);
+    checkBalance(m, p);
+    ASSERT_FALSE(m.reflectedX);
+    for (int s = 0; s < 2; ++s) {
+        auto const& a = m.star[s];
+        ASSERT_TRUE(a.flow);
+        EXPECT_NEAR(a.referenceSpin, mean[s] * .5 * std::sqrt(.5 * .38 * p.size), 1.e-13);
+        EXPECT_NEAR(a.spin / a.referenceSpin, 1., .03);
+        EXPECT_LE(a.forceError, p.flowTolerance);
+        EXPECT_LE(a.fluxError, p.flowTolerance);
+        auto const v = m.velocity(a.center + .03, .04, .02);
+        auto const w = m.velocity(a.center + .03, .04, -.02);
+        EXPECT_DOUBLE_EQ(v[0], w[0]);
+        EXPECT_DOUBLE_EQ(v[1], w[1]);
+        EXPECT_DOUBLE_EQ(v[2], -w[2]);
+    }
+    EXPECT_GT(m.star[1].spin, 1.4 * m.star[0].spin);
+    // Independent check of weak continuity on the returned density,
+    // using a translation and the quadrupole potential x*y.
+    std::array<double, 2> translation{}, shear{}, spin{};
+    auto const x = [&](int i) { return (i + .5 - m.width / 2) * m.spacing; };
+    std::size_t cell = 0;
+    for (int i = 0; i < m.width; ++i) {
+        int const s = m.component(i);
+        double const dx = x(i) - m.star[s].center;
+        for (int j = 0; j < m.width; ++j)
+            for (int k = 0; k < m.width; ++k) {
+                double const rho = m.density[cell++];
+                if (!rho)
+                    continue;
+                double const dm = rho * m.spacing * m.spacing * m.spacing;
+                auto const v = m.velocity(x(i), x(j), x(k));
+                double const ux = v[0] + m.omega * x(j), uy = v[1] - m.omega * (x(i) - m.axis);
+                translation[s] += dm * uy;
+                shear[s] += dm * (x(j) * ux + dx * uy);
+                spin[s] += dm * (dx * (uy + m.omega * dx) - x(j) * v[0]);
+            }
+    }
+    for (int s = 0; s < 2; ++s) {
+        EXPECT_NEAR(translation[s], 0., p.tolerance);
+        EXPECT_NEAR(shear[s], 0., p.tolerance * p.size);
+        EXPECT_NEAR(spin[s], m.star[s].spin, 1.e-10);
+    }
+    p.flowTolerance = 1.e-6;
+    EXPECT_THROW(scf::solve(64, 1, 1, p, field), std::runtime_error);
+    p.contact = .1;
+    EXPECT_THROW(scf::solve(32, 1, 1, p, field), std::invalid_argument);
+}
+
+TEST(Scf, MesaRotationParticle) {
+    MesaFile f(loadedEnvelope(true, false, true));
+    scf::Parameters p;
+    p.star[0] = {
+        .mesaProfile = f.path, .mesaCoreRadius = .5, .mesaParticle = true, .mesaRotation = true};
+    auto const m = scf::solve(32, 1, 1, p, field);
+    checkBalance(m, p);
+    auto const& a = m.star[0];
+    ASSERT_GT(a.particle.mass, 0.);
+    double sum = 0, weight = 0;
+    for (int i = 1; i <= 64; ++i) {
+        double const r = i / 64.;
+        double const dm = r * std::sin(kR * (1 - r));
+        sum -= dm * .6 * r * r * .04 * (1 - .25 * r * r);
+        weight += dm;
+    }
+    EXPECT_LT(a.unresolvedSpin, 0.);
+    EXPECT_LT(a.spin, 0.);
+    EXPECT_NEAR(a.spin / a.referenceSpin, 1., 4 * p.tolerance);
+    EXPECT_NEAR(a.referenceSpin + a.unresolvedSpin, std::sqrt(p.size) * sum / weight, 1.e-13);
+}
+
+TEST(Scf, MesaRotationInvalid) {
+    scf::Parameters p;
+    p.star[0].mesaRotation = true;
+    EXPECT_THROW(scf::solve(32, 1, 1, p, field), std::invalid_argument);
+    MesaFile f(analyticProfile(2));
+    p.star[0].mesaProfile = f.path;
+    EXPECT_THROW(scf::Structure::make(p.star[0], 1, 1), std::invalid_argument);
+    for (auto const& rows : {"1 1 1 1 0\n2 .5 2 4 0\n", "1 1 1 1 1\n2 .5 2 4 -1\n"}) {
+        MesaFile invalid(std::string("zone radius rho pressure omega\n") + rows, "_invalid");
+        p.star[0].mesaProfile = invalid.path;
+        p.star[0].mesaMass = 1;
+        EXPECT_THROW(scf::Structure::make(p.star[0], 1, 1), std::invalid_argument);
+    }
 }
 
 TEST(Scf, MesaParticleFitAndBalance) {

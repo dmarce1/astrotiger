@@ -499,6 +499,118 @@ Gas and M1 can both be nonnested with dust. All bands share one hierarchy.
 separate. With no M1 fields the same source works without radiation.
 The resident HPX and checkpoint paths do not yet store the seed field.
 
+## Multiple condensates and homogeneous nucleation
+
+Use [MixtureHydro](include/dust_phase_hydro.hpp) for a local calculation
+with an independent gas mesh, one shared dust mesh, and an optional
+multigroup radiation hierarchy. The [mixture tests](tests/test_dust_phase_mixture.ipp)
+exercise nonnested layouts, including reordered gas species.
+Run `dust_thermal_tests --gtest_filter=DustMixture.*`.
+
+For the closed box, save the following illustrative code-unit data as
+`mix.txt`. Use the two-size, two-group `grains.txt` above. Run
+`./dust_thermal_demo 4 6 2 2 2 .002 grains.txt mix.txt`.
+
+~~~text
+phase_v2
+2 1 .1 0
+.20 1 1.5 1 .001 .01 .0005 .04 1 1 1e-6 1e-5
+.10 2 1.5 1 .001 .01 .0002 .04 1 0 1e-6 1e-5
+~~~
+
+The header gives the number of condensates, carrier gas constant,
+accommodation coefficient and initial solid density. Zero solid density
+starts without grains. The demo divides nonzero initial mass equally
+among sizes as pure material zero. Each following row describes one
+condensate, in this order.
+
+| Columns | Meaning |
+|---|---|
+| 1–4 | Initial gas mass fraction, solid density, solid specific heat, vapor gas constant |
+| 5–8 | Vapor energy offset, reference temperature, reference pressure, activation temperature |
+| 9–12 | Sticking probability, nucleation multiplier, monomer mass, surface tension |
+
+Use one effective vapor per material and a nonzero carrier fraction.
+The ideal gases share an adiabatic index. For consistent units the product
+of monomer mass and vapor gas constant is Boltzmann's constant. A zero
+nucleation multiplier disables spontaneous formation for that species
+while still allowing deposition on other grains.
+
+In C++, `PhaseMixture::materials` sets the runtime count. Each
+[Condensate](include/dust_phase_mixture.hpp) accepts a constant or
+tabulated `HeatCapacity`. Supply one distinct gas species index per
+material. For example, starting with gas initialized to four species
+and an empty dust mesh, this model nucleates from species 3 and coats
+the grains with species 1. Other gases form the carrier.
+
+~~~cpp
+dust::PhaseMixture mix;
+mix.materials.resize(2);
+auto &first = mix.materials[0];
+first.referencePressure = .05;
+first.nucleation = 1.;
+first.moleculeMass = .001;
+first.surfaceTension = .05;
+mix.materials[1].referencePressure = .02;
+mix.materials[1].moleculeMass = .001;
+std::array const vaporSlots{3, 1};
+dust::MixtureHydro driver(gas, mesh, bands, model, mix, vaporSlots);
+double const dt = driver.advance(time, stop);
+~~~
+
+For existing grains, overwrite `number()`, `core()` and `solid()` together
+before advancing if using a custom mixture. Number and inert core mass
+densities are cell-major then size-major. The solids array appends a
+material index. Their sum plus the inert core must equal the bin density.
+Set its thermal energy to the sum of each mass density times its integrated
+specific heat, including the core. These fields must be saved separately
+for restart. The mixed source is local and has no distributed checkpoint
+format yet.
+
+### Coupled equations
+
+The [source](src/dust_phase_mixture.ipp) uses a common temperature and
+velocity per population. Radius follows from additive solid volumes.
+Each vapor sees the full accessible surface of the compact grain.
+The model does not resolve the order of layers or chemical reactions.
+We use the existing optical efficiencies interpolated at the current
+radius and temperature. The optical table's heat capacities are unused
+in mixture mode. Opacities do not yet depend on composition.
+
+For homogeneous nucleation use [Nozawa and Kozasa, equation 59](https://arxiv.org/pdf/1308.1873#page=16)
+with one vapor per condensate. For $S=P_v/P_s(T_g)>1$, monomer volume
+$v=m/\rho_\bullet$ and $kT=mR_vT_g$, the critical radius and number
+source per volume are
+
+$$
+r_* = \frac{2\sigma v}{kT\ln S},\qquad
+J = f\alpha v\sqrt{\frac{2\sigma}{\pi m}}
+(\rho_v/m)^2\exp[-4\pi\sigma r_*^2/(3kT)] .
+$$
+
+Here $f$ is the user multiplier. Set $J=0$ at or below saturation.
+This is a steady-state rate, an approximation during rapid cooling.
+New grains receive at least one monomer and the parent gas momentum.
+Surface energy enters the nucleation barrier only. The energy budget
+uses the same bulk latent and sensible terms as the single-material model.
+
+The solver recomputes births, vapor depletion, mantle growth, drag, heat
+exchange and radiation together at every nonlinear trial. Nucleation is
+evaluated once per gas cell and distributed by overlap volume. Each
+material has one shared evaporation limit across the gas cells touching
+a grain. A separate cohort per nucleating material allows formation on
+a completely empty mesh and regrowth after total evaporation.
+
+After convergence the [fixed pivot method](https://www.iitrpr.ac.in/jkumar/pub/Kumar_Dissertation_web.pdf#page=28)
+splits grains between adjacent reference volumes. For volumes $V_0<V<V_1$
+the upper number fraction is $w=(V-V_0)/(V_1-V_0)$ and the upper mass
+fraction of every constituent is $wV_1/V$. This conserves grain number
+and all masses. Relative kinetic energy lost in merging populations
+becomes heat. End bins retain the true radius outside the grid. Set
+`rebin=false` to keep existing populations in their original slots and
+put births at the nearest pivot in volume. The radius grid must be
+strictly increasing.
+
 ## Transport and drag
 
 The [finite-volume step](include/dust_transport.hpp) uses

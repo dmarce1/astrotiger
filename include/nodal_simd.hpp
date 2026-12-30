@@ -491,24 +491,25 @@ private:
         return result;
     }
 
+    static constexpr auto meanWeights = [] {
+        std::array<double, nodes> w{};
+        for (int i = 0; i < nodes; ++i) {
+            w[i] = 1;
+            int index = i;
+            for (int d = 0; d < D; ++d) {
+                w[i] *= 0.5 * DG::weights[index % N];
+                index /= N;
+            }
+        }
+        return w;
+    }();
+
     // Use the pressure of the Lobatto-weighted mean, as in the modal solver.
     // All time samples of one ADER step share the same face controls.
     void detectShocks(Grid const &input) {
         if (D == 1 || (surface_ != RiemannSolver::hllc && internal != RiemannSolver::hllc)) {
             return;
         }
-        static constexpr auto weights = [] {
-            std::array<double, nodes> w{};
-            for (int i = 0; i < nodes; ++i) {
-                w[i] = 1;
-                int index = i;
-                for (int d = 0; d < D; ++d) {
-                    w[i] *= 0.5 * DG::weights[index % N];
-                    index /= N;
-                }
-            }
-            return w;
-        }();
         size_t const count = box_.volume();
         // Paired ADER rotates predictor rows. Its full-size output grid is
         // free until the first correction, so reuse it for the sensor.
@@ -517,7 +518,7 @@ private:
             auto const p = position(point);
             Gas<V> mean;
             for (int i = 0; i < nodes; ++i) {
-                mean += weights[i] * read<V>(input, p.state + i * fields * cells_);
+                mean += meanWeights[i] * read<V>(input, p.state + i * fields * cells_);
             }
             V const irho = 1.0 / mean.getDensity();
             cell_simd::store(scratch, p.cell, mean.getPressure(irho));

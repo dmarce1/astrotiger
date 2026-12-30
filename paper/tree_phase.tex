@@ -1,0 +1,187 @@
+\newcommand{\phasecode}[2]{\href{https://github.com/dmarce1/octoII/blob/c14c72c9914039a45da2f76087b0195fdef17c9b/#1}{#2}}
+\subsection{TreePM for Periodic Particle Gravity}\label{sec:treepm}
+At \texttt{c14c72c9} a periodic calculation with dark matter can evaluate the short-range part of the P$^3$M force with an octree.
+The Gaussian separation follows \citet{baglatree}. The mesh spacing $h$ sets the smoothing length.
+For wave vector $\vect{k}$ let $x_j=k_jh/2$. The \phasecode{include/gravity_p3m.hpp}{particle mesh filter} multiplies the Fourier source by
+\begin{equation}\label{eq:treefilter}
+ W(\vect{k})=\prod_{j=1}^3 e^{-4x_j^2}
+             \left(\frac{x_j}{\sin x_j}\right)^4 .
+\end{equation}
+Each zero argument contributes unity. The fourth power removes two cloud-in-cell windows, one for mass assignment and one for force interpolation.
+The remaining Gaussian has transform $\exp(-k^2h^2)$ and contributes the factor $\operatorname{erf}(r/2h)$ to the continuum point-mass potential.
+
+Let $\vect{r}$ point from the target to a periodic image of a source of mass $m$, $r=|\vect{r}|$, $u=r/(2h)$ and $b=h/4$.
+Subtracting the Gaussian field from the field of a uniform sphere of radius $b$ gives the \phasecode{include/dark_matter_p3m.hpp}{short-range acceleration} for $0<r<5h$,
+\begin{equation}\label{eq:treeshort}
+ \vect{g}_{\rm s}=\frac{Gm\vect{r}}{r^3}
+ \left[\min\!\left(1,\frac{r^3}{b^3}\right)
+       -\operatorname{erf}(u)+\frac{2u}{\sqrt{\pi}}e^{-u^2}\right].
+\end{equation}
+The short-range acceleration vanishes at coincidence and is truncated at $5h$. The potential is shifted to zero at the cutoff.
+Inside the core the code expands the smooth potential and the coefficient of $\vect{r}$ separately through $u^{10}$.
+Outside the core the first two terms combine to give $\operatorname{erfc}(u)$.
+
+For a cube of side $\ell$ with $N$ sources, let $d_{\min}$ and $d_{\max}$ be the nearest and farthest distances from the target to the image of the cube.
+The \phasecode{include/treepm_walk.hpp}{tree walk} replaces a node excluding the target by a single mass at its center of mass only if
+\begin{equation}\label{eq:treeopen}
+ N>16,\quad \ell\le h/4,\quad 8\ell<d_{\min},\quad
+ b<d_{\min},\quad d_{\max}<5h .
+\end{equation}
+A roundoff margin tightens the last test. The walk skips distant nodes, opens other unresolved nodes and sums individual pairs at leaves, excluding all self images.
+Direct P$^3$M provides a control for the monopole approximation. Both choices retain the net-force correction and, in mixed runs, the same mesh forces involving gas.
+A restart retains the solver choice.
+
+Each HPX locality builds the tree from its own sources and particle halos. The CPU and GPU traverse nodes in the same order without exchanging trees.
+The \phasecode{src/cuda_p3m_pairs.cu}{CUDA walk} stages at most 4~MiB of results at a time while keeping the sources and tree on the device.
+The host can fall back to direct pairs at extended range.
+In the separate \phasecode{ROCKSTAR.md}{halo catalog}, a host and its subhalo must belong to the same outer friends-of-friends group, including across periodic boundaries.
+
+\subsection{Sublimation, Condensation, and Molecular Equilibrium}\label{sec:phase}
+In the \phasecode{DUST.md}{local phase-change model}, each size bin carries a seed density $S$, the mass per unit volume that its grains would have at their reference radius $a_0$.
+For one representative radius $a$ per bin and cell, write $s=a/a_0$ and $\rho_{\rm d}=Ss^3$.
+All bins share one condensable vapor and solid density $\rho_\bullet$. Carrier gas and vapor have the same adiabatic index $\gamma$.
+The surface fluxes follow \citet{boothdust}. With vapor gas constant $R_{\rm v}$, vapor density $\rho_{\rm v}$, gas temperature $T_{\rm g}$ and grain temperature $T_{\rm d}$, define
+\begin{equation}\label{eq:grainflux}
+ I=\rho_{\rm v}R_{\rm v}\sqrt{T_{\rm g}},\qquad
+ J=\frac{P_0}{\sqrt{T_{\rm d}}}
+     \exp\!\left[B\left(\frac{1}{T_0}-\frac{1}{T_{\rm d}}\right)\right].
+\end{equation}
+Here $P_0$ is the saturation pressure at $T_0$ and $B$ is the activation temperature. The zero-temperature limit of $J$ is zero.
+For gas cell $j$ intersecting dust cell $i$ in volume $V_{ij}$, set $\bar I_i=\sum_j V_{ij}I_j/V_i^{\rm d}$, where $V_i^{\rm d}$ is the dust cell volume.
+Primes denote the end of the source step. With sticking probability $\alpha$ and minimum relative radius $s_{\rm c}$, the implicit radius update for an occupied bin is
+\begin{equation}\label{eq:grainradius}
+ s'_i=\max\!\left[s_{\rm c},\,s_i+K(\bar I'_i-J'_i)\right],
+ \qquad K=\frac{\alpha\Delta t}{a_0\rho_\bullet\sqrt{2\pi R_{\rm v}}}.
+\end{equation}
+At a common temperature the sign of growth is the sign of the vapor pressure excess over saturation, subject to the core constraint.
+A surviving core can regrow. A bare grain that evaporates completely loses its seed. The model has no nucleation source.
+
+On nonmatching meshes, different gas cells can contribute opposite fluxes to one bin.
+Eliminating the common evaporation term with Equation~(\ref{eq:grainradius}) gives the signed mass gained by the solid on each overlap,
+\begin{equation}\label{eq:grainlink}
+ \Delta M_{ij}=V_{ij}S_i\left(s_i^2+s_i s'_i+{s'_i}^2\right)
+ \left[s'_i-s_i+K(I'_j-\bar I'_i)\right].
+\end{equation}
+The deviations from $\bar I'_i$ sum to zero with volume weights. Thus $\sum_j\Delta M_{ij}=V_i^{\rm d} S_i({s'_i}^3-s_i^3)$ even at the core limit.
+The gas loses $\sum_{i,\mathrm{bins}}\Delta M_{ij}$ in vapor mass. Dividing by its own cell volume gives its density decrement.
+The cubic difference integrates the swept volume exactly for a finite radius change.
+
+As in \citet{wangsnow}, phase exchange must account for latent heat.
+OctoII defines $L$ as the vapor energy offset per unit mass at zero temperature.
+With thermal plus kinetic energy densities $e_{\rm g}$ and $e_{{\rm d},q}$ for the gas and grain bin $q$, respectively, the conserved source budget is
+\begin{equation}\label{eq:grainbudget}
+ {\cal E}=\int (e_{\rm g}+L\rho_{\rm v})\,\dif{V}
+ +\sum_q\int e_{{\rm d},q}\,\dif{V}
+ +\frac{c}{\Rhat}\sum_\nu\int E_\nu\,\dif{V}.
+\end{equation}
+Each integral uses the volumes of its own mesh. The last sum covers the optional $\M{1}$ radiation bands.
+Condensing material carries $L+c_{{\rm v},{\rm vap}}T'_{\rm g}$ per unit mass and sublimating material carries $L+c_{{\rm v},{\rm vap}}T'_{\rm d}$, where $c_{{\rm v},{\rm vap}}=R_{\rm v}/(\gamma-1)$.
+The source transfers donor momentum and returns relative kinetic energy to heat. The grain thermal term uses the integrated heat capacity in Equation~(\ref{eq:grainheat}).
+
+The \phasecode{src/dust_phase.cpp}{damped Newton solve} uses matrix-free GMRES with a restart length of 16. It eliminates radiation moments at each trial and accepts a scaled residual with maximum norm at most $4\times10^{-14}$.
+If the full step fails, a sequence of shorter solves supplies an initial guess. Each solve uses the original state, including the final solve at $\Delta t$. Drag, thermal accommodation and optical cross sections use the trial radius. All radiation bands share one mesh, which may differ from both material meshes.
+Transport carries seed number, mass and energy with the same donor. Resident HPX evolution and checkpoints lack the seed field.
+For fixed sizes, separate HPX owners can now permute grains together with their optical and thermal data during gray radiation pressure and multigroup heating. Spectral bands retain a common order. Restarting the gas and dust driver also preserves the relative order of bins with equal reference radius and material density.
+
+\runin{Isomers in chemical equilibrium}
+The \phasecode{README.md}{Saha equation of state} can resolve the oxygen-bound ions $\mathrm{HOC}^+$ and $\mathrm{DOC}^+$ separately from $\mathrm{HCO}^+$ and $\mathrm{DCO}^+$.
+For isotope $X=\mathrm{H}$ or $\mathrm{D}$ and ground-state energy difference $\Delta E_X=E_{X\mathrm{OC}^+}-E_{X\mathrm{CO}^+}$, the thermal ratio is
+\begin{equation}\label{eq:isomers}
+ \frac{n_{X\mathrm{OC}^+}}{n_{X\mathrm{CO}^+}}=
+ \frac{Q_{X\mathrm{OC}^+}}{Q_{X\mathrm{CO}^+}}
+ \exp[-\Delta E_X/(k_{\rm B}T)] .
+\end{equation}
+Each partition function $Q$ measures excitation from its own ground state. The two weights enter the same carbon and oxygen balance.
+Redistribution contributes to the heat capacity. Kinetic abundances require reaction rates.
+
+\subsection{Parallel Transport and Arithmetic}\label{sec:phaseparallel}
+\runin{Radiation}
+The \phasecode{MCFLD.md}{adaptive MCFLD kernel} now reconstructs each interface plane from frozen extinction coefficients on the GPU.
+It computes both clipped volumes, the diffusion centroid, open areas and the entry polygons for each owner.
+At a refinement boundary both sides use the fine face. Processing up to 2048 leaves or candidate faces per batch requires no additional exchange between owners.
+The host orders the faces, computes optical resistance and moving-frame acceptance, and assembles the diffusion equations.
+Uniform meshes with cuts and distributed uniform meshes still use CPU transport.
+In distributed gray and multigroup FLD, a common upload decision lets the owners set up their CUDA hierarchies concurrently. Empty owners participate in the decision.
+
+For relativistic radiation, \phasecode{src/grrad_parallel.cpp}{each GPU} retains the moment sources, three directional fluxes and group terms during a local stage.
+The stencil updates the local right-hand side in place. Boundary states and normal fluxes still cross the host, which also receives the completed right-hand side.
+
+\runin{Gas and gravity}
+The synchronized two-dimensional Euler RK and ADER entropy kernels on CUDA architectures SM61 and SM86 assign 16 points to a half warp.
+The subcycled update retains its own schedule. In the three-dimensional third-order species predictor the constant and three spatially linear terms are common to four time nodes.
+Each node adds its own temporal and higher-order contributions to this partial sum.
+Euler moment reductions accumulate in cell order across SIMD widths.
+For Helmholtz gas the reuse of thermodynamic states now extends to adaptive cells and transported composition. A final change in the projected inputs requires a fresh evaluation.
+The relativistic solvers use wider intermediate arithmetic for FO-CCZ4 characteristic speeds and face terms and for Valencia hydrodynamic and magnetohydrodynamic fluxes to avoid overflow in representable results.
+
+The three-dimensional fast multipole solver keeps the two dense multipole-to-local kernels in separate functions to prevent the compiler from inlining them into the recursive traversal.
+In mixed gas and particle runs, local copies of an \phasecode{src/amr_resident.cpp}{HPX channel packet} share its vector. Only the vector crosses a locality boundary.
+The sender and receiver complete the exchange before propagating an error, so a retry cannot consume an earlier message.
+
+\subsection{Further Numerical Checks}\label{sec:newchecks}
+\runin{Tree opening and seed survival}
+The \phasecode{tests/test_treepm.cpp}{particle test} places two unequal clumps in one octant.
+At a distance of $1.5h$ from their midpoint, the test requires a measurable difference from the direct force to confirm that the walk accepted a monopole. It allows a relative tolerance of $10^{-3}$ plus $10^{-15}$ in absolute units.
+When the clumps straddle $5h$, the walk must separate them. This case uses a relative tolerance of $10^{-11}$ with the same absolute allowance.
+These tolerances apply to this geometry.
+
+The \phasecode{tests/test_dust_phase.cpp}{grain test} starts with solid densities 0.2 and 0.1 and no vapor. The first bin has a core of half the initial radius and the second is bare.
+Complete loss of the volatile material leaves $0.2/8=0.025$ in cores and $0.275$ in vapor. On cooling the remaining cores, only the first population can gain mass.
+\runin{Gravity}
+A separate \phasecode{benchmark/gravity_compare/qb_fmg_profile/README.md}{full multigrid study} used $256^3$ cells on four Queen Bee 4 nodes, with 64 HPX localities and four workers per locality.
+The trial used one pre- and one post-sweep at the finest level and two of each at intermediate levels. On grids at least 16 cells wide the red and black updates, including the reconstructed ghosts, used a relaxation factor of 1.15.
+For the periodic wave alone the trial multiplied the restricted defect by 1.10 on the first descent of each fine V-cycle.
+At the same $10^{-11}$ residual target, the wave required six fine cycles instead of nine and the isolated sphere eight instead of fourteen.
+Warm solve times fell from 64.00 to 50.23~ms and from 88.57 to 68.02~ms, respectively. The fourth-order FFT gave smaller errors in 13.81 and 45.88~ms, respectively, excluding construction and force readout.
+The isolated FFT took 206.47~ms to construct, compared with 1.81~ms for the standard multigrid solver. These trials left the production weights unchanged.
+
+\runin{Storage and diagnostic cost}
+In the experimental \phasecode{benchmark/dg_bfp/README.md}{block floating point} projection of $u^2/2$ at third order, groups of 32 cells reuse the scratch space for one nodal line.
+In three dimensions the innermost nodal buffer fell from 8448 to 528 bytes. Including the two outer axes gives 5280 bytes of slice storage, excluding input, output and call frames.
+Moving redundant checks to diagnostic builds reduced the median cost of constructing a relativistic radiation frame from 129.56 to 98.61~ns in \phasecode{benchmark/fpe_cleanup.md}{ten alternating pairs} on MrCharlie.
+All ten pairs favored the revised kernel. The measurement covers frame construction alone.
+
+\runin{Changes of ownership}
+The multigroup FLD tests follow checkpoints through both $1\to2\to3\to1$ and $1\to3\to2\to1$ localities. They compare recovery after a rejected continuation with the uninterrupted result.
+The constrained-transport restart tests move a live state from three localities to one and back to three, checking both clean and repaired checkpoints.
+
+\runin{Binary punctures}
+The \phasecode{benchmark/movie_review/mergers/README.md}{QC-0 comparison} at $N=80$ and 96 aligns 53 saved slices at identical coordinate times.
+On both grids the degree-22 common-horizon search was unresolved at $t=19.17125$ and passed at $19.2325$.
+The degree-12 search first passed at $19.66125$ on the same data. The difference measures the sensitivity of first detection to angular resolution. Sampling and the surface search limit the inference of a formation time.
+
+\subsection{Gravity, Parallel Execution, and Restart}\label{sec:execution_update}
+\runin{Centering a signed periodic source}
+Subtracting the mean density can overflow even when every density and the final gravitational field are representable.
+In the \wavecode{benchmark/gravity_centering/README.md}{periodic test}, one point of an $8^3$ grid has the opposite sign from the other 511 points. The control rescales density and $G$ in opposite directions to preserve $G\rho$.
+The multigrid and FFT solvers subtract a mean and then a residual mean.
+Before each subtraction the \wavecode{src/gravity_center.hpp}{centering routine} checks the absolute offset against $2^{969}$.
+If either reaches this threshold, it scales the source and offsets by $1/8$ once in the existing workspace, leaving three exponent bits for intermediate results.
+Restoring the scale uses the extended exponent range of \code{long double} on the test machine.
+The exceptional path adds one local pass and no communication. Isolated sources bypass centering.
+The signed controls passed on one and three HPX localities. Ordinary outputs matched their respective unscaled controls byte for byte.
+
+\runin{Periodic smoothing on GPUs}
+The \wavecode{src/cuda_gravity.cu}{CUDA smoother} uses bit masks for periodic neighbor indices on compact power-of-two grids with at most 1024 cells per axis and launches 128 threads per block.
+In \wavecode{benchmark/cuda_gravity/smoothing.md}{six alternating pairs} on $64^3$ cells, the median time for two fourth-order forward sweeps fell from 70.37 to $60.93\,\mu{\rm s}$ on the RTX~3090 but rose from 1953.54 to $1967.39\,\mu{\rm s}$ on the P400.
+Both directions of change held in all six pairs. On each device 160 field comparisons and 32 solver comparisons gave bitwise agreement. The $32^3$ fourth-order adaptive solves ran faster on both devices by factors of 1.057 and 1.063, respectively.
+
+\runin{Work distribution}
+A \wavecode{src/amr_parallel.cpp}{wave of independent faces} with $n$ entries and $p$ workers uses blocks of $\max(1,\min(16,\lfloor n/(16p)\rfloor))$ entries per queue claim.
+A worker finishes a claimed block before propagating the first exception, and all workers join before the next wave.
+Irregular patch tasks and prepartitioned Poisson work remain individually claimable.
+The optional \wavecode{docs/cuda_localities.md}{HPX launcher} assigns one locality per visible allocated GPU in the supplied device order and one per CPU-only node. Each GPU locality sees its device as ordinal zero.
+
+\runin{Block floating point}
+The \wavecode{bfp/README.md}{block floating-point library} now resides in the solver source tree.
+The \wavecode{benchmark/dg_bfp/README.md}{experimental DG volume kernel} decodes two adjacent blocks of 32 values per mode with separate exponents and handles a trailing block singly.
+Decoded input storage increases from 1536 to 3072 bytes in two dimensions and from 2560 to 5120 bytes in three. Output storage is unchanged.
+At width 32 the \wavecode{bfp/docs/unpack/README.md}{AVX-512 conversion test} on MrCharlie reduced median time per value by 17.10\% relative to the single-block assembly loop and 9.35\% relative to the intrinsic implementation. These timings exclude the DG flux calculation and repacking.
+
+\runin{Recovery of magnetic fields}
+The \wavecode{benchmark/amr_mhd_wave_restart.md}{DG3 Alfv\'en wave test} uses HLLD and constrained transport with both RK3 and ADER.
+Three HPX localities write a checkpoint. A single locality reloads it, partially coarsens the grid from 176 to 120 cells, and writes the next checkpoint for three localities.
+Rejected file reads preserved all 28,080 solution and potential coefficients and all 17,280 electric field workspace values.
+After repair and an exchange of peer assignments, both the clean and retried cycle-five states and the sampled shared electromotive forces agreed bitwise with the serial reference.
+The integral drift, divergence and normal jump stayed below $\pow{2.221}{-16}$, $\pow{1.388}{-16}$ and $\pow{5.552}{-16}$, respectively.
+This test covers file recovery and retries on a staged grid. All participating localities remained available during each run.

@@ -99,6 +99,14 @@
         }
     }
 
+    // Peeling both endpoints costs a whole SIMD pack on a packed row.
+    // On long rows the extra wrap checks cost more than that pack saves.
+    static constexpr bool kWrapLimiter = [] {
+        constexpr int lanes = std::experimental::native_simd<Type>::size();
+        return !kPhysical && kInteriorWidth > 0 && kInteriorWidth <= 4 * lanes &&
+            kInteriorWidth % lanes == 0;
+    }();
+
     // Across a patch hierarchy all directions must read the same stage snapshot.
     void limiterSums(auto& alpha, auto const& pad, bool check = true) {
         // The Helmholtz pressure check needs the matching RK partial-density
@@ -123,18 +131,22 @@
                         }
                     }
                 }
-                // Exclude the last-axis endpoints from shifted SIMD loads.
                 auto const sweep = [&](CellBox const& cells) {
                     forEachSimd<Type>(cells, [&]<typename V>(auto const& point) {
                         limitHydro<V>(alpha, np1State_, edges, point, threshold);
                     });
                 };
-                sweep(interior.slice(kLast, 0));
-                if constexpr (kInteriorWidth > 2) {
-                    sweep(interior.shrink(kLast, {1, 1}));
-                }
-                if constexpr (kInteriorWidth > 1) {
-                    sweep(interior.slice(kLast, kInteriorWidth - 1));
+                if constexpr (kWrapLimiter) {
+                    sweep(interior);
+                } else {
+                    // Keep shifted loads inside the row and handle endpoints separately.
+                    sweep(interior.slice(kLast, 0));
+                    if constexpr (kInteriorWidth > 2) {
+                        sweep(interior.shrink(kLast, {1, 1}));
+                    }
+                    if constexpr (kInteriorWidth > 1) {
+                        sweep(interior.slice(kLast, kInteriorWidth - 1));
+                    }
                 }
             } else {
                 // Patch ghosts have already been transferred to this cell scale.
@@ -291,6 +303,20 @@
             if constexpr (kPhysical) {
                 if (auto const *edge = faces[2 * d + plus])
                     return cell_simd::load<V>((*edge)[f][m], j);
+            }
+            if constexpr (kWrapLimiter && std::experimental::is_simd_v<V>) {
+                // Only a pack touching the periodic seam needs a wrapped lane.
+                // Build it in bounds, including when one pack spans the whole row.
+                if (d == kLast && (plus ? point.back() + V::size() == kInteriorWidth :
+                                          point.back() == 0)) {
+                    size_t const first = i - point.back();
+                    return V([&](auto lane) {
+                        size_t const x = point.back() + lane;
+                        size_t const neighbor = plus ? (x + 1 == kInteriorWidth ? 0 : x + 1) :
+                                                       (x == 0 ? kInteriorWidth - 1 : x - 1);
+                        return neighbors[f][m][first + neighbor];
+                    });
+                }
             }
             return cell_simd::load<V>(neighbors[f][m], j);
         };
