@@ -60,7 +60,7 @@
       "field": "Magnetohydrodynamics",
       "detail": "32³ and 64³ · Magnetic polarity and pressure",
       "description": "Two sheets separate regions where the magnetic field points in opposite directions. A small velocity ripple pushes the sheets sideways. Magnetic tension pulls back as the field bends.",
-      "cue": "The view tilts through the cube. Red and blue mark opposite field directions before the color map changes to magnetic pressure. The traces show magnetic energy in each whole cube relative to its starting value. Any reconnection here comes from numerical diffusion in ideal MHD.",
+      "cue": "Cyan arrows follow the magnetic field projected onto each slice. The view tilts through the cube. Red and blue mark opposite field directions before the color map changes to magnetic pressure. The traces show magnetic energy in each whole cube relative to its starting value. Any reconnection here comes from numerical diffusion in ideal MHD.",
       "idea": "sheet"
     },
     {
@@ -87,7 +87,7 @@
       "field": "Magnetohydrodynamics",
       "detail": "80³ · Gas pressure",
       "description": "A small ball of gas starts at 100 times the pressure of its surroundings and drives a shock outward. A magnetic field runs diagonally through the cube. Pushing across the field squeezes the field lines together, so the blast meets more resistance in some directions than others.",
-      "cue": "Each slice uses the same logarithmic scale. Follow the pressure front along the diagonal field and across it. The first frame shows where the explosion starts.",
+      "cue": "Cyan arrows follow the magnetic field projected onto each slice. Each slice uses the same logarithmic scale. Follow the pressure front along the diagonal field and across it. The first frame shows where the explosion starts.",
       "original": "mhd_blast_3d"
     },
     {
@@ -96,7 +96,7 @@
       "field": "Magnetohydrodynamics",
       "detail": "80³ · Gas pressure",
       "description": "A magnetic rotor is a spinning ball of dense gas threaded by a magnetic field that also passes through the surrounding gas. The spinning gas twists the field. Magnetic tension brakes the rotor and transfers some of its spin to its surroundings.",
-      "cue": "Watch the pressure waves travel away from the spinning core. Compare the XY and XZ cuts along the original field with the YZ cut across it.",
+      "cue": "Cyan arrows follow the magnetic field projected onto each slice. Watch the pressure waves travel away from the spinning core. Compare the XY and XZ cuts along the original field with the YZ cut across it.",
       "original": "mhd_rotor_3d"
     },
     {
@@ -158,7 +158,7 @@
       "id": "orszag_tang_3d", "title": "Orszag–Tang vortex", "field": "Magnetohydrodynamics",
       "detail": "40³ · Gas pressure",
       "description": "The Orszag–Tang vortex is a test of how a magnetic field and swirling gas interact. The gas starts at uniform pressure, with neighboring swirls turning in opposite directions. As the flow bends the field, magnetic forces push back on the gas. Compressions steepen into shocks that collide.",
-      "cue": "The three panels slice through the same cube at right angles. Watch the bright bands of high gas pressure form where the gas is squeezed."
+      "cue": "Cyan arrows follow the magnetic field projected onto each slice. The three panels slice through the same cube at right angles. Watch the bright bands of high gas pressure form where the gas is squeezed."
     },
     {
       "id": "crossing_beams_fine_3d", "title": "Crossing beams · fine grid", "field": "Radiation",
@@ -176,7 +176,7 @@
       "id": "mhd_blast_3d", "title": "Magnetized blast", "field": "Magnetohydrodynamics",
       "detail": "40³ · Gas pressure",
       "description": "A small ball of gas starts at 100 times the pressure of its surroundings and drives a shock outward. A magnetic field runs diagonally through the cube. Pushing across the field squeezes the field lines together, so the blast meets more resistance in some directions than others.",
-      "cue": "Follow the bright pressure front in each slice. Where does it depart from a circle?"
+      "cue": "Cyan arrows follow the magnetic field projected onto each slice. Follow the bright pressure front in each slice. Where does it depart from a circle?"
     },
     {
       "id": "rayleigh_taylor_3d", "title": "Rayleigh–Taylor instability", "field": "Hydrodynamics",
@@ -194,7 +194,7 @@
       "id": "mhd_rotor_3d", "title": "Magnetic rotor", "field": "Magnetohydrodynamics",
       "detail": "40³ · Gas pressure",
       "description": "A magnetic rotor is a spinning ball of dense gas threaded by a magnetic field that also passes through the surrounding gas. The spinning gas twists the field. Magnetic tension brakes the rotor and transfers some of its spin to its surroundings.",
-      "cue": "The field initially runs left to right in the first two slices. Follow the bright pressure disturbances away from the dark center."
+      "cue": "Cyan arrows follow the magnetic field projected onto each slice. The field initially runs left to right in the first two slices. Follow the bright pressure disturbances away from the dark center."
     },
     {
       "id": "noh_3d", "title": "Spherical Noh implosion", "field": "Hydrodynamics",

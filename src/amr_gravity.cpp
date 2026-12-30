@@ -74,7 +74,7 @@ namespace {
     };
 
     void writeBirths(std::string const &base, int step, std::size_t first,
-        std::span<star_formation::Birth const> births) {
+        std::span<star_formation::Birth const> births, ResidentSession *session) {
         std::string const path = base + "." + std::to_string(step) + ".stars.csv";
         output_detail::PendingOutput pending(path + ".tmp");
         std::ofstream out;
@@ -82,8 +82,20 @@ namespace {
         out.open(pending.path, std::ios::noreplace);
         pending.owned = true;
         out << std::setprecision(17) << "id,creation_time,dynamical_time,metallicity\n";
-        for (auto const &star : births)
-            out << first++ << ',' << star.time << ',' << star.dynamicalTime << ',' << star.metallicity << '\n';
+        auto const write = [&](std::span<star_formation::Birth const> block) {
+            for (auto const &star : block)
+                out << first++ << ',' << star.time << ',' << star.dynamicalTime << ',' << star.metallicity << '\n';
+        };
+        if (session) {
+            std::vector<star_formation::Birth> buffer(std::min(session->blockSize(), session->starCount()));
+            while (first < session->count()) {
+                auto const block = std::span(buffer).first(std::min(buffer.size(), session->count() - first));
+                session->fetchBirths(first, block);
+                write(block);
+            }
+        } else {
+            write(births);
+        }
         out.close();
         pending.publish(path);
     }
@@ -168,7 +180,8 @@ namespace {
             report.initialPotential = gravity->potentialEnergy();
         }
         auto const initial = mesh.totals();
-        std::size_t const coldCount = particles.size() - stars.births.size();
+        std::size_t const coldCount = session ? session->count() - session->starCount() :
+                                                particles.size() - stars.births.size();
         double const volume = problem.length * problem.length * problem.length;
         // Reuse the exact ordered totals when CSV output already visits
         // the current state. Output-disabled runs exchange only diagnostics.
@@ -193,9 +206,10 @@ namespace {
                 recorded = session->snapshot(base, {step, time, {1., 0.}}, halos);
             } else if (mixed) {
                 particleSnapshot(base, {step, time, {1., 0.}}, particles);
-                if (formation.enabled) writeBirths(base, step, coldCount, stars.births);
                 halos.write(base, {step, time, {1., 0.}}, std::span(particles).first(coldCount));
             }
+            if (formation.enabled)
+                writeBirths(base, step, coldCount, stars.births, session ? &*session : nullptr);
         };
         if (run.output && session) snapshot(!run.restart.empty());
         auto const initialDM = totals();
@@ -234,7 +248,7 @@ namespace {
             amr::distributed::Result result;
             if constexpr (owned) {
                 result = mesh.advance(time, run.finalTime, count, problem.length, problem.constant,
-                    regrid.due(step + count));
+                    regrid.due(step + count), nullptr, stars.referenceDensity);
             } else {
                 result = gravity->advanceBatch(time, run.finalTime, model ? 1 : count, stepping, bool(model));
                 if constexpr (helmholtz) {
@@ -350,10 +364,11 @@ namespace {
                 throw std::runtime_error("Helmholtz gas, gravity and source energy do not balance");
         }
         if (model) {
-            long double mass = 0;
-            for (auto const &body : std::span(particles).subspan(coldCount)) mass += body.mass;
+            long double mass = session ? session->stellarMass() : 0;
+            if (!session)
+                for (auto const &body : std::span(particles).subspan(coldCount)) mass += body.mass;
             std::printf("stars=%zu stellar_mass=%.15Lg dark_matter_particles=%zu\n",
-                stars.births.size(), mass, coldCount);
+                session ? session->starCount() : stars.births.size(), mass, coldCount);
         }
         if constexpr (owned) mesh.report();
         if (session) {

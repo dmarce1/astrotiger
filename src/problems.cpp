@@ -120,6 +120,7 @@ namespace {
         {"grrad", 0.05, {32, 1}, runGrRad, "GR radiation on a prescribed ADM slice (m0-m4, pN, groups, fld, packet, mcfld)"},
         {"grhd_shock", 0.1, {64, 3}, runValencia, "periodic relativistic Sod tube on Minkowski space"},
         {"grmhd_shock", 0.1, {64, 3}, runValencia, "periodic Balsara 1 tube on Minkowski space"},
+        {"grhd_rotating_star", 0.25, {12, 3}, runTov, "Uniformly rotating GRHD star with FO-CCZ4"},
         {"grhd_tov", 0.25, {12, 3}, runTov, "3D TOV star with Valencia GRHD and FO-CCZ4"},
         {"grmhd_tov", 0.25, {12, 3}, runTov, "3D magnetized TOV star with GRMHD and FO-CCZ4"},
         {"acoustic_right", 1, {128, 2}, runLiteratureHydro, "right-going sound wave"},
@@ -671,7 +672,7 @@ void run(Options const& options) {
     bool const blackHole = name == "schwarzschild" || name == "kerr" || puncture;
     bool const linearGr = name == "linear_gr_wave" || name == "linear_gr_source";
     bool const spacetime = name == "gauge_wave" || blackHole || relativisticGas || linearGr;
-    bool const star = name == "grhd_tov" || name == "grmhd_tov";
+    bool const star = name == "grhd_tov" || name == "grmhd_tov" || name == "grhd_rotating_star";
     if (relativisticGas && options.hydro.eos != "ideal" && !(star && options.hydro.eos == "bsk24")) {
         throw std::invalid_argument(name + (star ? " requires ideal or bsk24" : " requires an ideal gas"));
     }

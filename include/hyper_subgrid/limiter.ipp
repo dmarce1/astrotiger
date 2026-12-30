@@ -344,6 +344,13 @@
                 throw InvalidMean();
         }
         typename State<V>::PrimitiveJumps const frame(mean);
+        // A stationary transverse component can acquire projection noise
+        // from the moving flow. Use one scale for the momentum vector when
+        // deciding whether a higher-mode correction should limit slopes.
+        V momentumScale = abs(mean[0]);
+        if constexpr (!kHelmholtz)
+            for (int d = 1; d < kDimensionCount; ++d)
+                momentumScale = max(momentumScale, abs(mean[d]));
         std::array<Mask, kFieldCount> active, changed;
         active.fill(troubled);
         changed.fill(Mask(false));
@@ -390,7 +397,8 @@
                 // The stencil subtracts neighboring values. Even a vanishing
                 // high mode inherits roundoff at the scale of the cell mean.
                 // Keep the correction, but do not cascade that noise to slopes.
-                auto const scale = max(abs(mean[f]), abs(a[f]));
+                auto const scale = max(!kHelmholtz && f < kDimensionCount ?
+                    momentumScale : abs(mean[f]), abs(a[f]));
                 changed[f] = changed[f] ||
                     (abs(delta[f]) > std::numeric_limits<Type>::epsilon() * scale);
             }

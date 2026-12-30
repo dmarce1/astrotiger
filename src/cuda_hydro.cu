@@ -32,6 +32,7 @@ thread_local std::size_t limitsCompleted = 0;
 #include "cuda_hydro_predictor.cuh"
 
 #include "cuda_hydro_mortars.cuh"
+#include "cuda_hydro_shocks.cuh"
 
 namespace euler_step {
 
@@ -80,7 +81,7 @@ class BatchDevice final : public Device<D, sr> {
     static_assert(M::fields * Basis<D>::modes <= threads);
     int count_;
     Window step_;
-    bool const grouped_;
+    bool const grouped_, patchShocks_;
     bool paired_ = false;    // Subcycled entropy, CFL and local ADER faces.
     bool pairedSyncEntropy_ = false;
     Buffer<MortarBasis<D>> mortarBasis_;
@@ -281,10 +282,11 @@ private:
 
 public:
     BatchDevice(Basis<D> const& basis, Cell<D> *cells, int count,
-        CellMetrics const &metrics, Parameters params)
+        CellMetrics const &metrics, Parameters params, bool patchShocks)
       : count_(count)
       , step_{count, count, 0, -1, 0}
       , grouped_(D == 2 && !sr && count <= int((128 * 1024) / sizeof(Face<D, sr>)))
+      , patchShocks_(patchShocks)
       , params_(params)
       , input_(count)
       , projected_(grouped_ ? D * count : count) {
@@ -569,7 +571,23 @@ public:
             cudaMemcpyDeviceToDevice), "CUDA hydro RK base");
     }
 
-    void spatial(StageRotation rates) {
+    void shockNormals(unsigned char const *flags) override {
+        if constexpr (!sr)
+            uploadNormals(cells_.data(), step_, projected_.data(), flags);
+    }
+
+    void detectShocks(int stage, bool havePressure = false) {
+        if constexpr (!sr) {
+            if (!patchShocks_ || !count_) return;
+            GhostTime<D, false> const time{cells_.data(), history(), spaceTime_.data(),
+                stage < 0 ? polynomials_.data() : nullptr, step_, stage};
+            detectPatchShocks(cells_.data(), input_.data(), params_, mortars_.data(),
+                rows_.data(), time, projected_.data(), havePressure);
+        }
+    }
+
+    void spatial(StageRotation rates, bool havePressure = false) {
+        detectShocks(rates.stage, havePressure);
         mixture_.error = (sr || step_.start >= 0) ? error_.data() : nullptr;
         if (count_) {
             volume<<<count_, threads>>>(basis_.data(), cells_.data(), params_, input_.data(),
@@ -689,13 +707,14 @@ public:
             for (int s = 0; s < 3; ++s) {
                 // Preserve the suffix of output_: its pending K2 is
                 // corrected by the second fine half-step's mortar lift.
-                limitPrefix(step_, tick.ghosts, s, output_.data(), true, nullptr, nullptr);
+                limitPrefix(step_, tick.ghosts, s, output_.data(), true, nullptr,
+                    patchShocks_ ? reinterpret_cast<double *>(projected_.data()) : nullptr);
                 if (tick.first)
                     std::swap(input_, output_);
                 else
                     check(cudaMemcpyAsync(input_.data(), output_.data(), activeBytes,
                         cudaMemcpyDeviceToDevice), "CUDA hydro limited stage");
-                spatial({levels ? stageRates_.data() : nullptr, s});
+                spatial({levels ? stageRates_.data() : nullptr, s}, true);
                 combine(s, true);
                 if (s < 2) summarize(tick, tail, false, s);
             }
@@ -763,9 +782,8 @@ public:
             M *dest = localEndpoint ? reinterpret_cast<M *>(projected_.data()) : output_.data();
             auto *loss = final && collect ?
                 reinterpret_cast<LimiterLoss<D> *>(dest + count_) : nullptr;
-            // Uniform Euler RK retains transverse HLLC shock control even when
-            // the troubled-cell indicator leaves all spatial modes untouched.
-            auto *pressure = !final && !sr && !patch ?
+            // Transverse control also needs the means of untroubled cells.
+            auto *pressure = !final && !sr && (!patch || patchShocks_) ?
                 reinterpret_cast<double *>(projected_.data()) : nullptr;
             limitPrefix(step_, ghostCount, stage, dest, patch, loss, pressure);
             if (step_.start < 0 && !step_.owned) {
@@ -785,7 +803,7 @@ public:
             if (final)
                 break;
             if constexpr (!sr) {
-                if (pressure) {
+                if (pressure && !patchShocks_) {
                     auto *flags = reinterpret_cast<unsigned char *>(pressure + count_);
                     limiter::mark<<<blocks, block>>>(cells_.data(), input_.data(),
                         pressure, flags, params_.gamma, count_);
@@ -795,7 +813,7 @@ public:
                 }
             }
             if (mixture_.count) prepareMixture(s);
-            spatial({levels ? stageRates_.data() : nullptr, s});
+            spatial({levels ? stageRates_.data() : nullptr, s}, true);
             if (mixture_.count && s == 2)
                 mixtureFinish<D>(mixture_, count_);
             combine(s);
@@ -870,6 +888,7 @@ public:
             if (!spaceTime_.data())
                 spaceTime_.upload(&a, 1);
             polynomials_.reserve(step_.owned ? step_.owned + step_.imports : count_);
+            detectShocks(-1);
             exported_.reserve(mortars);
             if (levels) uploadRates(profiles_, rotation, levels);
             auto const *active = levels ? profiles_.data() : nullptr;
@@ -960,8 +979,8 @@ std::size_t completedMortars() noexcept {
 template <int D, bool sr>
 std::unique_ptr<Device<D, sr>> Device<D, sr>::create(
     Basis<D> const& basis, Cell<D> *cells, int count, CellMetrics const &metrics,
-    Parameters parameters) {
-    return std::make_unique<BatchDevice<D, sr>>(basis, cells, count, metrics, parameters);
+    Parameters parameters, bool patchShocks) {
+    return std::make_unique<BatchDevice<D, sr>>(basis, cells, count, metrics, parameters, patchShocks);
 }
 
 template struct Device<2, false>;

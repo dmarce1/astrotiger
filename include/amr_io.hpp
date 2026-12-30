@@ -26,6 +26,7 @@
 #include <H5Cpp.h>
 #include <silo.h>
 
+#include "amr_apex.hpp"
 #include "amr_frame.hpp"
 #include "amr_layout.hpp"
 #include "amr_particle_io.hpp"
@@ -74,6 +75,7 @@ namespace detail {
 template <typename Hierarchy>
 void output(Hierarchy const &mesh, std::string const &base, int cycle, double time,
     bool restart = false, double boxLength = 1) {
+    OCTOII_APEX_SCOPE(siloTime, "io.amr.silo");
     constexpr int D = Hierarchy::dimensions;
     if (!(boxLength > 0 && std::isfinite(boxLength)))
         throw std::invalid_argument("Invalid AMR snapshot box length");
@@ -278,6 +280,7 @@ void output(Hierarchy const &mesh, std::string const &base, int cycle, double ti
         fractions(hydro.sahaDeuteratedOxygenIons, visualization::kDeuteratedOxygenIonNames);
         fractions(hydro.sahaDeuteratedOxygen, visualization::kDeuteratedOxygenNames);
         fractions(hydro.sahaCarbonHydrides, visualization::kCarbonHydrideNames);
+        fractions(hydro.sahaMethylene, visualization::kMethyleneNames);
         fractions(hydro.sahaLithiumHydrides, visualization::kLithiumHydrideNames);
         fractions(hydro.sahaHeliumHydrides,
             std::array{visualization::kHeHPlusFractionName, visualization::kHeDPlusFractionName});
@@ -289,42 +292,6 @@ void output(Hierarchy const &mesh, std::string const &base, int cycle, double ti
 }
 
 namespace detail {
-
-    template <bool writing>
-    void streamParticles(H5::H5File &file, std::string const &path, double length,
-        ParticleStream &stream) {
-        std::size_t count = 0;
-        if constexpr (writing) {
-            count = stream.count();
-        }
-        auto data = dark_matter::detail::particleDataset<writing>(file, path, count);
-        if constexpr (!writing) {
-            stream.beginRead(count);
-            if (stream.count() != count) {
-                throw std::runtime_error("Inconsistent AMR particle count in " + path);
-            }
-        }
-        auto space = data.getSpace();
-        auto const &type = H5::PredType::NATIVE_DOUBLE;
-        std::vector<dark_matter::Particle> buffer(stream.blockSize());
-        for (std::size_t first = 0; first < count; ) {
-            auto const block = std::span(buffer).first(std::min(buffer.size(), count - first));
-            hsize_t const rows[]{block.size(), 7}, offset[]{first, 0};
-            space.selectHyperslab(H5S_SELECT_SET, rows, offset);
-            H5::DataSpace const memory(2, rows);
-            if constexpr (writing) {
-                stream.fetch(first, block);
-                dark_matter::validate(block, length);
-                data.write(block.data(), type, memory, space);
-            } else {
-                data.read(block.data(), type, memory, space);
-                dark_matter::validate(block, length);
-                stream.load(first, block);
-            }
-            first += block.size();
-        }
-        data.close();
-    }
 
     template <bool writing, int D, bool mhd = false>
     hsize_t transferPatchTable(auto const &mesh, std::vector<PatchBox<D>> &layout,
@@ -468,8 +435,8 @@ namespace detail {
                 throw std::invalid_argument("Invalid fixed AMR profile configuration");
             // Version 12 extends the mixed checkpoint with a stellar suffix.
             bool const stellar = gravity && gravity->stars;
-            if (stellar && (!mixed || gravity->stream))
-                throw std::invalid_argument("Star formation requires local particle storage");
+            if (stellar && !mixed)
+                throw std::invalid_argument("Star formation requires a mixed checkpoint");
             int const format = attribute(key,
                 stellar ? 12 : advected ? 11 : profile ? 10 : coupled ? 9 : gravity ? (mixed ? 8 : 6) : mhd ? 4 :
                 scaled ? (omega.rotating() ? 7 : 5) : omega.rotating() ? 3 : 2);
@@ -913,8 +880,14 @@ namespace detail {
                 }
                 finish(background, std::move(potentials));
             } else if (gravity && gravity->stream) {
-                streamParticles<writing>(file, path, gravity->length, *gravity->stream);
+                star_formation::Population staged;
+                auto *stars = stellar && !writing ? &staged : gravity->stars;
+                streamParticles<writing>(file, path, gravity->length, *gravity->stream,
+                    step.time, stars, attribute, require);
                 finish();
+                if constexpr (!writing) {
+                    if (stellar) *gravity->stars = std::move(staged);
+                }
             } else if (mixed) {
                 if constexpr (writing) {
                     dark_matter::detail::transferParticles<true>(
@@ -955,6 +928,7 @@ template <typename Hierarchy>
 void writeCheckpoint(Hierarchy const& mesh, std::string const& filename, int cycle, double time,
     std::optional<GravityCheckpoint> gravity = std::nullopt, int regridOffset = 0,
     std::optional<ProfileClock> profile = std::nullopt) {
+    OCTOII_APEX_SCOPE(writeTime, "io.amr.write");
     detail::checkpointTransfer<true>(mesh, filename, {cycle, time}, std::nullopt, gravity,
         std::nullopt, &regridOffset, nullptr, profile ? &*profile : nullptr);
 }
@@ -965,6 +939,7 @@ checkpoint::Step readCheckpoint(Hierarchy& mesh, std::string const& filename,
     std::optional<GravityCheckpoint> gravity = std::nullopt,
     std::optional<int> expectedSpecies = std::nullopt, int *regridOffset = nullptr,
     ProfileClock *profile = nullptr) {
+    OCTOII_APEX_SCOPE(readTime, "io.amr.read");
     // Streams load directly into fresh owner stores. Never tear down a live
     // session if a caller accidentally tries to restart on top of it.
     constexpr bool staged = requires { mesh.cancelGasRead(); };

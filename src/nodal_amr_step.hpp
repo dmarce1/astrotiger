@@ -18,6 +18,7 @@
 #include "nodal_amr_rk.hpp"
 #include "nodal_amr_transfer.hpp"
 #include "runge_kutta.hpp"
+#include "transverse_shocks.hpp"
 
 namespace nodal::adaptive {
 
@@ -60,6 +61,15 @@ class Stepper {
         }
     };
 
+    struct Shock {
+        unsigned char normals = 0;
+        void mark(int axis) { normals |= 1u << axis; }
+        bool operator[](int axis) const { return (normals & (2u >> axis)) != 0; }
+    };
+    struct Sensor {
+        double pressure, rho, momentum;
+    };
+    std::vector<Shock> shocks_;
     std::vector<Cell> stage_, anchor_, low_;
     // The first ADER sample is dead after its cell correction. Reuse
     // the stage buffer for it until that correction writes the result.
@@ -84,6 +94,10 @@ class Stepper {
         amr::Interface f;
         bool coarseLeft;
         bool meanOnly = false;
+        Shock coarseShock{};
+        // Across a time gap, compare the active stage to the other
+        // level's mean at the last common time.
+        Sensor frozen{};
         Face fineFlux{};
         rk::History history{};
         Face firstMoment{};
@@ -131,12 +145,12 @@ class Stepper {
     }
 
     template <bool ader>
-    static Face averageFlux(int axis, auto states) {
+    static Face averageFlux(int axis, Shock shock, auto states) {
         auto const flux = [&](int t) {
             auto const [left, right] = states(t);
             Face result;
             for (int k = 0; k < order; ++k)
-                result[k] = Hllc::lowFlux(left[k], right[k], axis);
+                result[k] = Hllc::lowFlux(left[k], right[k], axis, shock);
             return result;
         };
         auto common = flux(0);
@@ -153,8 +167,10 @@ class Stepper {
 
     // Both owners solve the same Riemann problem with identical operand order.
     // Process local and remote neighbors in mesh order, including corners.
-    void exchange(Mesh const &mesh, int level, auto &comm, auto pack, auto consume) {
-        bool const remote = level < 0 ? (mesh.matching | mesh.mixed) : (mesh.matching & (1u << level));
+    void exchange(Mesh const &mesh, int level, auto &comm, auto pack, auto consume,
+        bool includeChildren = false) {
+        unsigned const levels = mesh.matching | (includeChildren ? mesh.mixed : 0);
+        bool const remote = level < 0 ? (mesh.matching | mesh.mixed) : (levels & (1u << level));
         if (!remote) return consume(incoming_);
         incoming_.transfer(comm, [&](Buffers &rows) {
             for (auto const &f : mesh.plan.interfaces) {
@@ -164,7 +180,89 @@ class Stepper {
                 if (l == mesh.rank) pack(rows[r], f, true);
                 if (r == mesh.rank) pack(rows[l], f, false);
             }
+            if (includeChildren) {
+                for (auto const &m : split_[level]) {
+                    bool const left = mesh.owns(m.f.left.patch);
+                    auto const peer = mesh.owner((left ? m.f.right : m.f.left).patch);
+                    if (peer != mesh.rank) pack(rows[peer], m.f, left);
+                }
+            }
         }, consume);
+    }
+
+    // The limiter bounds are not live until after the common fluxes.
+    // Leave parent means there while advancing finer levels recursively.
+    Sensor sensor(std::size_t i, int axis) const {
+        auto const &b = bounds_[i];
+        return {b[0].lo, b[0].hi, axis == 0 ? b[1].lo : b[1].hi};
+    }
+
+    static Sensor childSensor(Cell const &cell, int axis) {
+        auto const u = mean(cell);
+        return {u.getPressure(), u.getDensity(), u[axis]};
+    }
+
+    static bool jump(bool left, Sensor a, Sensor b) {
+        if (!left) std::swap(a, b);
+        return strongTransverseShock(a.pressure, a.rho, a.momentum,
+            b.pressure, b.rho, b.momentum, Gas::kGamma);
+    }
+
+    void detect(Mesh const &mesh, int level, std::vector<Cell> const &input,
+        bool firstStage, auto &comm) {
+        cells(mesh, level, [&](auto i, int) {
+            auto const u = mean(input[i]);
+            bounds_[i][0] = {u.getPressure(), u.getDensity()};
+            bounds_[i][1] = {u[0], u[1]};
+            shocks_[i] = {};
+        });
+        if (level > mesh.first) {
+            for (auto const &m : split_[level - 1]) {
+                if (!mesh.owns(m.cell(false).patch)) continue;
+                auto const i = mesh.index(m.cell(false));
+                int const d = m.f.axis;
+                auto const c = m.cell(true);
+                auto const coarse = mesh.owns(c.patch) ? sensor(mesh.index(c), d) : m.frozen;
+                if (jump(m.coarseLeft, coarse, sensor(i, d))) shocks_[i].mark(d);
+            }
+        }
+
+        // A corner may see a jump on a different owner than the one
+        // solving its transverse face. Finish all incident jumps first,
+        // then include each owner's mask in its existing trace packet.
+        bool const parent = level >= 0 && level < mesh.last;
+        exchange(mesh, level, comm, [&](auto &row, amr::Interface f, bool left) {
+            auto const c = left ? f.left : f.right;
+            auto const i = mesh.index(c);
+            auto const s = level >= 0 && mesh.layout[c.patch].level > level ?
+                childSensor(input[i], f.axis) : sensor(i, f.axis);
+            row.insert(row.end(), {s.pressure, s.rho, s.momentum});
+        }, [&](FaceExchange &in) {
+            auto const read = [&](amr::Cell c) {
+                auto const row = in.read(mesh.owner(c.patch), 3);
+                return Sensor{row[0], row[1], row[2]};
+            };
+            faces(mesh, [&](amr::Interface f) {
+                auto const get = [&](amr::Cell c) {
+                    return mesh.owns(c.patch) ? sensor(mesh.index(c), f.axis) : read(c);
+                };
+                if (!jump(true, get(f.left), get(f.right))) return;
+                if (mesh.owns(f.left.patch)) shocks_[mesh.index(f.left)].mark(f.axis);
+                if (mesh.owns(f.right.patch)) shocks_[mesh.index(f.right)].mark(f.axis);
+            }, level);
+            if (!parent) return;
+            for (auto &m : split_[level]) {
+                auto const c = m.cell(true), f = m.cell(false);
+                if (firstStage) {
+                    if (!mesh.owns(c.patch)) m.frozen = read(c);
+                    else if (!mesh.owns(f.patch)) m.frozen = read(f);
+                    else m.frozen = childSensor(input[mesh.index(f)], m.f.axis);
+                }
+                if (!mesh.owns(c.patch)) continue;
+                auto const i = mesh.index(c);
+                if (jump(m.coarseLeft, sensor(i, m.f.axis), m.frozen)) shocks_[i].mark(m.f.axis);
+            }
+        }, parent && firstStage);
     }
 
     template <bool ader>
@@ -178,11 +276,18 @@ class Stepper {
         };
         exchange(mesh, level, comm, [&](auto &row, amr::Interface f, bool left) {
             Statistics ignored;
+            row.push_back(shocks_[mesh.index(left ? f.left : f.right)].normals);
             for (int t = 0; t < (ader ? order : 1); ++t)
                 appendFace(row, local(f, left, t, ignored));
         }, [&](FaceExchange &in) {
             faces(mesh, [&](amr::Interface f) {
-                auto const common = averageFlux<ader>(f.axis, [&](int t) {
+                auto const normals = [&](amr::Cell c) {
+                    auto const peer = mesh.owner(c.patch);
+                    return peer == mesh.rank ? shocks_[mesh.index(c)].normals :
+                        static_cast<unsigned char>(in.read(peer, 1)[0]);
+                };
+                Shock const shock{static_cast<unsigned char>(normals(f.left) | normals(f.right))};
+                auto const common = averageFlux<ader>(f.axis, shock, [&](int t) {
                     auto const get = [&](bool left) {
                         auto const peer = mesh.owner((left ? f.left : f.right).patch);
                         return peer == mesh.rank ? local(f, left, t, trial) : in.face(peer);
@@ -293,20 +398,25 @@ class Stepper {
         // Each side needs the coarse expansion. Send the smaller donor
         // cell once per run of subfaces, counting fallbacks at its owner.
         ship(mesh, l, true, comm, [&](Mortar &m) {
-            predict(m, working_[mesh.index(m.cell(true))], trial);
+            auto const i = mesh.index(m.cell(true));
+            m.coarseShock = shocks_[i];
+            predict(m, working_[i], trial);
         }, [&](auto &row, Mortar const &m) {
             auto const peer = mesh.owner(m.cell(false).patch);
             auto const cell = m.cell(true);
-            if (changed(donors_[peer].sent, cell))
+            if (changed(donors_[peer].sent, cell)) {
+                row.push_back(m.coarseShock.normals);
                 for (auto const &v : working_[mesh.index(cell)])
                     row.insert(row.end(), v.begin(), v.end());
+            }
         }, [&](FaceExchange &in, auto peer, Mortar &m) {
             auto &donor = donors_[peer];
             Cell u;
             if (changed(donor.received, m.cell(true)))
-                donor.data = in.read(peer, u.size() * Gas::kFields).data();
+                donor.data = in.read(peer, 1 + u.size() * Gas::kFields).data();
+            m.coarseShock.normals = static_cast<unsigned char>(*donor.data);
             for (std::size_t i = 0; i < u.size(); ++i)
-                std::copy_n(donor.data + i * Gas::kFields, Gas::kFields, u[i].begin());
+                std::copy_n(donor.data + 1 + i * Gas::kFields, Gas::kFields, u[i].begin());
             Statistics ignored;
             predict(m, u, ignored);
         });
@@ -315,16 +425,18 @@ class Stepper {
     void aderTraces(Mesh const &mesh, Transfer const &transfer, int l, Statistics &trial, auto &comm) {
         ship(mesh, l, true, comm, [&](Mortar &m) {
             auto const i = mesh.index(m.cell(true));
+            m.coarseShock = shocks_[i];
             m.neighbor = stencil(working_[i]);
             for (int t = 0; t < order; ++t)
                 m.history[t] = trace(sample(i, t), m.f.axis, m.coarseLeft, m.f.half, transfer, trial);
         }, [](auto &row, Mortar const &m) {
             for (int t = 0; t < order; ++t) appendFace(row, m.history[t]);
-            row.insert(row.end(), {m.neighbor.lo, m.neighbor.hi});
+            row.insert(row.end(), {m.neighbor.lo, m.neighbor.hi, double(m.coarseShock.normals)});
         }, [](FaceExchange &in, auto peer, Mortar &m) {
             for (int t = 0; t < order; ++t) m.history[t] = in.face(peer);
-            auto const r = in.read(peer, 2);
+            auto const r = in.read(peer, 3);
             m.neighbor = {r[0], r[1]};
+            m.coarseShock.normals = static_cast<unsigned char>(r[2]);
         });
     }
 
@@ -378,7 +490,9 @@ class Stepper {
             auto const i = mesh.index(m.cell(false));
             Bounds range = m.neighbor;
             Face baseline;
-            auto const flux = averageFlux<ader>(m.f.axis, [&](int t) {
+            Shock shock = m.coarseShock;
+            shock.normals |= shocks_[i].normals;
+            auto const flux = averageFlux<ader>(m.f.axis, shock, [&](int t) {
                 auto const fine = trace(ader ? sample(i, t) : input[i], m.f.axis,
                     !m.coarseLeft, -1, transfer, trial);
                 Face coarse;
@@ -452,6 +566,7 @@ class Stepper {
         Statistics &trial, auto &comm) {
         auto const &initialState = level < 0 ? mesh.state : working_;
         auto const &input = stage == 1 ? initialState : stage_;
+        if (stage > 1) detect(mesh, level, input, false, comm);
         cells(mesh, level, [&](auto i, int l) {
             auto const &scale = scales_[l];
             auto const &u = input[i];
@@ -459,7 +574,7 @@ class Stepper {
             low = u;
             Fct::forEachLine([&](int axis, int start, int stride) {
                 for (int k = 0, j = start; k + 1 < order; ++k, j += stride) {
-                    auto const flux = Fct::lowFlux(u[j], u[j + stride], axis);
+                    auto const flux = Fct::lowFlux(u[j], u[j + stride], axis, shocks_[i]);
                     low[j] -= scale[k] * flux;
                     low[j + stride] += scale[k + 1] * flux;
                 }
@@ -508,7 +623,7 @@ class Stepper {
                 Cell delta{};
                 double const factor = Fct::apply(
                     [&](int j) -> Gas const & { return input[i][j]; },
-                    [&](int j) -> Gas const & { return low[j]; }, bounds, scale, delta, trial, 0., timeFlux);
+                    [&](int j) -> Gas const & { return low[j]; }, bounds, scale, delta, trial, 0., timeFlux, shocks_[i]);
                 if (bounded(policy_))
                     detail::boundedUpdate<order>(sodBounds(), low, delta, factor, trial);
                 for (int j = 0; j < Fct::kNodes; ++j) {
@@ -533,6 +648,9 @@ class Stepper {
     template <bool ader>
     void advance(Mesh const &mesh, Transfer const &transfer, int l, int sub, double dtOverBaseH,
         Statistics &trial, auto &comm) {
+        // The first mask is also the coarse control for all child
+        // substeps, and is shared by every ADER quadrature point.
+        detect(mesh, l, l < 0 ? mesh.state : working_, true, comm);
         bool const children = l >= 0 && l < mesh.last;
         if (children) {
             for (auto &m : split_[l]) {
@@ -600,6 +718,7 @@ public:
             stage_.resize(n);
             low_.resize(n);
             bounds_.resize(n);
+            shocks_.resize(n);
             if (localSteps) {
                 // A rejected child step must roll back every level, including
                 // previously completed siblings and all trial statistics.

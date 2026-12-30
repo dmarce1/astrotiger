@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Check local and two-owner Cen–Ostriker evolution and interchangeable restarts."""
+
+import argparse
+import csv
+import filecmp
+import math
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import tempfile
+
+
+BASE = "sod_3d_gravity_dm"
+COLD = 32
+COLD_MASS = 0.01
+
+
+def command(args, distributed):
+    if not distributed:
+        return [args.driver, "--hpx:threads=1", "--amr.parallel=false"]
+    if any(Path(word).name == "hpxrun.py" for word in args.launcher):
+        start = [*args.launcher, "-l", "2", "-t", "1", "--", args.driver]
+    else:
+        start = [*args.launcher, args.driver, "--hpx:threads=1", "--hpx:localities=2",
+                 "--hpx:ini=hpx.parcel.mpi.enable=1"]
+    return [*start, "--amr.parallel=true", "--amr.distributed=true"]
+
+
+def run(args, directory, distributed, *, restart=None, quiet=False, reject=False,
+        width=8, adaptive=False, suppress=False):
+    directory.mkdir()
+    # Eight octree blocks split the shock across owners. The smaller box leaves
+    # a participant with no gas or particles, but still owning Poisson slabs.
+    cmd = [*command(args, distributed), "--hpx:use-process-mask", "--hpx:bind=none",
+           "--run.problem=sod_3d", f"--grid.cellsPerAxis={width}", "--amr.layout=octree",
+           "--amr.blockSize=4", "--gravity.darkMatter=true", f"--initial.totalMass={COLD_MASS}",
+           f"--initial.particleCount={7 if restart else COLD}", "--hydro.velocityUnit=1e5",
+           "--starFormation.enabled=true", "--starFormation.minimumMass=0",
+           f"--starFormation.overdensityThreshold={100 if suppress else 0}",
+           "--starFormation.useJeans=false",
+           "--starFormation.minimumTime=0"]
+    if adaptive:
+        cmd += ["--hydro.integrator=ader", "--amr.levels=1", "--amr.subcycle=true",
+                "--amr.regridInterval=1", "--amr.threshold=0.01",
+                "--hydro.composition=H,C", "--run.finalTime=0.0075"]
+    else:
+        cmd += ["--hydro.integrator=rk", "--amr.levels=0", "--run.finalTime=0.025"]
+    if restart:
+        cmd.append(f"--checkpoint.restart={restart}")
+    if quiet:
+        cmd += ["--output.enabled=false", "--amr.batchCycles=4"]
+    else:
+        cmd += ["--output.enabled=true", "--checkpoint.interval=1", "--output.interval=1"]
+    if reject:
+        cmd.append("--starFormation.efficiency=0.5")
+    result = subprocess.run(cmd, cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, errors="replace")
+    output = result.stdout
+    if reject:
+        if result.returncode <= 0 or "Incompatible star_efficiency" not in output:
+            raise RuntimeError(f"Expected incompatible stellar efficiency\n{output[-2000:]}")
+        return
+    if result.returncode:
+        raise RuntimeError(f"{directory.name} exited {result.returncode}\n{output[-2000:]}")
+
+    fields = dict(re.findall(r"\b(\w+)=(\S+)", output))
+    stars, count = int(fields["stars"]), int(fields["particles"])
+    if ((stars == 0) != suppress or count != COLD + stars or int(fields["dark_matter_particles"]) != COLD
+            or not math.isclose(float(fields["particle_mass"]),
+                                COLD_MASS + float(fields["stellar_mass"]), rel_tol=1e-12)):
+        raise RuntimeError(f"Inconsistent stellar population in {directory.name}\n{output}")
+    if distributed:
+        remote = int(fields["remote_particle_steps"])
+        if (int(fields["localities"]) != 2 or int(fields["resident_particles"]) != count
+                or (remote > 0) != (width > 4) or int(fields["remote_poisson_cells"]) <= 0):
+            raise RuntimeError(f"Unexpected particle or slab ownership in {directory.name}\n{output}")
+    if adaptive and (fields["stepping"] != "subcycle" or int(fields["finest_level"]) == 0):
+        raise RuntimeError(f"Missing subcycled refinement\n{output}")
+    if quiet and any(directory.glob(f"{BASE}.*")):
+        raise RuntimeError("Output-disabled evolution created snapshots")
+    return fields
+
+
+def compare(args, reference, other, last, start=0):
+    for cycle in range(start, last + 1):
+        prefix = f"{BASE}.{cycle}."
+        for ext in ("csv", "stars.csv"):
+            name = prefix + ext
+            if not filecmp.cmp(reference / name, other / name, shallow=False):
+                raise RuntimeError(f"{other.name} changed {name}")
+        # A restart publishes its initial snapshots but only checkpoints new steps.
+        if cycle > start:
+            name = prefix + "chk.h5"
+            subprocess.run([args.compare, reference / name, other / name], check=True)
+
+
+def check_births(directory, last, stars):
+    def births(cycle):
+        with (directory / f"{BASE}.{cycle}.stars.csv").open(newline="") as stream:
+            return list(csv.DictReader(stream))
+
+    first, final = births(1), births(last)
+    if not first or not len(first) < len(final) == stars or first != final[:len(first)]:
+        raise RuntimeError("Existing stars changed or no new stars formed after the restart point")
+    for particle_id, row in enumerate(final, COLD):
+        if (int(row["id"]) != particle_id or not 0 < float(row["dynamical_time"]) < math.inf
+                or not 0 <= float(row["metallicity"]) <= 1):
+            raise RuntimeError(f"Invalid birth record {row}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("driver", type=Path)
+    parser.add_argument("--launcher", type=shlex.split, required=True)
+    parser.add_argument("--compare", type=Path, required=True)
+    args = parser.parse_args()
+    args.driver = args.driver.resolve(strict=True)
+    args.compare = args.compare.resolve(strict=True)
+    if not args.launcher:
+        parser.error("Supply a two-locality HPX launcher")
+
+    with tempfile.TemporaryDirectory(prefix="octoII_stars_") as tmp:
+        root = Path(tmp)
+        local, remote = root / "local", root / "remote"
+        ref = run(args, local, False)
+        last = int(ref["steps"])
+        check_births(local, last, int(ref["stars"]))
+        full = run(args, remote, True)
+        compare(args, local, remote, last)
+        seed = f"{BASE}.1.chk.h5"
+        for origin, distributed in ((local, True), (remote, False)):
+            resumed = root / f"from_{origin.name}"
+            run(args, resumed, distributed, restart=origin / seed)
+            compare(args, local, resumed, last, start=1)
+        run(args, root / "incompatible", True, restart=local / seed, reject=True)
+        quiet = run(args, root / "quiet", True, quiet=True)
+        for key in ("steps", "stars", "stellar_mass", "mass", "energy", "particle_kinetic",
+                    "particle_px", "particle_py", "particle_pz"):
+            if not ref[key] == full[key] == quiet[key]:
+                raise RuntimeError(f"Local, distributed or batched evolution differs in {key}")
+        for name, options in (("idle", {"width": 4}), ("adaptive", {"adaptive": True})):
+            left, right = root / f"{name}_local", root / f"{name}_remote"
+            result = run(args, left, False, **options)
+            run(args, right, True, **options)
+            compare(args, left, right, int(result["steps"]))
+        # This checkpoint has the stellar policy but no star_births dataset.
+        empty = root / "empty"
+        control = run(args, empty, True, suppress=True)
+        resumed = root / "still_empty"
+        run(args, resumed, True, suppress=True, restart=empty / seed)
+        compare(args, empty, resumed, int(control["steps"]), start=1)
+        if not math.isclose(float(control["mass"]), float(full["mass"]) + float(full["stellar_mass"]),
+                            rel_tol=1e-12):
+            raise RuntimeError("The gas deficit does not match the stellar mass")
+        print(f"Matched {last} steps and {ref['stars']} stars, both restart directions, "
+              "empty stellar restart, batched evolution, idle owner and subcycled ADER")
+
+
+if __name__ == "__main__":
+    main()

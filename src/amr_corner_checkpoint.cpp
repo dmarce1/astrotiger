@@ -13,6 +13,7 @@
 #include <H5Cpp.h>
 
 #include "amr_checkpoint_words.hpp"
+#include "amr_console.hpp"
 #include "amr_corner_mesh.hpp"
 #include "checkpoint_dataset.hpp"
 #include "pending_output.hpp"
@@ -164,9 +165,8 @@ void metadata(H5::H5File& file, int width, int order, Header& h, auto& layout) {
 void share(Header& h, Layout& layout) {
     if (distributed::sites() == 1) return;
     namespace words = checkpoint_words;
-    distributed::Words packets(distributed::sites());
+    std::vector<std::uint32_t> data;
     if (!distributed::rank()) {
-        auto& data = packets[1];
         data.reserve(2 * (h.state.size() + h.counts.size() + layout.size()));
         for (auto x : h.state) words::append(data, x);
         for (auto n : h.counts) words::append(data, n);
@@ -174,11 +174,9 @@ void share(Header& h, Layout& layout) {
             for (int d = 0; d < 2; ++d)
                 data.push_back(words::interval(l, b.lowerBound(d), b.upperBound(d)));
         }
-        for (std::size_t s = 2; s < packets.size(); ++s) packets[s] = data;
     }
-    auto const received = distributed::exchangeWords(std::move(packets));
+    data = distributed::broadcastRows(std::move(data));
     if (distributed::rank()) {
-        auto const& data = received[0];
         std::size_t i = 0;
         for (auto& x : h.state) x = words::take<double>(data, i);
         for (auto& n : h.counts) n = words::take<std::uint64_t>(data, i);
@@ -191,8 +189,8 @@ void share(Header& h, Layout& layout) {
     }
 }
 
-// Each site walks the same runs. One global exchange per bounded group
-// of patch-major cells, no addresses or runtime ownership stored on disk.
+// All sites walk the same bounded block in patch order. The console
+// transfers its own cells directly between the mesh and the disk buffer.
 template <bool writing>
 void transfer(std::optional<H5::H5File>& file, auto& mesh) {
     auto const& type = H5::PredType::NATIVE_DOUBLE;
@@ -204,6 +202,7 @@ void transfer(std::optional<H5::H5File>& file, auto& mesh) {
         ds.emplace(dataset<writing>(*file, "cells", type, cells, fields));
         block.resize(std::min(cells, capacity) * fields);
     });
+    auto const me = distributed::rank(), sites = distributed::sites();
     bool invalid = false;
     std::size_t patch = 0, within = 0;
     for (hsize_t base = 0; base < cells; base += capacity) {
@@ -216,7 +215,6 @@ void transfer(std::optional<H5::H5File>& file, auto& mesh) {
             if constexpr (writing) ds->write(block.data(), type, mem, slab);
             else ds->read(block.data(), type, mem, slab);
         };
-        if constexpr (!writing) console(disk);
         std::size_t const p0 = patch, i0 = within;
         auto const visit = [&](auto const& apply) {
             patch = p0;
@@ -235,33 +233,66 @@ void transfer(std::optional<H5::H5File>& file, auto& mesh) {
             double const p = u.getPressure();
             return p > 0 && std::isfinite(p);
         };
-        Packets send(distributed::sites());
-        visit([&](std::size_t owner, hsize_t offset) {
-            if constexpr (writing) {
-                if (mesh.part.owns(patch)) {
-                    auto const& u = mesh.cells[patch][within];
-                    invalid |= !valid(u);
-                    send[0].insert(send[0].end(), u.begin(), u.end());
-                }
-            } else if (file) {
-                auto& dest = send[owner];
-                dest.insert(dest.end(), block.begin() + offset, block.begin() + offset + fields);
-            }
-        });
-        auto const received = distributed::exchange(std::move(send));
-        std::vector<std::size_t> pos(received.size());
-        visit([&](std::size_t owner, hsize_t offset) {
-            if constexpr (writing) {
-                if (file)
-                    for (hsize_t f = 0; f < fields; ++f)
-                        block[offset + f] = received[owner].at(pos[owner]++);
-            } else if (mesh.part.owns(patch)) {
-                auto& u = mesh.cells[patch][within];
-                for (auto& v : u) v = received[0].at(pos[0]++);
+        bool remote = false;
+        Packets rows;
+        Buffer row;
+        if constexpr (writing) {
+            visit([&](std::size_t owner, hsize_t offset) {
+                remote |= owner != 0;
+                if (owner != me) return;
+                auto const& u = mesh.cells[patch][within];
                 invalid |= !valid(u);
+                if (me) row.insert(row.end(), u.begin(), u.end());
+                else std::copy(u.begin(), u.end(), block.begin() + offset);
+            });
+            if (remote) rows = distributed::gatherRows(std::move(row));
+            console([&] {
+                if (remote) {
+                    std::vector<std::size_t> pos(sites);
+                    visit([&](std::size_t owner, hsize_t offset) {
+                        if (owner)
+                            for (hsize_t f = 0; f < fields; ++f)
+                                block[offset + f] = rows[owner].at(pos[owner]++);
+                    });
+                }
+                disk();
+            });
+        } else {
+            console([&] {
+                disk();
+                visit([&](std::size_t owner, hsize_t offset) {
+                    if (owner) {
+                        if (!remote) rows.resize(sites);
+                        remote = true;
+                        auto& dest = rows[owner];
+                        dest.insert(dest.end(), block.begin() + offset, block.begin() + offset + fields);
+                    } else {
+                        auto& u = mesh.cells[patch][within];
+                        std::copy_n(block.begin() + offset, fields, u.begin());
+                        invalid |= !valid(u);
+                    }
+                });
+            });
+            std::size_t expected = 0;
+            if (me) visit([&](std::size_t owner, hsize_t) {
+                remote |= owner != 0;
+                if (owner == me) expected += fields;
+            });
+            if (remote) {
+                row = distributed::scatterRows(std::move(rows));
+                if (row.size() != expected) invalid = true;
+                else if (expected) {
+                    std::size_t pos = 0;
+                    visit([&](std::size_t owner, hsize_t) {
+                        if (owner != me) return;
+                        auto& u = mesh.cells[patch][within];
+                        std::copy_n(row.data() + pos, fields, u.begin());
+                        pos += fields;
+                        invalid |= !valid(u);
+                    });
+                }
             }
-        });
-        if constexpr (writing) console(disk);
+        }
     }
     require(!distributed::maximum({double(invalid), 0, 0, 0})[0], "invalid state");
     console([&] {

@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "amr_console.hpp"
 #include "amr_planar_step.hpp"
 
 namespace amr::physical {
@@ -104,12 +105,11 @@ public:
 
     void collect(Mesh<State> const& mesh, Stepper<State> const& step, Domains const& d, bool output) {
         auto const sites = distributed::sites();
-        std::vector<std::vector<double>> send;
+        std::vector<double> send;
         localPhase([&] {
-            send.resize(sites);
-            pack(send[0], mesh, step, d, output && distributed::rank() != 0);
+            pack(send, mesh, step, d, output && distributed::rank() != 0);
         });
-        rows = distributed::exchange(std::move(send));
+        rows = distributed::gatherRows(std::move(send));
         if (distributed::rank()) return;
         if (output) offset.resize(mesh.layout.size());
         std::vector<std::size_t> start(sites, 8);

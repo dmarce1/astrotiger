@@ -12,11 +12,33 @@
         return nodes;
     }
 
-    template <int dimensions, typename V, size_t count>
+    template <typename V>
+    auto patchShock(size_t left, size_t right, int axis) const {
+        if constexpr (!kPatchShocks) {
+            return false;
+        } else {
+            using Mask = decltype(V{} < V{});
+            if (shockFlags_.empty()) return Mask(false);
+            auto const marked = [&](size_t lane) {
+                return ((shockFlags_[left + lane] | shockFlags_[right + lane]) & ~(1u << axis)) != 0;
+            };
+            if constexpr (std::experimental::is_simd_v<V>) {
+                Mask mask(false);
+                for (size_t i = 0; i < V::size(); ++i)
+                    mask[i] = marked(i);
+                return mask;
+            } else {
+                return marked(0);
+            }
+        }
+    }
+
+    template <int dimensions, typename V, size_t count, typename Mask = bool>
     void projectEulerFlux(std::array<std::array<V, count>, kFieldCount>& left,
         std::array<std::array<V, count>, kFieldCount> const& right, int dim, size_t cell,
         amr::RotationSample<kModeCount> sample = {},
-        stellar_eos::PlasmaSamples<double, count> const* facePlasma = nullptr) const {
+        std::type_identity_t<stellar_eos::PlasmaSamples<double, count>> const* facePlasma = nullptr,
+        Mask const &shock = false) const {
         withMotion<V>(cell, [&]<typename Motion>(Motion const& motion) {
             auto const solve = [&]<typename T>(State<T> const &l, State<T> const &r, size_t q) {
                 if constexpr (kHelmholtz) {
@@ -32,14 +54,17 @@
                     }
                     return solveRiemannProblem(l, r, dim, a, b);
                 } else if constexpr (std::is_same_v<Motion, std::nullptr_t>) {
-                    return solveRiemannProblem(l, r, dim);
+                    if constexpr (kPatchShocks)
+                        return solveRiemannProblem(l, r, dim, shock);
+                    else
+                        return solveRiemannProblem(l, r, dim);
                 } else if constexpr (std::is_same_v<T, V>) {
-                    return solveRiemannProblem(l, r, dim, false, motion.template speed<true>(dim, q));
+                    return solveRiemannProblem(l, r, dim, shock, motion.template speed<true>(dim, q));
                 } else {
                     // An isolated mortar packs adjacent nodes of one face. Each
                     // lane has its own tangential position in the rotating mesh.
                     T const speed([&](auto lane) { return motion.template speed<true>(dim, q + lane); });
-                    return solveRiemannProblem(l, r, dim, false, speed);
+                    return solveRiemannProblem(l, r, dim, shock, speed);
                 }
             };
             if constexpr (kInteriorWidth == 0 && !std::experimental::is_simd_v<V>) {
@@ -73,7 +98,8 @@
                 projectFlux<kDimensionCount>(left, right, dim, leftCell,
                     shocks.template face<V>(leftCell, dim));
             } else {
-                projectEulerFlux<kDimensionCount>(left, right, dim, rightCell, sample);
+                projectEulerFlux<kDimensionCount>(left, right, dim, rightCell, sample, nullptr,
+                    patchShock<V>(leftCell, rightCell, dim));
             }
             static_assert(FaceBasis::average[0] == 0);
             recordMass<true>(dim, leftCell, left, leftCell, rightCell, scale);
@@ -145,7 +171,8 @@
         } else if constexpr (kMHD) {
             projectFlux(left, right, dim, leftCell, cleaningSpeed_);
         } else if constexpr (patchFlux) {
-            projectEulerFlux<kDimensionCount - 1>(left, right, dim, leftCell);
+            projectEulerFlux<kDimensionCount - 1>(left, right, dim, leftCell, {}, nullptr,
+                patchShock<V>(leftCell, leftCell + interior.strides()[dim], dim));
         } else {
             projectFlux(left, right, dim, leftCell, faceData...);
         }

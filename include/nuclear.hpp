@@ -49,7 +49,12 @@ public:
 private:
     // Index of each network nucleus in the caller's arrays.
     std::array<std::uint8_t, count> slot_{};
+    friend struct HydroBurnStep;
+    Burn burnParcel(double density, double seconds, std::span<double> values,
+        double& internalEnergy, double& totalEnergy) const;
     Burn advance(double density, double thermal, double dt, std::span<double> values,
+        double* internalEnergy, double* totalEnergy) const;
+    Burn integrateCell(double density, double thermal, double dt, std::span<double> values,
         double* internalEnergy, double* totalEnergy) const;
 };
 

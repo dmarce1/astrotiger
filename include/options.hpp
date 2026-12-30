@@ -171,6 +171,7 @@ struct Options {
         bool sahaFormylIons = false;    // HCO+ and DCO+.
         bool sahaIsoformylIons = false;    // HOC+ and DOC+.
         bool sahaCarbonHydrides = false;    // CH, CD and their singly charged ions.
+        bool sahaMethylene = false;         // CH2, CHD, CD2 and their singly charged ions.
         chemistry::Composition::Ionization sahaProjection;
         void useLocalSaha() {
             if (composition.empty())
@@ -189,6 +190,7 @@ struct Options {
         double atmospherePressure = 0;
         double atmosphereCutoff = 1.01;
         double maxMagnetization = 0;
+        double starOmega = 0.01509; // d(phi)/dt, BU2 in G=c=M_sun=1
         RiemannSolver srhdSolver = kDefaultSrhdSolver;
         RiemannSolver mhdSolver = kDefaultMhdSolver;
         MhdCleaning mhdCleaning = MhdCleaning::ct;
@@ -313,6 +315,8 @@ struct Options {
         ar & hydro.magneticDiffusivity & hydro.species;
         ar & hydro.valenciaLimiter & hydro.shockThreshold & hydro.atmosphereDensity;
         ar & hydro.atmospherePressure & hydro.atmosphereCutoff & hydro.maxMagnetization;
+        if (run.problem == "grhd_rotating_star")
+            ar & hydro.starOmega;
         ar & hydro.composition & hydro.fixedPlasma & hydro.localSaha & hydro.sahaH2 & hydro.sahaDeuterium;
         ar & hydro.sahaHydrogenIons & hydro.sahaDeuteriumIons & hydro.sahaHeliumHydrides;
         ar & hydro.sahaLithiumHydrides;
@@ -321,7 +325,7 @@ struct Options {
         ar & hydro.sahaOxygenIons;
         ar & hydro.sahaDeuteratedOxygenIons;
         ar & hydro.sahaFormylIons;
-        ar & hydro.sahaIsoformylIons & hydro.sahaCarbonHydrides;
+        ar & hydro.sahaIsoformylIons & hydro.sahaCarbonHydrides & hydro.sahaMethylene;
         if constexpr (requires { ar >> hydro.localSaha; }) {
             if (hydro.localSaha)
                 hydro.useLocalSaha();

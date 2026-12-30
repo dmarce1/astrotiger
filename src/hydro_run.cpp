@@ -328,6 +328,8 @@ void reportHelmholtz() {
         std::printf("hydro.sahaOxygenIons=true\n");
     if (h.sahaFormylIons)
         std::printf("hydro.sahaFormylIons=true\n");
+    if (h.sahaMethylene)
+        std::printf("hydro.sahaMethylene=true\n");
     if (h.sahaCarbonHydrides)
         std::printf("hydro.sahaCarbonHydrides=true\n");
     if (h.sahaIsoformylIons)

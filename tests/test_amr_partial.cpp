@@ -19,8 +19,8 @@
 
 namespace {
 template <class Mesh>
-int compare(char const *name, amr::TimeStepping stepping, int species, bool automatic = false) {
-    constexpr int D = Mesh::dimensions;
+int compare(char const *name, amr::TimeStepping stepping, int species, bool automatic = false, bool shock = false) {
+    static constexpr int D = Mesh::dimensions;
     using namespace amr::distributed;
     using State = Mesh::State;
     // Refine the periodic seam twice. Interleave ownership to hit mixed
@@ -52,6 +52,33 @@ int compare(char const *name, amr::TimeStepping stepping, int species, bool auto
                 return u;
             }
         });
+        if constexpr (Mesh::hasTracer) {
+            // Keep the pressure jump on a patch boundary and the contact
+            // along it. At their intersection the normal can be known on
+            // just one of the two owners solving a transverse face.
+            if (shock) {
+                for (size_t p = 0; p < layout.size(); ++p) {
+                    if (!mesh.owns(p)) continue;
+                    auto &q = mesh.state(p);
+                    auto const &box = layout[p].box;
+                    int const mid = 4 << layout[p].level;
+                    forEach(box, [&](auto const &x) {
+                        State u;
+                        double const rho = x[D - 1] < mid ? 1. : 2.;
+                        double const e = x[0] < mid ? 1.5 : 6.;
+                        u.setDensity(rho);
+                        std::array<double, D> momentum{};
+                        momentum[0] = rho * (x[0] < mid ? .25 : -.25);
+                        u.setMomentum(momentum);
+                        u.setEnergy(e + rho / 32.);
+                        u.setTau(u.entropyTracer(e));
+                        for (int f = 0; f < u.fieldCount(); ++f)
+                            for (size_t m = 0; m < q[f].size(); ++m)
+                                q[f][m][box.flatten(x)] = m ? 0. : u[f];
+                    });
+                }
+            }
+        }
         if (species > 0 && !automatic) {
             mesh.initializeSpecies(species, [](auto const &x, std::span<double> f) {
                 f[0] = .1 + x[0] * .2;
@@ -110,6 +137,17 @@ int checkPartial() {
     for (auto mode : {amr::TimeStepping::synchronized, amr::TimeStepping::subcycle}) {
         errors += compare<amr::Hydro>("RK", mode, 3);
         errors += compare<amr::AderHydro>("ADER", mode, 3);
+        auto const reconstruction = globalOptions.hydro.reconstruction;
+        for (auto method : {"modal", "weno"}) {
+            globalOptions.hydro.reconstruction = method;
+            errors += compare<amr::Hydro>("RK-shock", mode, 0, false, true);
+            errors += compare<amr::AderHydro>("ADER-shock", mode, 0, false, true);
+            if (mode == amr::TimeStepping::subcycle) {
+                errors += compare<amr::Hydro3D>("RK-shock", mode, 0, false, true);
+                errors += compare<amr::AderHydro3D>("ADER-shock", mode, 0, false, true);
+            }
+        }
+        globalOptions.hydro.reconstruction = reconstruction;
         double const previous = globalOptions.hydro.fuShuThreshold;
         globalOptions.hydro.fuShuThreshold = .003;
         errors += compare<amr::Hydro>("RK-FS2", mode, 3);

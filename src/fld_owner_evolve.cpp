@@ -7,15 +7,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <memory>
 #include <stdexcept>
 #include <utility>
 
-#include <hpx/collectives/all_reduce.hpp>
-#include <hpx/collectives/create_communicator.hpp>
-#include <hpx/modules/runtime_local.hpp>
 #include <hpx/serialization/array.hpp>
 
+#include "amr_collective_sequence.hpp"
 #include "amr_ratio.hpp"
 #include "constants.hpp"
 #include "fld_owners.hpp"
@@ -24,7 +21,6 @@
 namespace fld {
 namespace lifecycle {
 
-namespace c = hpx::collectives;
 namespace d = amr::distributed;
 using Token = d::MeshToken;
 
@@ -33,32 +29,16 @@ using Token = d::MeshToken;
 using Request = std::array<std::uint64_t, 26>;
 
 struct Agree {
+    static constexpr char const *name = "/octoII/fld/lifecycle/";
+
     Request operator()(Request const &a, Request const &b) const {
         return a == b ? a : Request{};
     }
-
-    void serialize(auto &, unsigned) {}
 };
 
 bool agree(Request request) {
     if (d::sites() == 1) return request[0] != 0;
-    struct Sequence {
-        c::communicator comm = c::create_communicator("/octoII/fld/lifecycle/",
-            c::num_sites_arg{d::sites()}, c::this_site_arg{d::rank()});
-        std::size_t generation = 0;
-    };
-    static Sequence *active = nullptr;
-    if (!active) {
-        auto seq = std::make_unique<Sequence>();
-        auto *ptr = seq.get();
-        hpx::register_pre_shutdown_function([owner = std::move(seq)]() mutable {
-            active = nullptr;
-            owner.reset();
-        });
-        active = ptr;
-    }
-    return c::all_reduce(active->comm, std::move(request), Agree{},
-        c::this_site_arg{d::rank()}, c::generation_arg{++active->generation}).get()[0] != 0;
+    return d::reduceOwners<Agree>(std::move(request))[0] != 0;
 }
 
 Request describe(Token key, GrayGoal goal) {

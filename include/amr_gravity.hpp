@@ -62,6 +62,7 @@ class PeriodicGravity {
     std::unique_ptr<distributed::PeriodicPoisson> poisson_;
     std::optional<distributed::SlabGas<Mesh>> slabs_;
     std::vector<size_t> counts_, offsets_;
+    gravity_work::OwnedPatches owned_;
     // Interleaved xyz components retained locally for both half-kicks.
     std::vector<double> acceleration_;
     distributed::Result *traffic_;
@@ -98,11 +99,14 @@ class PeriodicGravity {
     void index() {
         counts_.assign(traffic_ ? distributed::sites() : 1, 0);
         offsets_.resize(mesh_.size());
+        size_t local = 0;
         for (size_t p = 0; p < mesh_.size(); ++p) {
             auto &count = counts_.at(mesh_.owner(p));
             offsets_[p] = count;
             count += mesh_.region(p).box.volume();
+            local += mesh_.owns(p);
         }
+        owned_.reset(mesh_, local);
     }
 
     int fieldWidth(size_t cells) const {
@@ -320,13 +324,13 @@ class PeriodicGravity {
         using Sums = Moments::Sums;
         // Send binding with the existing patch moments. Accumulate each
         // in layout order, including cells whose mean density is zero.
-        using Row = std::array<double, Sums{}.size() + 1>;
-        std::vector<Row> rows(mesh_.size());
-        std::vector<Vector> maxima(mesh_.size());
-        forPatches(mesh_.size(), [&](size_t p) {
-            if (!mesh_.owns(p)) {
-                return;
-            }
+        constexpr size_t stride = Sums{}.size() + 1;
+        gravity_work::ForceLoop const loop(owned_.size());
+        bool const serial = counts_.size() == 1 && loop.drains == 1;
+        std::array<long double, stride> total{};
+        std::vector<double> rows(serial ? 0 : loop.count * stride);
+        auto maximum = loop.maximum([&](size_t j, auto &bounds) {
+            size_t const p = owned_[j];
             size_t const cells = mesh_.region(p).box.volume();
             auto const first = acceleration_.begin() + 3 * n + offsets_[p];
             phi_[p].assign(first, first + cells);
@@ -337,16 +341,15 @@ class PeriodicGravity {
                 energy += means[i] * first[i];
                 for (int d = 0; d < 3; ++d) {
                     auto const g = acceleration_[3 * (offsets_[p] + i) + d];
-                    maxima[p][d] = std::max(maxima[p][d], std::abs(g));
+                    bounds[d] = std::max(bounds[d], std::abs(g));
                 }
             }
-            rows[p].back() = double(0.5L * energy / (double(width) * width * width));
+            double const binding = double(0.5L * energy / (double(width) * width * width));
             Moments part;
             visitForces(p, [&](Vector const &x, double mass, Vector const &g, double *) {
                 part.add(x, mass, g);
             });
-            auto const packed = part.pack();
-            std::copy(packed.begin(), packed.end(), rows[p].begin());
+            gravity_work::storeRow(rows, j, total, part.pack(), binding);
             if (dt) {
                 for (size_t i = 0; i < cells; ++i) {
                     work_[p][i] += first[n + i];
@@ -354,17 +357,10 @@ class PeriodicGravity {
             }
         });
         acceleration_.erase(acceleration_.begin() + 3 * n, acceleration_.begin() + (dt ? 5 : 4) * n);
-        std::array<double, 4> maximum{};
-        for (auto const &patch : maxima) {
-            for (int d = 0; d < 3; ++d) {
-                maximum[d] = std::max(maximum[d], patch[d]);
-            }
-        }
         if (poisson_) {
             maximum = distributed::maximum(maximum);
         }
         maximum_ = maximum[0] + maximum[1] + maximum[2];
-        auto const row = [&](size_t p) -> Row const & { return rows[p]; };
         auto const account = [&](size_t bytes) {
             traffic_->gravityBytes += bytes;
             ++traffic_->gravityPackets;
@@ -395,10 +391,11 @@ class PeriodicGravity {
                 c.translation[0], c.translation[1], c.translation[2],
                 c.rotation[0], c.rotation[1], c.rotation[2]};
         };
-        auto const reply = distributed::sumPatches<long double, Row{}.size(), long double>(
-            mesh_, counts_.size(), row, account, finish, [&](auto const &sums) {
-                if (batch_) batch_->fold(moments(sums), *traffic_);
-            });
+        auto const prepare = [&](auto const &sums) {
+            if (batch_) batch_->fold(moments(sums), *traffic_);
+        };
+        auto const reply = serial ? (prepare(total), finish(total)) :
+            distributed::sumGravityPatches<stride>(mesh_, counts_.size(), std::move(rows), account, finish, prepare);
         gravity::KickCorrection correction;
         for (int d = 0; d < 3; ++d) {
             correction.center[d] = reply[d];

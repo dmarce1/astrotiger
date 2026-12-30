@@ -80,6 +80,15 @@ PacketStep advancePacket(Packet &packet, PacketMetric const &metric, double time
 // positive current with independent uniforms radial in (0,1] and azimuth in [0,1].
 class HybridFace {
 public:
+    // Fixed for a layer. Frame-dependent coefficients still change at each crossing.
+    struct Parameters {
+        Parameters(int axis, int side, Vec const &v, double opacity, double width, double area);
+        int const axis, side;
+        Vec const velocity;
+        double const opacity, width, area, w;
+    };
+
+    HybridFace(Frame const &frame, Parameters const &parameters);
     HybridFace(Frame const &frame, int axis, int side, Vec const &velocity, double opacity,
         double width, double area = 1);
     double acceptance() const {

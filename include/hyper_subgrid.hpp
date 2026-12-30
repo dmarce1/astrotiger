@@ -117,11 +117,16 @@ private:
     static constexpr bool kSource = requires(Domain d) { d.work; };
     static constexpr bool kPhysical = !std::is_same_v<Domain, PeriodicDomain>;
     static constexpr bool kM1 = requires { requires State<Type>::kM1; };
-    // Uniform ADER uses the patch predictor, but owns both ends of every face.
-    // Runtime AMR patches do not exchange shock flags.
-    static constexpr bool kShockControl = (kAder ? interiorWidth > 0 : !patchFlux) &&
+    // Fixed-width grids own both ends even when using the AMR limiter.
+    // Runtime patches instead use owner flags assembled across real mortars.
+    static constexpr bool kShockControl = interiorWidth > 0 &&
         kDimensionCount > 1 &&
         std::is_same_v<State<Type>, EulerStateHLLC<Type, kDimensionCount>>;
+    static constexpr bool kPatchShocks = interiorWidth == 0 && kDimensionCount > 1 &&
+        !kSRHD && !kHelmholtz && useMomentLimiter;
+    struct NoShockFlags {};
+    [[no_unique_address]] std::conditional_t<kPatchShocks, std::vector<unsigned char>, NoShockFlags>
+        shockFlags_;
     static constexpr Type kZero = Type(0);
     static constexpr Type kOne = Type(1);
     static constexpr Type kTwo = Type(2);
@@ -152,6 +157,10 @@ private:
     using FaceType = Face<kDimensionCount>;
 
 public:
+    auto const &shockFlags() const requires(kPatchShocks) {
+        return shockFlags_;
+    }
+
     // A coupled stage can reject an inadmissible material predictor
     // through the same retry path as an inadmissible radiation mean.
     struct InvalidMean : std::runtime_error {

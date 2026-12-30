@@ -4,16 +4,12 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <utility>
 #include <vector>
 
-#include <hpx/collectives/all_reduce.hpp>
-#include <hpx/collectives/create_communicator.hpp>
-#include <hpx/modules/runtime_local.hpp>
 #include <hpx/serialization/vector.hpp>
 
-#include "amr_collectives.hpp"
+#include "amr_collective_sequence.hpp"
 
 namespace amr::moments {
 
@@ -54,34 +50,16 @@ inline void bufferTags(TagWords& mask, int width) {
 }
 
 struct Union {
+    static constexpr char const *name = "/octoII/amr/m1_tags/";
+
     TagWords operator()(TagWords a, TagWords const& b) const {
         for (std::size_t i = 0; i < a.size(); ++i) a[i] |= b[i];
         return a;
     }
-
-    template <typename Archive>
-    void serialize(Archive&, unsigned) {}
 };
 
 inline TagWords unionTags(TagWords local) {
-    namespace c = hpx::collectives;
-    struct Sequence {
-        c::communicator comm = c::create_communicator("/octoII/amr/m1_tags/",
-            c::num_sites_arg{distributed::sites()}, c::this_site_arg{distributed::rank()});
-        std::size_t generation = 0;
-    };
-    static Sequence* active = nullptr;
-    if (!active) {
-        auto sequence = std::make_unique<Sequence>();
-        auto* ptr = sequence.get();
-        hpx::register_pre_shutdown_function([owner = std::move(sequence)]() mutable {
-            active = nullptr;
-            owner.reset();
-        });
-        active = ptr;
-    }
-    return c::all_reduce(active->comm, std::move(local), Union{},
-        c::this_site_arg{distributed::rank()}, c::generation_arg{++active->generation}).get();
+    return distributed::reduceOwners<Union>(std::move(local));
 }
 
 }    // namespace amr::moments

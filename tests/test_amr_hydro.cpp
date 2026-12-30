@@ -45,7 +45,7 @@ void checkConservation(auto const& mesh, std::array<double, 4> const& initial) {
     }
 }
 
-template <typename Mesh, template <typename, int> class Model = EulerStateHLLC>
+template <typename Mesh, template <typename, int> class Model = EulerStateHLLC, bool shock = false>
 void checkUniformParity() {
     char name[] = "amr_test";
     char mask[] = "--hpx:use-process-mask";
@@ -63,6 +63,10 @@ void checkUniformParity() {
                 double const phase = 2 * std::numbers::pi * (x[0] + x[1]);
                 return Mesh::State::fromPrimitive(1 + .1 * std::sin(phase),
                     {.125, -.25}, 1 + .05 * std::cos(phase));
+            } else if constexpr (shock) {
+                bool const high = x[0] >= 7. / 16;
+                return problems::hydroState(x[1] >= 5. / 16 ? 2 : 1, high ? -.25 : .25, 0.,
+                    high ? 4 : 1);
             } else {
                 return wave(x);
             }
@@ -85,7 +89,7 @@ void checkUniformParity() {
                 auto const i = box.flatten(x);
                 auto const j = Region<2>(16).flatten(x);
                 for (int f = 0; f < Mesh::State::fieldCount(); ++f) {
-                    for (int m = 0; m < kModeSize<2, Mesh::order>; ++m) {
+                    for (int m = 0; m < (shock ? 1 : kModeSize<2, Mesh::order>); ++m) {
                         double const delta = mesh.state(p)[f][m][i] - reference.state()[f][m][j];
                         EXPECT_TRUE(std::isfinite(delta));
                         error = std::max(error, std::abs(delta));
@@ -97,6 +101,88 @@ void checkUniformParity() {
         return hpx::local::finalize();
     };
     EXPECT_EQ(hpx::init(run, 2, argv, params), 0);
+}
+
+// The pressure jump is normal to x and the stationary contact normal to
+// y (or vice versa). Subtract the same row's normal contribution to isolate
+// the first-order mass transfer through just the transverse Riemann solve.
+template <typename Mesh>
+void checkShockMortar(int normal, int splitAxis, bool refined, TimeStepping stepping) {
+    int const tangent = 1 - normal;
+    int const ratio = refined ? 2 : 1;
+    Point upper{16, 16}, lower{};
+    upper[splitAxis] = 8;
+    lower[splitAxis] = 8 * ratio;
+    Mesh mesh(16, refined);
+    mesh.reset({{0, {{0, 0}, upper}}, {int(refined), {lower, {16 * ratio, 16 * ratio}}}});
+    for (bool compress : {true, false}) {
+        auto const mean = [&](bool high, bool dense) -> typename Mesh::State {
+            double const v = !compress ? 0 : high ? -.25 : .25;
+            return problems::hydroState(dense ? 2 : 1, normal ? 0 : v,
+                normal ? v : 0, high ? 4 : 1);
+        };
+        for (size_t p = 0; p < mesh.size(); ++p) {
+            auto &u = mesh.state(p);
+            auto const &box = mesh.region(p).box;
+            int const mid = p ? 8 * ratio : 8;
+            forEach(box, [&](Point x) {
+                auto const value = mean(x[normal] >= mid, x[tangent] >= mid);
+                for (int f = 0; f < Mesh::State::fieldCount(); ++f)
+                    for (int m = 0; m < kModeSize<2, Mesh::order>; ++m)
+                        u[f][m][box.flatten(x)] = m ? 0 : value[f];
+            });
+        }
+        auto const totals = mesh.totals();
+        double const dt = mesh.advance(0., 1.e-8, stepping);
+        ASSERT_GT(dt, 0);
+        checkConservation(mesh, totals);
+        auto const value = [&](int i, int j) {
+            Point x;
+            x[normal] = i;
+            x[tangent] = j;
+            return mesh.state(0).getDensity()[0][mesh.region(0).box.flatten(x)];
+        };
+        double const expected =
+            solveRiemannProblem(mean(false, false), mean(false, true), tangent, compress).getDensity();
+        double const near = (value(7, 4) - value(7, 7)) / (16 * dt);
+        double const far = (value(4, 4) - value(4, 7)) / (16 * dt);
+        if (compress && getOptions().hydro.weno()) {
+            // Nonlinear reconstruction of the individual conserved fields
+            // changes the face states. Test separation from the contact flux
+            // here and compare against the full uniform WENO update below.
+            EXPECT_LT(std::abs(near - expected), .01 * std::abs(expected));
+            EXPECT_LT(std::abs(far), .01 * std::abs(expected));
+        } else {
+            EXPECT_NEAR(near, expected, 3.e-5);
+            EXPECT_NEAR(far, 0, 3.e-5);
+        }
+    }
+}
+
+TEST(AmrHydro, TransverseDampingOnInternalMatchingAndRefinedFaces) {
+    auto const saved = globalOptions.hydro.reconstruction;
+    for (auto mode : {"modal", "weno"}) {
+        globalOptions.hydro.reconstruction = mode;
+        for (int normal : {0, 1}) {
+            for (int split : {0, 1}) {
+                for (auto stepping : {TimeStepping::synchronized, TimeStepping::subcycle}) {
+                    bool const refined = stepping == TimeStepping::subcycle;
+                    SCOPED_TRACE(::testing::Message() << mode << normal << split << refined);
+                    checkShockMortar<Hydro>(normal, split, refined, stepping);
+                    checkShockMortar<AderHydro>(normal, split, refined, stepping);
+                }
+            }
+        }
+    }
+    globalOptions.hydro.reconstruction = saved;
+}
+
+TEST(AmrHydro, WenoShockMeansMatchUnsplitGridAtPatchCorners) {
+    auto const saved = globalOptions.hydro.reconstruction;
+    globalOptions.hydro.reconstruction = "weno";
+    checkUniformParity<Hydro, EulerStateHLLC, true>();
+    checkUniformParity<AderHydro, EulerStateHLLC, true>();
+    globalOptions.hydro.reconstruction = saved;
 }
 
 TEST(AmrHydro, RectanglesMatchUniformDgWithLimiterAndDualEnergy) {

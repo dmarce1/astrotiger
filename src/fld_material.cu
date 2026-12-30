@@ -95,7 +95,10 @@ __device__ bool exchange(double *cell, MaterialBand const *bands, std::size_t gr
     for (std::size_t g = 0; g < groups; ++g) {
         double const old = cell[g] / units.radUnit;
         double const k = lightTravel * bands[g].absorption;
-        if (!(old >= 0 && isfinite(old) && k >= 0 && isfinite(k))) return false;
+#ifndef NDEBUG
+        if (!(k >= 0 && isfinite(k))) return false;
+#endif
+        if (!(old >= 0 && isfinite(old))) return false;
         total += old - old / (1 + k);
     }
     if (!(total > 0 && isfinite(total))) return false;

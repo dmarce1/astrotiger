@@ -358,6 +358,8 @@ private:
     bool correctRemap(Layout const &layout, std::span<Fields> fields,
         std::span<Moments> removed) requires(hasTracer);
     auto predict(Cell cell, int field, Prediction weights) const;
+    void detectShocks(Stage stage) requires(hasTracer);
+    bool transverseShock(Interface const &face) const;
     Fields padded(int patch, Stage stage) const;
     auto& limiterStorage(int patch, int stage);
     void limit(int scratch, Stage stage, bool check = true,

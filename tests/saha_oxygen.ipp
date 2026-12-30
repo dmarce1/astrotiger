@@ -217,7 +217,7 @@ TEST(HelmholtzSahaOxygen, DeuteratedMassAction) {
 }
 
 void checkWaterCompetition(bool ions, bool heavyIons = false, bool formyl = false,
-    bool isoformyl = false, bool hydrides = false) {
+    bool isoformyl = false, bool hydrides = false, bool methylene = false) {
     // At H+D = 2(O-C) very little of either isotope can remain free
     // in cold gas. Check each inventory relative to its own scale.
     helmholtz::Eos const eos;
@@ -236,6 +236,7 @@ void checkWaterCompetition(bool ions, bool heavyIons = false, bool formyl = fals
             h.sahaFormylIons = formyl;
             h.sahaIsoformylIons = isoformyl;
             h.sahaCarbonHydrides = hydrides;
+            h.sahaMethylene = methylene;
             for (double rho : {1.e-12, 1.e-4}) {
                 SCOPED_TRACE(rho);
                 for (double t : {1001., 1750., 3000., 6000.}) {
@@ -256,11 +257,17 @@ void checkWaterCompetition(bool ions, bool heavyIons = false, bool formyl = fals
                     double const heavy = s.d2oFraction + s.d2oPlusFraction;
                     double const ch = carbon * (s.chFraction + s.chPlusFraction);
                     double const cd = carbon * (s.cdFraction + s.cdPlusFraction);
+                    double const hh = carbon * (s.ch2Fraction + s.ch2PlusFraction);
+                    double const hd = carbon * (s.chdFraction + s.chdPlusFraction);
+                    double const dd = carbon * (s.cd2Fraction + s.cd2PlusFraction);
+                    EXPECT_EQ(hh > 0., methylene && p > 0 && carbon > 0);
+                    EXPECT_EQ(hd > 0., methylene && p > 0 && carbon > 0);
+                    EXPECT_EQ(dd > 0., methylene && carbon > 0);
                     EXPECT_EQ(ch > 0., hydrides && p > 0 && carbon > 0);
                     EXPECT_EQ(cd > 0., hydrides && carbon > 0);
-                    double const boundH = shared + hc + ch + total * s.h2Fraction + oh + 2 * water +
+                    double const boundH = shared + hc + ch + 2 * hh + hd + total * s.h2Fraction + oh + 2 * water +
                         3 * s.h3oPlusFraction + 2 * s.h2doPlusFraction + s.hd2oPlusFraction;
-                    double const boundD = shared + dc + cd + total * s.d2Fraction + od + 2 * heavy +
+                    double const boundD = shared + dc + cd + 2 * dd + hd + total * s.d2Fraction + od + 2 * heavy +
                         s.h2doPlusFraction + 2 * s.hd2oPlusFraction + 3 * s.d3oPlusFraction;
                     double const boundO = co + oh + od + water + s.hdoFraction + s.hdoPlusFraction + heavy +
                         s.h3oPlusFraction + s.h2doPlusFraction + s.hd2oPlusFraction + s.d3oPlusFraction;
@@ -272,7 +279,7 @@ void checkWaterCompetition(bool ions, bool heavyIons = false, bool formyl = fals
                     EXPECT_EQ(s.hd2oPlusFraction > 0., heavyIons && p > 0.);
                     EXPECT_LE(boundH, p * (1 + 2.e-13));
                     EXPECT_LE(boundD, d * (1 + 2.e-13));
-                    EXPECT_LE(co + ch + cd, carbon * (1 + 2.e-13));
+                    EXPECT_LE(co + ch + cd + hh + hd + dd, carbon * (1 + 2.e-13));
                     EXPECT_LE(boundO, 1 + 2.e-13);
                     EXPECT_GT(s.odFraction, 0.);
                     EXPECT_GT(s.d2oFraction, 0.);

@@ -287,7 +287,8 @@ still specify how much of each field is present in each cell.
 * Use `H2`, `HD`, `D2`, `H2+`, `HD+`, `D2+`, `H3+`, `H2D+`, `HD2+`, `D3+`,
   `HeH+`, `HeD+`, `LiH`, `LiD`, `LiH+`, `LiD+`, `CO`, `OH`, `H2O`, `OD`, `HDO`, `D2O`,
   `CO+`, `OH+`, `H2O+`, `H3O+`, `OD+`, `HDO+`, `D2O+`, `H2DO+`, `HD2O+`,
-  `D3O+`, `HCO+`, `DCO+`, `HOC+`, `DOC+`, `CH`, `CD`, `CH+` or `CD+` for molecules,
+  `D3O+`, `HCO+`, `DCO+`, `HOC+`, `DOC+`, `CH`, `CD`, `CH+`, `CD+`,
+  `CH2`, `CHD`, `CD2`, `CH2+`, `CHD+` or `CD2+` for molecules,
   and `H+`, `H-`, `D+`, `D-`, `He+` or `He++` for atomic ions.
   The primordial choices follow [Grackle](https://arxiv.org/abs/1610.09591)
   and [Galli & Palla](https://arxiv.org/abs/astro-ph/9803315).
@@ -977,8 +978,8 @@ layout. The generator and thermal history are skipped.
 
 ### Enzo star formation
 
-Add `--starFormation.enabled=true` to a local periodic 3D gas and particle
-run for Cen–Ostriker star creation. The [formation guide](docs/star_formation.md)
+Add `--starFormation.enabled=true` to a periodic 3D gas and particle
+run for Cen–Ostriker star creation on one or more HPX localities. The [formation guide](docs/star_formation.md)
 covers density, cooling and Jeans criteria, particle masses, units, stellar
 output and joint restart.
 
@@ -1174,6 +1175,7 @@ pass `--hydro.abar=12 --hydro.zbar=6` explicitly.
 | `hydro.sahaFormylIons` | false | Include HCO⁺ and DCO⁺ with `hydro.sahaOxygenMolecules` enabled |
 | `hydro.sahaIsoformylIons` | false | Resolve HOC⁺ and DOC⁺ separately with `hydro.sahaFormylIons` enabled |
 | `hydro.sahaCarbonHydrides` | false | Include CH, CD, CH⁺ and CD⁺ with `hydro.sahaDeuterium` enabled |
+| `hydro.sahaMethylene` | false | Include CH₂, CHD, CD₂ and their singly charged ions with `hydro.sahaCarbonHydrides` enabled |
 | `hydro.densityUnit` | 10⁵, or 10⁻⁴ for Sedov | Density unit ρ₀ in g/cm³ |
 | `hydro.velocityUnit` | 2 × 10⁸ | Velocity unit v₀ in cm/s |
 
@@ -1827,6 +1829,54 @@ constants and vibrational fundamentals use the spectroscopy of
 [CD](https://repozytorium.ur.edu.pl/server/api/core/bitstreams/8220312c-7284-4757-8e3a-51ecc544d66c/content#page=6),
 [CH⁺](https://arxiv.org/pdf/1802.10032#page=5) and the
 [CD⁺ isotopologue fit](https://arxiv.org/pdf/1004.5271#page=2).
+
+###### Methylene
+
+With carbon hydrides enabled, add `--hydro.sahaMethylene=true` to
+equilibrate CH₂, CHD, CD₂, CH₂⁺, CHD⁺ and CD₂⁺ for fixed or local
+mixtures. For example, the following local mixture supplies both
+isotopes and carbon without oxygen.
+
+```sh
+./build_helm/octoII --run.problem=sod --hydro.eos=helmholtz \
+  --hydro.sahaMixture=local '--hydro.composition={{0.5,CH2},{0.5,CD2+}}' \
+  --hydro.sahaH2=true --hydro.sahaDeuterium=true \
+  --hydro.sahaCarbonHydrides=true --hydro.sahaMethylene=true \
+  --hydro.densityUnit=1e-4 --hydro.velocityUnit=7e5 --run.finalTime=.00001
+```
+
+The Silo fields `equilibrium_ch2_fraction`, `equilibrium_chd_fraction`,
+`equilibrium_cd2_fraction`, `equilibrium_ch2_plus_fraction`,
+`equilibrium_chd_plus_fraction` and `equilibrium_cd2_plus_fraction`
+count molecules per carbon nucleus. They are zero without carbon.
+The new species share carbon with CH, CD, their ions and any CO and
+formyl channels. The switch must match the checkpoint at restart.
+Leave it off for older checkpoints.
+
+The [ATcT 1.202](https://atct.anl.gov/Thermochemical%20Data/version%201.202/)
+0 K atomization energies are 752.385 kJ/mol for CH₂ to C + 2H and
+[836.703 kJ/mol for CH₂⁺](https://atct.anl.gov/Thermochemical%20Data/version%201.202/species/?species_number=397)
+to C⁺ + 2H. The ion retains the carbon charge and ionization energy.
+The LTE model uses the triplet and first singlet of neutral methylene
+([NIST](https://webbook.nist.gov/cgi/cbook.cgi?ID=C2465567&Mask=800),
+[Furtenbacher et al., Table 2](https://www2.sci.u-szeged.hu/czako/papers/JMStr_780-781_283_CH2.pdf#page=3))
+and the first two doublets of the ion
+([Coudert et al., Table V](https://doi.org/10.1063/1.5062834)).
+The excited ion uses the lower doublet's rotational and vibrational
+constants and a common 2980.1 cm⁻¹ gap for all three isotopes.
+
+Rotational factors use [neutral geometries](https://www.mdpi.com/1422-0067/6/1/157)
+and the [cation geometry](https://okaionfactory.web.illinois.edu/publications/PDF/GottfriedThesis_Web.pdf#page=127).
+Rotational symmetry numbers are 2, 1 and 2, respectively. They count
+the mixed isotope arrangements once. Nuclear spin weights cancel.
+The model estimates deuterated frequencies by changing the masses
+with a diagonal force matrix in symmetry coordinates, retaining kinetic
+coupling. Half the reduction in summed frequencies raises the binding
+energy by 497.94 and 1006.22 cm⁻¹ for CHD and CD₂, and by 459.31 and
+928.01 cm⁻¹ for their ions. The finite rotor and independent oscillator
+model approximates large bending motion and omits explicit vibronic
+coupling. These limitations matter especially for hot gas and the
+nearly linear cation.
 
 #### Planar Noh wall shock
 
@@ -4078,6 +4128,9 @@ four resolutions.
 
 ## TOV stars with dynamical FO-CCZ4
 
+See [uniformly rotating stars](docs/rotating_star.md) for the axisymmetric
+`grhd_rotating_star` solver, spin parameter and frame dragging.
+
 ```sh
 cmake --build build --target octoII fo_ccz4_tests
 ctest --test-dir build -R '^(Tov|FoCcz4Box|Problems.Tov_)' --output-on-failure
@@ -5046,11 +5099,20 @@ uses each Riemann pair separately. When the SIMD nodal solver uses HLLC
 inside an element, the low-order predictor and flux correction both use
 that element's transverse flags for internal faces.
 
-The runtime-width AMR solver and adaptive nodal solver still apply only
-the normal test. Transverse flags are not exchanged across patch
-interfaces. This includes single-level runs routed through the patch
-solver, such as [3D Sod and Sedov](src/hydro_run.cpp). Standalone
-finite-volume calls without a mask also use only the normal test.
+On runtime-width AMR grids, the Newtonian modal and WENO solvers
+compare means across each touching subface, including periodic seams.
+A patch edge never wraps to the other side of the same patch unless the
+mesh actually connects them. Owners send directional flags with the
+limited RK traces or ADER predictors. A waiting level retains its flags
+while the active child compares against the coarse predictor. Both
+sides of a mortar use the same union of transverse directions.
+
+Adaptive nodal HLLC uses element means, including for its internal HLLC
+subcell fluxes. Cartesian finite-volume solvers use the cell means before
+reconstruction. Only neighbors connected by the mesh participate in the
+sensor. A standalone two-state Riemann call has no transverse stencil
+and still requires the caller to supply the flag.
+
 The 1D solver is unchanged. Away from shocks HLLC still resolves
 stationary contacts and shear.
 

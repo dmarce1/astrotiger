@@ -27,6 +27,10 @@ double spectralFactor(std::span<radiation::FrequencyGroup const> groups);
 
 namespace detail {
 
+// spectralFactor already checked the band edges for this stage.
+void redshiftValidated(std::span<radiation::FrequencyGroup const> groups,
+    std::span<double const> positive, std::span<double const> negative, std::span<double> rate);
+
 inline std::array<double, 4> spectralGas(Frame const &frame, valencia::Conserved const &gas,
     bool full) {
     if (!full) {

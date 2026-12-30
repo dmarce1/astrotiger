@@ -41,6 +41,7 @@
 // clang-format off
 #include "amr_hydro_mesh.ipp"
 #include "amr_hydro_limiter.ipp"
+#include "amr_hydro_shocks.ipp"
 #include "amr_hydro_flux.ipp"
 #include "amr_hydro_step.ipp"
 #ifdef OCTOII_CUDA
