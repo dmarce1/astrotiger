@@ -13,6 +13,7 @@
 #include "cuda_backend.hpp"
 #include "nuclear_gpu.hpp"
 #endif
+#include "detonation.hpp"
 #include "nuclear_hydro.hpp"
 #include "options.hpp"
 #include "species.hpp"
@@ -33,7 +34,8 @@ inline void initializeMixture(int i, int width, std::span<double> x) {
 // Advance each quadrature point at fixed density and momentum. Only the
 // species and the heat increment are projected back onto the modal basis.
 template <int D, int P, Degree G, typename Reject>
-double react(auto& gas, species::Block& species, double dt, bool before) {
+double react(auto& gas, species::Block& species, double dt, bool before,
+    detonation::Patch guard = {}) {
     // Sample only the points covered by the hydro realizability check.
     constexpr auto rule = kSolverQuadrature;
     constexpr int M = kModeSize<D, P, G>;
@@ -42,12 +44,17 @@ double react(auto& gas, species::Block& species, double dt, bool before) {
     auto const n = b.slot.size();
     if (!n || n != std::size_t(species.count) || species.cells != gas[D][0].size())
         throw std::invalid_argument("Inconsistent hydro burn fields");
+    bool const guarded = !guard.rates.empty();
+    if (guarded && guard.rates.size() != species.cells)
+        throw std::invalid_argument("Inconsistent detonation field");
 
     // On the CPU keep a single cell in point-major order. On CUDA pack
     // several cells in field-major order for coalesced device accesses.
     std::size_t capacity = 1;
 #ifdef OCTOII_NUCLEAR_CUDA
     bool const device = astro_cuda::enabled(species.cells * Q);
+    if (guarded && device)
+        throw std::invalid_argument("Detonation guards require CPU burning");
     if (device) {
         static_assert(Q <= gpu::batchSize);
         capacity = std::min<std::size_t>(species.cells, gpu::batchSize / Q);
@@ -66,9 +73,13 @@ double react(auto& gas, species::Block& species, double dt, bool before) {
             throw Reject(error.what());
         }
     }();
-    std::vector<double> buffer((n + 2) * Q * capacity);
+    std::vector<double> buffer((n + 2) * Q * capacity + (guarded ? n : 0));
     double heat = 0;
     for (std::size_t start = 0; start < species.cells; start += capacity) {
+        // A guarded sweep is one whole CPU cell per batch. Leave even the
+        // higher modes untouched in a numerically broadened shock.
+        if (guarded && guard.rates[start] == 0)
+            continue;
         auto const end = start + std::min(capacity, species.cells - start);
         auto const points = (end - start) * Q;
         auto const fieldStride = device ? points : 1;
@@ -114,7 +125,17 @@ double react(auto& gas, species::Block& species, double dt, bool before) {
 #endif
             {
                 for (std::size_t q = 0; q < points; ++q) {
-                    double const delta = step.burn(field(0, q), field(1, q), {&field(2, q), n});
+                    auto const rho = field(0, q), internal = field(1, q);
+                    std::span<double> const values{&field(2, q), n};
+                    auto const delta = guarded ?
+                        detonation::burn(dt, dt * guard.rates[start], guard.fraction, false, rho,
+                            internal, values, std::span(buffer).last(n),
+                            [&](double duration, auto x) {
+                                if (duration == dt)
+                                    return step.burn(rho, internal, x);
+                                return burnNode(rho, internal, duration, x);
+                            }).heat :
+                        step.burn(rho, internal, values);
                     if (std::abs(delta) > 0.5 * b.maxEnergyFraction * field(1, q))
                         throw Reject("Nuclear heat exceeds burn.maxEnergyFraction");
                     field(1, q) = delta;
@@ -151,8 +172,11 @@ double react(auto& gas, species::Block& species, double dt, bool before) {
             for (std::size_t s = 0; s < n; ++s)
                 species.store(b.slot[s], i, project(s + 2));
         }
+        if (guarded)
+            species.limitCells<D, P, G>(species.count, gas.getDensity(), start, end);
     }
-    species.limit<D, P, G>(species.count, gas.getDensity());
+    if (!guarded)
+        species.limit<D, P, G>(species.count, gas.getDensity());
     return heat;
 }
 

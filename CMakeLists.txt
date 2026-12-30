@@ -951,6 +951,13 @@ if(BUILD_TESTING)
         ${OCTOII_STACKTRACE_LIBRARY})
       add_test(NAME ReactingHydro.Split COMMAND nuclear_hydro_tests)
       set_tests_properties(ReactingHydro.Split PROPERTIES ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0")
+      if(OCTOII_NUCLEAR_NETWORK STREQUAL "aprox13")
+        add_executable(amr_detonation tests/detonation/amr.cpp)
+        target_link_libraries(amr_detonation PRIVATE amr_hydro dark_matter white_dwarf
+          ${OCTOII_STACKTRACE_LIBRARY})
+        add_test(NAME Detonation.AMR COMMAND amr_detonation)
+        set_tests_properties(Detonation.AMR PROPERTIES ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0")
+      endif()
       add_test(NAME Problems.NuclearHydro COMMAND ${CMAKE_COMMAND}
         -Ddriver=$<TARGET_FILE:octoII> -Dnetwork=${OCTOII_NUCLEAR_NETWORK}
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_nuclear_hydro.cmake)

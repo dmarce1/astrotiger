@@ -32,6 +32,9 @@
 #include "cuda_hydro.hpp"
 #include "species_positivity.hpp"
 #endif
+#ifdef OCTOII_REACTIVE_HYDRO
+#include "detonation_amr.hpp"
+#endif
 #ifdef OCTOII_HELMHOLTZ
 #include "helmholtz_state.hpp"
 #endif
@@ -112,6 +115,26 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
         });
     };
     bool const reactions = reacting();
+    auto const fraction = [&]() -> double {
+#ifdef OCTOII_REACTIVE_HYDRO
+        if constexpr (isHelmholtz)
+            return crossingFraction_;
+#endif
+        return 0;
+    }();
+    // Build each mask from a single synchronized snapshot. No owner may
+    // start changing abundances while another is still reading neighbors.
+    auto const reactionRates = [&]() -> std::vector<std::vector<double>> {
+#ifdef OCTOII_REACTIVE_HYDRO
+        if constexpr (isHelmholtz)
+            if (fraction)
+                return detonation::crossingRates(*this);
+#endif
+        return {};
+    };
+    auto const patchGuard = [&](auto const &field, size_t p) {
+        return fraction ? detonation::Patch{field[p], fraction} : detonation::Patch{};
+    };
     std::vector<species::Field> savedSpecies;
     int reactionRetries = 0;
     bool const split = kick.apply || reactions;
@@ -326,13 +349,17 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
                 // Split about the full synchronization interval. The transport
                 // subcycles share one conservative species reflux and commit.
                 checkedPhase([&] {
+                    if (fraction && kick.apply)
+                        onOwners([&](size_t p) { kick.apply(p, state(p), 0.5 * dt); });
+                    auto const field = reactionRates();
                     onOwners([&](size_t p) {
-                        if (kick.apply)
+                        if (!fraction && kick.apply)
                             kick.apply(p, state(p), 0.5 * dt);
                         if constexpr (Grid::kReactive) {
                             if (reactions) {
                                 int const steps = local ? refinementPower(region(p).level - coarsest) : 1;
-                                grids_[p].sourceHeat_ = grids_[p].halfSourceStep(dt, steps);
+                                grids_[p].sourceHeat_ =
+                                    grids_[p].halfSourceStep(dt, steps, patchGuard(field, p));
                             }
                         }
                         // FV must reconstruct the kicked means before saving them.
@@ -353,7 +380,11 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
             if constexpr (Grid::kReactive) {
                 if (reactions) {
                     checkedPhase([&] {
-                        onOwners([&](size_t p) { grids_[p].sourceHeat_ += grids_[p].halfSourceStep(dt); });
+                        auto const field = reactionRates();
+                        onOwners([&](size_t p) {
+                            grids_[p].sourceHeat_ +=
+                                grids_[p].halfSourceStep(dt, 0, patchGuard(field, p));
+                        });
                     });
                 }
             }
