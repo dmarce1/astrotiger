@@ -278,6 +278,7 @@ void output(Hierarchy const &mesh, std::string const &base, int cycle, double ti
         fractions(hydro.sahaDeuteratedOxygenIons, visualization::kDeuteratedOxygenIonNames);
         fractions(hydro.sahaDeuteratedOxygen, visualization::kDeuteratedOxygenNames);
         fractions(hydro.sahaCarbonHydrides, visualization::kCarbonHydrideNames);
+        fractions(hydro.sahaMethylene, visualization::kMethyleneNames);
         fractions(hydro.sahaLithiumHydrides, visualization::kLithiumHydrideNames);
         fractions(hydro.sahaHeliumHydrides,
             std::array{visualization::kHeHPlusFractionName, visualization::kHeDPlusFractionName});

@@ -93,6 +93,7 @@ namespace {
         MolecularIon coIon, ohIon, waterIon;
         MolecularIon odIon, hdoIon, d2oIon;
         MolecularIon chIon, cdIon;
+        MolecularIon ch2Ion, chdIon, cd2Ion;
         if (gas.bindsCarbonOrOxygen()) {
             double co = gas.co.association, oh = gas.oh.association, water = gas.h2o.association;
             double od = gas.od.association, hdo = gas.hdo.association, d2o = gas.d2o.association;
@@ -138,6 +139,11 @@ namespace {
             if (gas.carbonHydrides()) {
                 balance.kCH = chIon.carbonPair(carbon, gas.ch, gas.chPlus, t) * h.atom;
                 balance.kCD = cdIon.carbonPair(carbon, gas.cd, gas.cdPlus, t) * d.atom;
+                if (gas.methylene()) {
+                    balance.kCH2 = ch2Ion.carbonPair(carbon, gas.ch2, gas.ch2Plus, t) * h.atom * h.atom;
+                    balance.kCHD = chdIon.carbonPair(carbon, gas.chd, gas.chdPlus, t) * h.atom * d.atom;
+                    balance.kCD2 = cd2Ion.carbonPair(carbon, gas.cd2, gas.cd2Plus, t) * d.atom * d.atom;
+                }
                 balance.deuterium = gas.d;
             }
             if (gas.h > 0 || balance.deuterium > 0)
@@ -252,6 +258,7 @@ namespace {
         Response coRate{}, ohRate{}, waterRate{}, oRate{};
         Response hcoRate{}, dcoRate{};
         Response chRate{}, cdRate{};
+        Response ch2Rate{}, chdRate{}, cd2Rate{}, carbonShift{};
         Response odRate{}, hdoRate{}, d2oRate{}, hydroniumRate{};
         Response h2doRate{}, hd2oRate{}, d3oRate{};
         double hSlope = 0, dSlope = 0;
@@ -275,6 +282,13 @@ namespace {
                 chRate = carbon.neutral + h.neutral + rate(gas.ch) + chIon.positive * chIon.change;
                 cdRate = carbon.neutral + d.neutral + rate(gas.cd) + cdIon.positive * cdIon.change;
                 displacement = o.oxygenated() * (o.f.cH * chRate + o.f.cD * cdRate);
+                if (balance.methylene()) {
+                    ch2Rate = carbon.neutral + 2 * h.neutral + rate(gas.ch2, 2) + ch2Ion.positive * ch2Ion.change;
+                    chdRate = carbon.neutral + h.neutral + d.neutral + rate(gas.chd, 2) + chdIon.positive * chdIon.change;
+                    cd2Rate = carbon.neutral + 2 * d.neutral + rate(gas.cd2, 2) + cd2Ion.positive * cd2Ion.change;
+                    carbonShift = o.m.hh * ch2Rate + o.m.hd * chdRate + o.m.dd * cd2Rate;
+                    displacement = displacement + o.oxygenated() * carbonShift;
+                }
                 bound = bound + (-1) * displacement;
             }
             if (balance.formyl()) {
@@ -338,9 +352,13 @@ namespace {
                 auto const& f = o.f;
                 auto const a = hcoRate + oRate, b = dcoRate + oRate;
                 auto const shift = (-f.cCO) * (coRate + oRate) + (-f.cHCO) * a + (-f.cDCO) * b +
-                    (-f.cH) * chRate + (-f.cD) * cdRate;
+                    (-f.cH) * chRate + (-f.cD) * cdRate + (-1) * carbonShift;
                 u = u + f.hHCO * (a + shift) + f.hCH * (chRate + shift);
                 v = v + f.dDCO * (b + shift) + f.dCD * (cdRate + shift);
+                if (balance.methylene()) {
+                    u = u + o.m.hHH * (ch2Rate + shift) + o.m.hHD * (chdRate + shift);
+                    v = v + o.m.dDD * (cd2Rate + shift) + o.m.dHD * (chdRate + shift);
+                }
             } else if (balance.formyl()) {
                 // The C row removes the common response of all three
                 // carbon channels. Use differences to retain trace ions.
@@ -415,11 +433,25 @@ namespace {
                 auto const a = chRate + lx, b = cdRate + ly;
                 lc = lc + (-o.f.cH) * a + (-o.f.cD) * b;
                 co = co + o.f.cH * (coRate + lo + (-1) * a) + o.f.cD * (coRate + lo + (-1) * b);
+                if (balance.methylene()) {
+                    auto const hh = ch2Rate + 2 * lx, hd = chdRate + lx + ly, dd = cd2Rate + 2 * ly;
+                    lc = lc + (-o.m.hh) * hh + (-o.m.hd) * hd + (-o.m.dd) * dd;
+                    co = co + o.m.hh * (coRate + lo + (-1) * hh) + o.m.hd * (coRate + lo + (-1) * hd) +
+                        o.m.dd * (coRate + lo + (-1) * dd);
+                    ch2Ion.split(hh + lc, gas.carbon * o.m.hh, result.ch2, result.ch2Plus);
+                    chdIon.split(hd + lc, gas.carbon * o.m.hd, result.chd, result.chdPlus);
+                    cd2Ion.split(dd + lc, gas.carbon * o.m.dd, result.cd2, result.cd2Plus);
+                }
                 chIon.split(a + lc, gas.carbon * o.f.cH, result.ch, result.chPlus);
                 cdIon.split(b + lc, gas.carbon * o.f.cD, result.cd, result.cdPlus);
                 // Charge and ionization energy transferred from the C+ ladder.
                 Moment positive = result.chPlus;
                 add(positive, result.cdPlus, 1);
+                if (balance.methylene()) {
+                    add(positive, result.ch2Plus, 1);
+                    add(positive, result.chdPlus, 1);
+                    add(positive, result.cd2Plus, 1);
+                }
                 add(result.charge, positive, abar);
                 add(result.energy, positive, avo * ev * atomic::potential[15]);
             }
@@ -749,6 +781,8 @@ bool evaluateSaha(helmholtz::TableView const& table, SahaMixture const& h, doubl
         return false;
     if ((h.sahaDeuteratedOxygen || h.sahaOxygenIons || h.sahaFormylIons) && !h.sahaOxygenMolecules)
         return false;
+    if (h.sahaMethylene && !h.sahaCarbonHydrides)
+        return false;
     if ((h.sahaHeliumHydrides || h.sahaLithiumHydrides || h.sahaCarbonHydrides || h.sahaOxygenMolecules) &&
         !(h.sahaH2 && h.sahaDeuterium))
         return false;
@@ -788,6 +822,12 @@ bool evaluateSaha(helmholtz::TableView const& table, SahaMixture const& h, doubl
     s.cdFraction = eq.cd.value / totalC;
     s.chPlusFraction = eq.chPlus.value / totalC;
     s.cdPlusFraction = eq.cdPlus.value / totalC;
+    s.ch2Fraction = eq.ch2.value / totalC;
+    s.chdFraction = eq.chd.value / totalC;
+    s.cd2Fraction = eq.cd2.value / totalC;
+    s.ch2PlusFraction = eq.ch2Plus.value / totalC;
+    s.chdPlusFraction = eq.chdPlus.value / totalC;
+    s.cd2PlusFraction = eq.cd2Plus.value / totalC;
     double const totalO = h2.oxygen > 0 ? h2.oxygen : 1;
     s.coFraction = eq.co.value / totalO;
     s.ohFraction = eq.oh.value / totalO;
@@ -842,7 +882,9 @@ bool evaluateSaha(helmholtz::TableView const& table, SahaMixture const& h, doubl
         eq.odPlus.value + 2 * (eq.hdoPlus.value + eq.d2oPlus.value) +
         3 * (eq.h2doPlus.value + eq.hd2oPlus.value + eq.d3oPlus.value) +
         2 * (eq.hcoPlus.value + eq.dcoPlus.value) +
-        eq.ch.value + eq.cd.value + eq.chPlus.value + eq.cdPlus.value;
+        eq.ch.value + eq.cd.value + eq.chPlus.value + eq.cdPlus.value +
+        2 * (eq.ch2.value + eq.chd.value + eq.cd2.value +
+            eq.ch2Plus.value + eq.chdPlus.value + eq.cd2Plus.value);
     s.molecularWeight = h.abar / (1 + z - loss * h.abar);
     s.eta = eta.value;
     s.ionizationEnergy = u.value;
