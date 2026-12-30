@@ -43,9 +43,10 @@ def export(directory, edges, masses, isotopes, day=0.001):
             if value and charge[name]:
                 included.add(name)
         # There is no Z=0 element in abundances.txt. Permit only roundoff.
-        if shell.get("n", 0.) > 1.e-12 * mass:
+        neutrons = float(shell.get("n", 0.))
+        if neutrons > 1.e-12 * float(mass):
             raise ValueError(f"ARTIS cannot represent free neutrons in shell {i}")
-        neutron_mass += shell.get("n", 0.)
+        neutron_mass += neutrons
         if mass:
             if not 0 < density[i] < float("inf"):
                 raise ValueError("Invalid ARTIS shell density")
@@ -71,7 +72,7 @@ def export(directory, edges, masses, isotopes, day=0.001):
               *("X_" + key.capitalize() for key in names), file=model)
         for i, shell in enumerate(isotopes):
             norm = fsum(shell.get(key, 0.) for key in names) or 1.
-            fractions = [float(shell.get(key, 0.) / norm) for key in names]
+            fractions = [float(shell.get(key, 0.)) / norm for key in names]
             elements = [0.] * (zmax + 1)
             for key, x in zip(names, fractions):
                 elements[charge[key]] += x
