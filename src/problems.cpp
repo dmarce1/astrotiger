@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 
+#include "abel_frame.hpp"
 #include "amr_benchmark_options.hpp"
 #include "amr_collectives.hpp"
 #include "amr_corner_fv.hpp"
@@ -646,12 +647,7 @@ void run(Options const& options) {
     if (options.gravity.solver == gravity::Method::treepm && !options.gravity.darkMatter)
         throw std::invalid_argument("TreePM requires dark matter particles");
     bool const selfGravity = options.gravity.selfGravity || options.gravity.darkMatter;
-    if (options.grid.scale.enabled() &&
-        (!volume || options.grid.boxLength != 1 || selfGravity ||
-            options.run.mode == "srhd" || options.hydro.eos != "ideal")) {
-        throw std::invalid_argument(
-            "grid.scale requires ideal-gas Euler AMR on the unit cube without self-gravity");
-    }
+    abel_frame::checkExpansion(options, volume, selfGravity);
     auto const *problem = findProblem(name);
     auto const cap = problem ? describe(*problem, name) : name == "gravity" ? staticGravity : Capability{};
     bool const fixedMhdCase = cap.route == Route::fixedMHD;
@@ -688,13 +684,7 @@ void run(Options const& options) {
         name.starts_with("streaming_front") || name.starts_with("streaming_wave") ||
         name.starts_with("gaussian_diffusion");
     bool const planar = detail::planarHydro(name);
-    if (options.abel.hydro && ((!planar && !volume) || gravity ||
-            options.grid.scale.enabled() || options.grid.omega.rotating() ||
-            options.hydro.eos != "ideal" ||
-            (!options.run.mode.empty() && options.run.mode != "newtonian"))) {
-        throw std::invalid_argument(
-            "Abel chemistry requires Newtonian ideal-gas hydro on a fixed, non-gravitating domain");
-    }
+    abel_frame::checkSource(options, planar, volume, cosmology);
     // Zero levels retain the uniform reference, which has no octree or restart.
     bool const noh = cap.noh() && options.amr.levels > 0;
     bool const corner = noh && cap.route == Route::nohCorner;
@@ -726,8 +716,9 @@ void run(Options const& options) {
         bool const helmholtz = options.hydro.eos == "helmholtz" && volume && !cosmology;
         if ((!volume && !(adaptive && gravityProblem)) || (!helmholtz && options.hydro.eos != "ideal") ||
             options.grid.omega.rotating() || (cosmology ? options.run.mode != "2lpt" :
-                !options.run.mode.empty() && !(helmholtz && options.run.mode == "newtonian")))
-            throw std::invalid_argument("AMR gravity requires stationary 3D Newtonian hydro");
+                !options.run.mode.empty() && !((helmholtz || options.abel.hydro) &&
+                    options.run.mode == "newtonian")))
+            throw std::invalid_argument("AMR gravity requires nonrotating 3D Newtonian hydro");
     } else if (boundaryFV || fixedHydro) {
         detail::checkBoundaryFV(name, options);
     } else if (periodicDG) {
