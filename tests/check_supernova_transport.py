@@ -121,6 +121,29 @@ class Transport(unittest.TestCase):
         for flux, expected in zip(bins, [5/32, 11/32, 11/32, 5/32]):
             self.assertAlmostEqual(flux/rate, expected, places=10)
 
+    def test_fixed_width_shells(self):
+        try:
+            import numpy as np
+        except ModuleNotFoundError:
+            self.skipTest("NumPy velocity arrays unavailable")
+
+        # (a*b)**2 overflows int64 even when a*a, a*b and b*b all fit.
+        edges = [0., V, 2*V]
+        masses = [0., SUN]
+        composition = [{}, {"co56": SUN}]
+        rho = rt.shell_densities(edges, masses, composition)
+        curve = rt.light_curve(edges, masses, composition, [10])
+        bins = [780, 847, 910]
+        line = rt.line_847(edges, masses, composition, 40, bins)
+        for dtype in (np.int64, np.int32, np.float32):
+            with self.subTest(dtype=dtype), np.errstate(over="raise", invalid="raise"):
+                grid = np.array(edges, dtype=dtype)
+                moment = rt.shell_velocity_moment(grid, masses)
+                self.assertAlmostEqual(moment / (SUN * V**2), 31/7, places=14)
+                self.assertEqual(rt.shell_densities(grid, masses, composition), rho)
+                self.assertEqual(rt.light_curve(grid, masses, composition, [10]), curve)
+                self.assertEqual(rt.line_847(grid, masses, composition, 40, bins), line)
+
     def test_adjacent_shell_edges(self):
         outer = math.nextafter(V, math.inf)
         grid = ([0., 2.e8, V, outer], [0., 0., SUN], [{}, {}, {"co56": SUN}])
