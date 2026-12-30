@@ -1,24 +1,36 @@
 # Rotating GRMHD initial data
 
 The `rotating_grmhd` example initializes the existing Cartesian Valencia GRMHD
-and FO-CCZ4 state. It uses a uniform, open box with two Lobatto points per
-direction per cell and evolves without equilibrium subtraction. The default
-freezes the metric. Pass `--dynamic` to evolve FO-CCZ4 too. The cold stellar
+and FO-CCZ4 state. Use it for initial data and short diagnostic runs.
+**Long evolutions on the coarse grids tested here are unstable.** The
+default update fails on the first full CFL step. With hydro balancing
+the three-rotation runs finish with severe mass and angular momentum drift.
+
+The example uses a uniform, open box with two Lobatto points per direction
+per cell. The default freezes the metric and evolves without equilibrium
+subtraction. Pass `--dynamic` to evolve FO-CCZ4 too. The cold stellar
 EOS is $P=100\rho^2$ or BSk24 (`--bsk24`, thermal index 1.75). Units are
 $G=c=M_\odot=\mu_0=1$. Fields absorb $1/\sqrt{4\pi}$ relative to Gaussian
 units. The signed spin is about $+z$ in asymptotic coordinate time.
 
+The standalone example needs a C++23 compiler and an installed GoogleTest.
+For the full project, build `rotating_grmhd` and `rotating_grmhd_tests` in an
+existing build with `BUILD_TESTING=ON` and use the same CTest filter.
+On Sagan, use an assigned CPU slot and keep the build and temporary
+files under `/var/tmp`.
+
 ```sh
-cmake --build build --target rotating_grmhd rotating_grmhd_tests
-ctest --test-dir build -R '^(RotatingGRMHD|RotatingStar)\.' --output-on-failure
-build/rotating_grmhd --omega=0.01509 --current=0.005 --cells=8 --time=0.01
-build/rotating_grmhd --seed --moment=0.005 --floor=1e-9
-build/rotating_grmhd --bsk24 --dynamic --cells=8 --time=0.01
+export TMPDIR=/var/tmp
+build=$(mktemp -d /var/tmp/rotating_grmhd.XXXXXXXX)
+cmake -S tests/rotating_grmhd -B "$build" -DCMAKE_BUILD_TYPE=Release
+cmake --build "$build" -j1
+ctest --test-dir "$build" -R '^(RotatingGRMHD|RotatingStar)\.' --output-on-failure
+"$build"/rotating_grmhd --omega=0.01509 --current=0.005 --cells=8 --time=0.01
+"$build"/rotating_grmhd --seed --moment=0.005 --floor=1e-9
+"$build"/rotating_grmhd --balance-hydro --seed --cells=4 --time=1
+"$build"/rotating_grmhd --bsk24 --dynamic --cells=8 --time=0.01
 ```
 
-For just the local solver, driver and tests, configure a standalone build
-using `cmake -S tests/rotating_grmhd -B build-star -DCMAKE_BUILD_TYPE=Release`
-with C++23 and an installed GTest. Build and run CTest in that directory.
 Choose `--radial` and `--modes` independently of the even Cartesian
 `--cells`. Set `--rho` for central rest density, `--length` for box width,
 `--floor` for atmospheric density and `--time=0` for initialization only.
@@ -152,6 +164,35 @@ Deltas are signed absolute changes from the projected initial grid.
 at the box boundary affect the grid integrals. There is no coupled force-free
 magnetosphere, surface torque feedback, mesh refinement or stability claim.
 
+## Hydro reference control
+
+Pass `--balance-hydro` to subtract the discretized operator of the
+unmagnetized rotating star using the existing `stepBalanced` method.
+[Gaburro et al.](https://arxiv.org/abs/2108.02960) balance relativistic
+finite volumes about a known stationary solution. [Dumbser et al.](https://arxiv.org/abs/2307.06629)
+use discrete subtraction in a DG scheme with subcell limiting.
+
+The reference uses the same central density, spin, EOS and radial and
+angular resolutions as the live star. For the seed, reuse its hydro
+solution. For an aligned model with a positive end time, solve a separate
+hydro star once. Evaluate the reference at the Lobatto points of one
+element at a time. The standard projection and atmosphere apply to the
+reference too. Its field and cleaning scalar vanish. This removes the
+hydro background residual while keeping the full induction equation,
+magnetic stress and live face fluctuations. The magnetic initial data,
+CFL, recovery, limiter, floors and acceptance criteria are unchanged.
+The live discrete curl can have different tangential traces, so treating
+it as a continuous stationary reference would violate the assumptions of
+the balanced method.
+
+The driver also reports the initial values and signed changes in
+$E=\int(D+\tau)\sqrt{\gamma}\,d^3x$ and
+$E_{\rm mag}=\frac12\int B_i B^i\sqrt{\gamma}\,d^3x$ with labels
+`E0`, `dE`, `Emag0` and `dEmag`. The first includes rest mass and field
+energy. These are spatial Eulerian integrals on an open domain. Neither
+represents the Komar mass. `floorTau` tracks the change in the integral
+of $\tau$ from atmosphere corrections during evolution.
+
 ## Reference conversion
 
 [Bocquet et al., Table 1, second Pol2 row](https://arxiv.org/pdf/gr-qc/9503044#page=10)
@@ -265,22 +306,119 @@ the finer grids, despite roundoff initial divergence. The discrete curl
 only constrains the initial state. The central density drift falls under
 refinement. Angular momentum drift is nonmonotone.
 
-### Longer runs
+### Recovery and longer runs
 
-The one-step results cover $2.40\times10^{-5}$ rotations. A separate
-test targeted three rotations with
+The one-step results cover $2.40\times10^{-5}$ rotations. Each driver
+step takes the smaller of the CFL step at 0.15 and the remaining run
+time. At the default floor of $10^{-9}$, both grids pass with
+`--time=0.01` and stop **in the first step** with `--time=0.02` or
+a full CFL step. This holds for the default current and for
+`--current=0`. The seed also fails at 0.02 on both grids.
+The zero-current case reports
+`Inadmissible SRHD conserved state`. Here the grids have 4 or 8 cells
+per side, with just 1.43 or 2.85 cells per equatorial radius.
+The initial full CFL steps are approximately 0.115 and 0.0574.
+
+The original three-rotation trials used
 `--cells=4 --time=1249.1422081867966 --report-steps=1500`. The default
-current, the seed, and the default current with `--floor=1e-8` all
-stopped early with `No physical GRMHD primitive state in the recovery bracket`.
-The equatorial coordinate radius spans only 1.43 cells on that grid.
-These runs do not identify whether the conserved state was inadmissible
-or the recovery algorithm failed to find a solution.
+current, the seed and the default current with `--floor=1e-8` all stopped
+with `No physical GRMHD primitive state in the recovery bracket`. A
+repeat with `--report-steps=1` located each failure in the first step.
+The following diagnostic uses the same recovery code with just the
+inputs added to the exception message.
+
+For a $\Gamma=2$ gas the conserved state must satisfy $D>0$, $q>0$ and
+$\Psi>0$ from [Wu & Tang, Theorem 2.1](https://arxiv.org/pdf/1603.06660#page=6).
+Here $\Psi$ denotes their admissibility function, distinct from the stellar
+flux potential. Use the undensitized Eulerian inputs to recovery in the
+local spatial metric. Set $E=D+\tau$ including the electromagnetic energy,
+$q=E-\sqrt{D^2+S_i S^i}$ and normalize energies and momenta by
+$U=\max(D,\tau)$ and fields by $\sqrt{U}$. The table uses 70-digit
+arithmetic on the recorded binary64 inputs. All four have $D/U=1$.
+
+| Cells per side | Field | Floor | $q/U$ | $\Psi/U^{3/2}$ |
+|---|---|---:|---:|---:|
+| 4 | Aligned | 1e-9 | −8.38731e-4 | Already fails $q$ |
+| 4 | Seed | 1e-9 | −8.97912e-4 | Already fails $q$ |
+| 4 | Aligned | 1e-8 | 6.58561e-6 | −3.32896e-2 |
+| 8 | Aligned | 1e-9 | −3.00915e-6 | Already fails $q$ |
+
+These four states have no physical primitive solution. This identifies
+the problem at recovery, but does not isolate the earlier update that
+generated the state. Raising the atmosphere floor alone leaves large
+errors. On the $8^3$ grid, `--floor=1e-8 --time=5` took 88 steps with
+$\Delta M_b=-0.000608$, $\Delta J=+0.01486$ and a 47.1% central
+density decrease. On the $4^3$ grid, the $10^{-7}$ and $10^{-6}$
+floor trials timed out after about 0.66 rotations. Baryon mass had
+increased by 70.4 and 71.2 respectively from initial values near 1.6.
+The measured atmosphere corrections in those trials were smaller than
+0.00022 in magnitude. No three-rotation stability claim follows.
+
+### Hydro-balanced evolution
+
+For matched raw and balanced runs the reported initial integrals and
+constraint norms agreed at print precision. On the $4^3$ grid, the
+zero-current and zero-moment limits gave $E=1.73721753062$ and zero
+magnetic energy. Doubling the seed moment from 0.0025 to 0.005 raised
+$E_{\rm mag}$ from $1.30570624\times10^{-7}$ to $5.22282497\times10^{-7}$
+and $E$ from 1.73721766198 to 1.73721805605.
+
+With `--balance-hydro --time=1` the zero-current control had zero change
+in all reported integrals, central density and divergence on both grids.
+The following magnetic runs used 9 and 18 steps respectively. The $t=5$
+rows used `--floor=1e-8` and took 44 and 88 steps.
+
+| $t$ | Cells per side | Field | ΔMb | ΔJ | Δρc | ΔE | ΔEmag | divB |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| 1 | 4 | Seed | −1.49e-10 | −9.09e-8 | −1.53e-12 | −6.14e-8 | −1.25e-7 | 6.01e-8 |
+| 1 | 4 | Aligned | 3.07e-7 | −1.68e-6 | −2.79e-9 | 2.35e-7 | −3.48e-7 | 1.03e-7 |
+| 1 | 8 | Seed | −1.09e-9 | −7.72e-8 | −3.62e-12 | −4.04e-8 | −1.07e-7 | 8.41e-8 |
+| 1 | 8 | Aligned | 2.89e-7 | 6.41e-7 | 4.12e-11 | 2.55e-7 | −4.18e-7 | 1.71e-7 |
+| 5 | 4 | Seed | −1.71e-8 | −3.21e-7 | −1.61e-11 | −2.44e-7 | −3.21e-7 | 7.76e-8 |
+| 5 | 4 | Aligned | −7.30e-6 | −1.46e-5 | −1.05e-8 | −8.24e-6 | −8.47e-7 | 1.24e-7 |
+| 5 | 8 | Seed | −5.72e-8 | −3.13e-7 | −7.16e-11 | −2.27e-7 | −3.03e-7 | 8.46e-8 |
+| 5 | 8 | Aligned | −8.33e-6 | −8.91e-6 | −1.77e-9 | −8.93e-6 | −1.14e-6 | 1.51e-7 |
+
+At $t=1$ the aligned models already lost 27.5% and 19.7% of their
+initial magnetic energies. At $t=5$ the aligned $8^3$ run lost 53.6%
+with balancing and 53.4% without it, both starting at
+$2.12082\times10^{-6}$. The much smaller central density drift with
+balancing does not imply accurate magnetic evolution.
+
+**Both three-rotation checks failed on physical grounds.** Each run with
+`--balance-hydro --cells=4 --time=1249.1422081867966 --report-steps=250`
+finished 10874 steps. The table gives signed changes for the integrals
+and density, final RMS norms and accumulated atmosphere corrections.
+Use `--seed` for the first column and the default current for the second.
+
+| Quantity | Seed | Aligned |
+|---|---:|---:|
+| ΔMb | +3.38787 | +2.52178 |
+| ΔJ | −1.94057 | −0.788472 |
+| Δρc | +1.67120e-4 | +9.59028e-5 |
+| ΔE | +36.2993 | +13.6221 |
+| ΔEmag | +1.00150 | +0.628975 |
+| divB | 7.69102e-5 | 5.77926e-5 |
+| H | 0.0877080 | 0.0334263 |
+| Mom | 0.00839256 | 0.00456932 |
+| floorMass | −6.66797 | −6.70148 |
+| floorTau | −1133.05 | −1137.35 |
+
+Each run began with $M_b\simeq1.6034$, $J\simeq0.5411$ and
+$\rho_c=0.00128$. The baryon mass more than doubled, the angular
+momentum reversed sign, and the magnetic energy grew by more than
+five orders of magnitude. These grids show instability with large
+atmosphere corrections. Use the driver for initialization and short
+diagnostic comparisons only.
 
 ### Test scope
 
-The standalone CTest run includes seven hydro regression tests, six
-magnetic tests and three driver checks. All five CTest entries passed
-with GCC 13 in Release (`-O3 -DNDEBUG`) and Debug (`-Og -g1`, fatal
-undefined-behavior sanitizer), using C++23, `-march=native`,
-`-fno-fast-math -ffp-contract=off` and GoogleTest 1.17.0. The longer
-runs above are separate from CTest.
+On Sagan, all seven top-level Release CTest entries for this example
+passed, including the six equilibrium and initialization tests in
+`RotatingGRMHD.Equilibria` and six driver checks. The seven existing
+hydro tests also passed against the same Release library. The standalone
+Debug build passed all eight CTest entries, including that hydro suite.
+Both used GCC 15, C++23, `-march=native`, `-fno-fast-math -ffp-contract=off`
+and GoogleTest 1.17.0. Release used `-O3 -DNDEBUG`. Debug used
+`-Og -g1` and the undefined-behavior sanitizer with fatal errors.
+The recovery probes and longer runs are separate from CTest.

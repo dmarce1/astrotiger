@@ -14,5 +14,17 @@ if(BUILD_TESTING)
   set_tests_properties(RotatingGRMHD.Drift RotatingGRMHD.BSk24 RotatingGRMHD.Seed
     PROPERTIES PASS_REGULAR_EXPRESSION "steps=[1-9][0-9]* .*divB="
       FAIL_REGULAR_EXPRESSION "failed|=-?(nan|inf)")
+
+  set(rotating_control --cells=4 --balance-hydro --time=1)
+  add_test(NAME RotatingGRMHD.BalanceHydro COMMAND rotating_grmhd ${rotating_control} --current=0)
+  add_test(NAME RotatingGRMHD.BalanceSeed COMMAND rotating_grmhd ${rotating_control} --seed)
+  add_test(NAME RotatingGRMHD.BalanceAligned COMMAND rotating_grmhd ${rotating_control} --current=.005)
+  unset(rotating_control)
+  set_tests_properties(RotatingGRMHD.BalanceHydro RotatingGRMHD.BalanceSeed
+    RotatingGRMHD.BalanceAligned PROPERTIES FAIL_REGULAR_EXPRESSION "failed|=-?(nan|inf)")
+  set_tests_properties(RotatingGRMHD.BalanceHydro PROPERTIES PASS_REGULAR_EXPRESSION
+    "steps=[1-9][0-9]* time=1 .*dMb=0 .*dJ=0 .*drho=0 .*divB=0 .*dE=0 Emag0=0 dEmag=0 ")
+  set_tests_properties(RotatingGRMHD.BalanceSeed RotatingGRMHD.BalanceAligned PROPERTIES
+    PASS_REGULAR_EXPRESSION "steps=[1-9][0-9]* time=1 .*Emag0=[1-9][^ ]* dEmag=-?[1-9]")
 endif()
 unset(star_root)

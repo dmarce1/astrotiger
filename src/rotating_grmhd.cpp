@@ -1,4 +1,4 @@
-// Unbalanced uniform-grid evolution. No live magnetosphere or AMR.
+// Uniform-grid evolution. No live magnetosphere or AMR.
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -6,6 +6,7 @@
 #include <exception>
 #include <limits>
 #include <numbers>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 
@@ -17,7 +18,7 @@ struct Options {
     double spin = .01509, current = .005, moment = .005, floor = 1e-9;
     double length = 24, end = .01, rho = 0;
     int cells = 8, radial = 192, modes = 8, interval = 0;
-    bool hybrid = false, seed = false, dynamic = false;
+    bool hybrid = false, seed = false, dynamic = false, balance = false;
 };
 
 Options parse(int argc, char **argv) {
@@ -41,6 +42,8 @@ Options parse(int argc, char **argv) {
             o.seed = true;
         } else if (arg == "--dynamic") {
             o.dynamic = true;
+        } else if (arg == "--balance-hydro") {
+            o.balance = true;
         } else if (!read("--omega=", o.spin) && !read("--current=", o.current) &&
             !read("--moment=", o.moment) && !read("--floor=", o.floor) &&
             !read("--length=", o.length) && !read("--time=", o.end) &&
@@ -63,7 +66,7 @@ Options parse(int argc, char **argv) {
 using Grid = grmhd::Dg<3, 2>;
 
 struct Measures {
-    double mass{}, spin{}, density{}, div{}, h{}, m{};
+    double mass{}, spin{}, density{}, energy{}, magnetic{}, div{}, h{}, m{};
 };
 
 Measures measure(Grid const &grid, double length, valencia::Eos eos) {
@@ -81,6 +84,10 @@ Measures measure(Grid const &grid, double length, valencia::Eos eos) {
             a.density += gas.primitive.rho;
         }
         a.mass += weight * u.fluid[grmhd::mass];
+        a.energy += weight * u.fluid[grmhd::tau];
+        for (int i = 0; i < 3; ++i) {
+            a.magnetic += weight * u.fluid[grmhd::magnetic + i] * gas.lowerMagnetic[i];
+        }
         a.spin += weight * ((x[0] - mid) * u.fluid[1] - (x[1] - mid) * u.fluid[0]);
         div /= gas.volume;
         a.div += weight * div * div;
@@ -94,6 +101,8 @@ Measures measure(Grid const &grid, double length, valencia::Eos eos) {
         throw std::logic_error("Expected eight central Lobatto traces");
     }
     a.density /= centers;
+    a.energy += a.mass;
+    a.magnetic *= .5;
     double const volume = length * length * length;
     a.div = std::sqrt(a.div / volume);
     a.h = std::sqrt(a.h / volume);
@@ -102,31 +111,50 @@ Measures measure(Grid const &grid, double length, valencia::Eos eos) {
 }
 
 template <class Star>
-void evolve(Options const &o, Star const &star, tov::Equilibrium const &q, valencia::Eos eos) {
+void evolve(Options const &o, Star const &star, tov::Equilibrium const &q, valencia::Eos eos,
+    tov::RotatingStar const *hydro) {
     if (q.equator >= o.length * .5) {
         throw std::invalid_argument("Box must enclose the star");
     }
     std::printf("model=%s eos=%s omega=%.12g cells=%d floor=%.12g M=%.12g J=%.12g "
-        "Re=%.12g re=%.12g rp=%.12g update=%.5g\n",
+        "Re=%.12g re=%.12g rp=%.12g update=%.5g balance=%s\n",
         o.seed ? "perturbed" : "aligned", o.hybrid ? "bsk24" : "poly", o.spin, o.cells,
-        o.floor, q.mass, q.angularMomentum, q.circumferentialRadius, q.equator, q.pole, q.residual);
+        o.floor, q.mass, q.angularMomentum, q.circumferentialRadius, q.equator, q.pole, q.residual,
+        o.balance ? "hydro" : "none");
     grmhd::Parameters const p{.gamma = eos.gamma, .fixedMetric = !o.dynamic,
         .atmosphere = {o.floor, tov::kappa * o.floor * o.floor, 1.01, 1}, .hybrid = eos.hybrid};
     Grid grid(o.cells, p, {.length = o.length, .periodic = false});
     tov::initializeMagnetic(grid, star, o.cells, o.length, p);
     auto const initial = measure(grid, o.length, eos);
     double const floorMass = grid.statistics().massChange;
+    double const floorTau = grid.statistics().energyChange;
+    // Subtract only the hydro background. The live discrete curl
+    // has distinct tangential traces and must retain its full face fluxes.
+    auto reference = [&](grmhd::Vector x) {
+        for (double &v : x) {
+            v -= .5 * o.length;
+        }
+        auto const s = hydro->sample(x);
+        grmhd::State u{s.geometry, {}};
+        if (s.rho > p.atmosphere.cutoff * p.atmosphere.density) {
+            u.fluid = grmhd::fromPrimitive(s.geometry, {s.rho, s.velocity, s.pressure, {}, 0}, eos);
+        }
+        // Coupled::projectEquilibrium applies the same projection and atmosphere.
+        return u;
+    };
     double time = 0;
     long long steps = 0;
     auto report = [&] {
         auto const last = steps ? measure(grid, o.length, eos) : initial;
         std::printf("steps=%lld time=%.12g rotations=%.9g Mb0=%.12g dMb=%.9g floorMass=%.9g "
             "J0=%.12g dJ=%.9g rho0=%.12g drho=%.9g divB0=%.9g divB=%.9g "
-            "H0=%.9g H=%.9g Mom0=%.9g Mom=%.9g\n", steps, time,
+            "H0=%.9g H=%.9g Mom0=%.9g Mom=%.9g "
+            "E0=%.12g dE=%.9g Emag0=%.12g dEmag=%.9g floorTau=%.9g\n", steps, time,
             time * std::abs(o.spin) / (2 * std::numbers::pi), initial.mass, last.mass - initial.mass,
             grid.statistics().massChange - floorMass, initial.spin, last.spin - initial.spin,
             initial.density, last.density - initial.density, initial.div, last.div, initial.h,
-            last.h, initial.m, last.m);
+            last.h, initial.m, last.m, initial.energy, last.energy - initial.energy,
+            initial.magnetic, last.magnetic - initial.magnetic, grid.statistics().energyChange - floorTau);
         std::fflush(stdout);
     };
     while (time < o.end) {
@@ -134,7 +162,11 @@ void evolve(Options const &o, Star const &star, tov::Equilibrium const &q, valen
         if (!(time + dt > time)) {
             throw std::runtime_error("Time step did not advance");
         }
-        grid.step(dt);
+        if (hydro) {
+            grid.stepBalanced(dt, reference);
+        } else {
+            grid.step(dt);
+        }
         time += dt;
         ++steps;
         if (o.interval && steps % o.interval == 0 && time < o.end) {
@@ -151,13 +183,18 @@ int main(int argc, char **argv) try {
     valencia::Eos const eos(o.hybrid ? 1.75 : 2, o.hybrid);
     if (o.seed) {
         tov::RotatingStar const star(o.spin, eos, o.rho, o.radial, o.modes);
-        evolve(o, tov::DipoleSeed(star, o.moment), star.equilibrium(), eos);
+        evolve(o, tov::DipoleSeed(star, o.moment), star.equilibrium(), eos,
+            o.balance ? &star : nullptr);
     } else {
         tov::MagneticStar const star(o.spin, o.current, eos, o.rho, o.radial, o.modes);
         auto const &q = star.equilibrium();
         std::printf("current=%.12g Bc=%.12g Bp=%.12g moment=%.12g Mb=%.12g\n",
             o.current, q.centralField, q.polarField, q.moment, q.baryonMass);
-        evolve(o, star, q, eos);
+        std::optional<tov::RotatingStar> hydro;
+        if (o.balance && o.end > 0) {
+            hydro.emplace(o.spin, eos, o.rho, o.radial, o.modes);
+        }
+        evolve(o, star, q, eos, hydro ? &*hydro : nullptr);
     }
     return 0;
 } catch (std::exception const &e) {
