@@ -100,6 +100,24 @@ TYPED_TEST(DgBasis, TensorBernsteinControlPoints) {
         dgBernstein2Legendre<double, kDim, kOrder, kDegree>);
 }
 
+TEST(DgBasisIntervals, HighOrderTaylorMoments) {
+    std::array<double, 32> monomial{};
+    monomial.back() = 1.;
+    auto const modes = dgTaylor2Legendre<double, 1, 32>(monomial);
+    // The mean of t^31 on [0,1] is 1/32. The next mode is
+    // 3 times the integral of (2t - 1) t^31.
+    EXPECT_DOUBLE_EQ(modes[0], 1. / 32);
+    EXPECT_DOUBLE_EQ(modes[1], 31. / 352);
+    double right = 0, left = 0;
+    for (int k = 0; k < 32; ++k) {
+        EXPECT_GT(modes[k], 0);
+        right += modes[k];
+        left += k % 2 ? -modes[k] : modes[k];
+    }
+    EXPECT_NEAR(right, 1., 16 * std::numeric_limits<double>::epsilon());
+    EXPECT_NEAR(left, 0., 16 * std::numeric_limits<double>::epsilon());
+}
+
 TEST(DgBasisIntervals, LinearMode) {
     std::array<double, 2> const x{0, 1};
     std::array<double, 2> const endpoints{-1, 1};
