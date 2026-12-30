@@ -44,7 +44,7 @@ DiffusionFaces buildEntryFaces(Grid const& grid, Config const& config, size_t ow
 PacketTally tracePackets(Grid const& grid, Config const& config, DiffusionFaces const& faces,
     std::vector<Packet>& packets, Time dt, std::vector<double> const& fleck,
     std::vector<VelocityVector> const& frame, size_t owned, std::vector<Ticket>* tickets = nullptr,
-    std::span<flight::Reference const> references = {});
+    std::span<flight::Reference const> references = {}, P1Currents* currents = nullptr);
 
 struct HydroBatch;
 
