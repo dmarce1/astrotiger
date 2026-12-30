@@ -190,6 +190,7 @@ struct Options {
         double atmospherePressure = 0;
         double atmosphereCutoff = 1.01;
         double maxMagnetization = 0;
+        double starOmega = 0.01509; // d(phi)/dt, BU2 in G=c=M_sun=1
         RiemannSolver srhdSolver = kDefaultSrhdSolver;
         RiemannSolver mhdSolver = kDefaultMhdSolver;
         MhdCleaning mhdCleaning = MhdCleaning::ct;
@@ -313,6 +314,8 @@ struct Options {
         ar & hydro.magneticDiffusivity & hydro.species;
         ar & hydro.valenciaLimiter & hydro.shockThreshold & hydro.atmosphereDensity;
         ar & hydro.atmospherePressure & hydro.atmosphereCutoff & hydro.maxMagnetization;
+        if (run.problem == "grhd_rotating_star")
+            ar & hydro.starOmega;
         ar & hydro.composition & hydro.fixedPlasma & hydro.localSaha & hydro.sahaH2 & hydro.sahaDeuterium;
         ar & hydro.sahaHydrogenIons & hydro.sahaDeuteriumIons & hydro.sahaHeliumHydrides;
         ar & hydro.sahaLithiumHydrides;

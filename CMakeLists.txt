@@ -305,7 +305,7 @@ add_library(fo_ccz4 STATIC src/fo_ccz4.cpp src/fo_ccz4_run.cpp
   src/kerr_schild.cpp src/kerr_schild_run.cpp
   src/schwarzschild_puncture.cpp src/schwarzschild_puncture_run.cpp
   src/valencia.cpp src/valencia_coupled.cpp src/valencia_run.cpp
-  src/valencia_atmosphere.cpp src/bsk24.cpp src/tov.cpp src/tov_run.cpp
+  src/valencia_atmosphere.cpp src/bsk24.cpp src/tov.cpp src/rotating_star.cpp src/tov_run.cpp
   src/grmhd.cpp src/grmhd_coupled.cpp)
 target_link_libraries(fo_ccz4 PUBLIC dg_transforms)
 include(src/grrad.cmake)
@@ -997,6 +997,16 @@ if(BUILD_TESTING)
     set_tests_properties(Problems.Tov_BSk24_${model} PROPERTIES
       PASS_REGULAR_EXPRESSION "${model}_tov steps=[1-9].*eos=bsk24 gamma_th=1.75")
   endforeach()
+  foreach(eos ideal bsk24)
+    problem_test(RotatingStar_${eos} --run.problem=grhd_rotating_star --hydro.eos=${eos}
+      --hydro.starOmega=0.015 --grid.cellsPerAxis=8 --grid.order=2 --run.finalTime=0.01)
+    set_tests_properties(Problems.RotatingStar_${eos} PROPERTIES
+      PASS_REGULAR_EXPRESSION "grhd_rotating_star steps=[1-9].*omega=0.015 .*balance=rotating")
+  endforeach()
+  problem_test(RotatingStar_InvalidSpin --run.problem=grhd_rotating_star --hydro.starOmega=1)
+  problem_test(RotatingStar_OptionScope --run.problem=grhd_tov --hydro.starOmega=0.01)
+  set_tests_properties(Problems.RotatingStar_InvalidSpin Problems.RotatingStar_OptionScope
+    PROPERTIES WILL_FAIL TRUE)
   problem_test(Tov_InvalidThermal --run.problem=grhd_tov --hydro.eos=bsk24 --hydro.gamma=2.1)
   problem_test(Tov_InvalidEos --run.problem=grhd_wave --hydro.eos=bsk24)
   set_tests_properties(Problems.Tov_InvalidThermal Problems.Tov_InvalidEos PROPERTIES WILL_FAIL TRUE)
@@ -1009,7 +1019,7 @@ if(BUILD_TESTING)
     tests/test_kerr_schild.cpp tests/test_kerr_schild_run.cpp
     tests/test_schwarzschild_puncture.cpp
     tests/test_fo_ccz4_box.cpp tests/test_bsk24.cpp tests/test_tov.cpp tests/test_tov_coupled.cpp
-    tests/test_grmhd.cpp tests/test_grmhd_wave.cpp tests/test_grmhd_coupled.cpp)
+    tests/test_rotating_star.cpp tests/test_grmhd.cpp tests/test_grmhd_wave.cpp tests/test_grmhd_coupled.cpp)
   target_link_libraries(fo_ccz4_tests PRIVATE fo_ccz4 GTest::gtest_main)
   gtest_discover_tests(fo_ccz4_tests)
   # Uniform Cartesian cases and oblique periodic MHD waves. Advance all

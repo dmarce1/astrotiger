@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -14,6 +15,7 @@
 #include "grmhd_coupled.hpp"
 #include "options.hpp"
 #include "problems.hpp"
+#include "rotating_star.hpp"
 #include "tov.hpp"
 #include "tov_run.hpp"
 #include "valencia_coupled.hpp"
@@ -32,6 +34,7 @@ struct Settings {
     int outputEvery = 0;
     std::ofstream *history = nullptr;
     Balance balance = Balance::hydrostatic;
+    RotatingStar const *rotating = nullptr;
 };
 
 template <class Model>
@@ -54,6 +57,18 @@ Vector centered(Vector x, double length) {
     return x;
 }
 
+template <class Model>
+typename Model::State equilibrium(Vector const &x, Profile const &star, Settings const &s) {
+    if constexpr (!magnetic<Model>) {
+        if (s.rotating) {
+            auto const data = s.rotating->sample(centered(x, s.length));
+            return {data.geometry, valencia::fromPrimitive(data.geometry,
+                {data.rho, data.velocity, data.pressure}, star.eos())};
+        }
+    }
+    return atRest<Model>(star.sample(centered(x, s.length)), star.eos());
+}
+
 template <int N, class Model>
 void initialize(fo_ccz4::Dg<3, N, Model> &grid, Profile const &star, Settings const &s) {
     if constexpr (magnetic<Model>) {
@@ -66,9 +81,7 @@ void initialize(fo_ccz4::Dg<3, N, Model> &grid, Profile const &star, Settings co
                 {data.rho, {}, data.pressure, field, 0}, star.eos())};
         });
     } else {
-        grid.initialize([&](Vector x) {
-            return atRest<Model>(star.sample(centered(x, s.length)), star.eos());
-        });
+        grid.initialize([&](Vector const &x) { return equilibrium<Model>(x, star, s); });
     }
 }
 
@@ -175,10 +188,10 @@ Result runModel(Profile const &star, Settings const &s) {
             throw std::runtime_error("TOV timestep underflow");
         }
         if (s.balance == Balance::hydrostatic) {
-            // Only the spherical, unmagnetized star is stationary. The
-            // poloidal field and its energy must remain live perturbations.
+            // Preserve the unmagnetized stationary fluid and metric. The
+            // poloidal seed and its energy remain live perturbations.
             grid.stepBalanced(dt, [&](Vector const &x) {
-                return atRest<Model>(star.sample(centered(x, s.length)), eos);
+                return equilibrium<Model>(x, star, s);
             });
         } else {
             grid.step(dt);
@@ -203,7 +216,8 @@ Result dispatch(bool magnetized, Profile const &star, Settings const &s) {
     if (s.width < 4 || s.width % 2 != 0) {
         throw std::invalid_argument("TOV requires an even grid.cellsPerAxis of at least four");
     }
-    if (!(s.length > 2 * star.radius() && std::isfinite(s.length))) {
+    double const extent = s.rotating ? s.rotating->equilibrium().equator : star.radius();
+    if (!(s.length > 2 * extent && std::isfinite(s.length))) {
         throw std::invalid_argument("TOV box must contain the entire star and some exterior");
     }
     if (!(s.finalTime > 0 && std::isfinite(s.finalTime))) {
@@ -260,26 +274,40 @@ void runTov(Run const &run) {
     bool const magnetic = run.name == "grmhd_tov";
     valencia::Eos const eos{h.gamma, h.eos == "bsk24"};
     tov::Profile const star(eos);
+    std::optional<tov::RotatingStar> rotating;
+    if (run.name == "grhd_rotating_star") {
+        rotating.emplace(h.starOmega, eos);
+    }
     fo_ccz4::HistoryFile out(run.name, run.output);
     tov::Settings const s{run.width, run.order, opts.grid.boxLength, run.finalTime, 0.25,
         h.valenciaLimiter, h.shockThreshold, {h.atmosphereDensity, h.atmospherePressure,
-            h.atmosphereCutoff, h.maxMagnetization}, run.outputEvery, out.stream()};
+            h.atmosphereCutoff, h.maxMagnetization}, run.outputEvery, out.stream(),
+        tov::Balance::hydrostatic, rotating ? &*rotating : nullptr};
     auto const r = tov::dispatch(magnetic, star, s);
     out.publish();
     auto const &d = r.final;
     double const dm = d.baryonMass - r.initial.baryonMass;
-    std::printf("%s steps=%zu t=%.12g mass=%.12g areal_radius=%.12g isotropic_radius=%.12g"
-                " rho_c=%.12g relative_rho_c_change=%.12g alpha_c=%.12g baryon_mass=%.12g"
+    std::printf("%.*s steps=%zu t=%.12g", int(run.name.size()), run.name.data(), r.steps, r.time);
+    if (rotating) {
+        auto const &q = rotating->equilibrium();
+        std::printf(" mass=%.12g angular_momentum=%.12g omega=%.12g equatorial_radius=%.12g"
+                    " polar_radius=%.12g circumferential_radius=%.12g iterations=%d residual=%.12g",
+            q.mass, q.angularMomentum, h.starOmega, q.equator, q.pole, q.circumferentialRadius,
+            q.iterations, q.residual);
+    } else {
+        std::printf(" mass=%.12g areal_radius=%.12g isotropic_radius=%.12g", star.mass(),
+            star.arealRadius(), star.radius());
+    }
+    std::printf(" rho_c=%.12g relative_rho_c_change=%.12g alpha_c=%.12g baryon_mass=%.12g"
                 " relative_mass_change=%.12g atmosphere_mass_change=%.12g"
                 " corrected_relative_mass_change=%.12g max_speed=%.12g max_abs_K=%.12g"
                 " hamiltonian_l2=%.12g momentum_l2=%.12g limited_cells=%zu atmosphere_resets=%zu",
-        magnetic ? "grmhd_tov" : "grhd_tov", r.steps, r.time, star.mass(), star.arealRadius(),
-        star.radius(), d.centralDensity, (d.centralDensity - r.initial.centralDensity) /
+        d.centralDensity, (d.centralDensity - r.initial.centralDensity) /
             r.initial.centralDensity, d.centralLapse, d.baryonMass, dm / r.initial.baryonMass,
         r.stats.massChange, (dm - r.stats.massChange) / r.initial.baryonMass, d.maxSpeed,
         d.maxAbsK, d.hamiltonianL2, d.momentumL2, r.stats.limitedCells, r.stats.atmosphereResets);
-    std::printf(" balance=hydrostatic rescaled_cells=%zu predictor_rescales=%zu predictor_fallbacks=%zu",
-        r.stats.rescaledCells, r.stats.predictorRescales, r.stats.predictorFallbacks);
+    std::printf(" balance=%s rescaled_cells=%zu predictor_rescales=%zu predictor_fallbacks=%zu",
+        rotating ? "rotating" : "hydrostatic", r.stats.rescaledCells, r.stats.predictorRescales, r.stats.predictorFallbacks);
     if (eos.hybrid) {
         std::printf(" eos=bsk24 gamma_th=%.12g", eos.gamma);
     }
