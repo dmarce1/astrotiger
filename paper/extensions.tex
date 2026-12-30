@@ -62,7 +62,7 @@ From base widths 48 to 64 the magnetic $L^2$ error fell from $\pow{1.2903}{-5}$ 
 These give orders 2.9791 and 2.9797. The study measured the field at synchronization. The stage checks on those two large grids covered only the first coarse interval. Section~\ref{sec:magnetic_update} examines the fine steps over a full period.
 
 \subsection{Distributed Gravity at Fixed Worker Count}\label{sec:gravitycost}
-The periodic multigrid solver now exchanges color halos through direct HPX channels, redistributes intersecting slices, and accumulates slab contributions in a fixed order.
+The periodic CPU multigrid solver exchanges color halos through direct HPX channels, redistributes intersecting slices, and accumulates slab contributions in a fixed order.
 The isolated solver sets the finest ghost values from external multipoles and solves for corrections on coarser grids without subtracting a periodic mean.
 For the adaptive CPU solve the transition to one owner occurs at width 16 by default. The fixed-cycle symmetric and CUDA solvers retain width 4.
 In the \nextguide{benchmark/gravity_compare/qb_multigrid/README.md}{cutoff comparison}, width 16 minimized warm solve time in 30 of 36 groups.

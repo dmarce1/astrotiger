@@ -1,0 +1,118 @@
+\subsection{Thermal White Dwarfs and Reactive Self-gravity}\label{sec:thermalwd}
+The structural calculation in Section~\ref{sec:materials_update} uses a prescribed pressure profile.
+Two considerations arise when a white dwarf also supplies fuel for nuclear burning.
+The initial star should balance pressure against gravity, and its mapped composition should recover the mass of each isotope.
+\citet{evenwd} used a virial check in constructing cold synchronous pairs.
+\citet{willcoxwd} remapped MESA zones onto a uniform grid for a thermonuclear calculation, averaging unresolved zones by mass.
+
+\runin{Pressure and composition}
+The \newphysics{WHITE_DWARF.md}{thermal initializer} accepts a whole stellar profile for each component of a detached pair or for one isolated star.
+The enclosed masses fix the total mass and, for a pair, the mass ratio.
+The input radius seeds the density distribution. At sample $i$ the Helmholtz EOS supplies the pressure $P_i=P(\rho_i,T_i,\vect X_i)$, where $\vect X_i$ contains the mass fractions in the selected network.
+For surface pressure $P_s$ the structural solver uses
+\begin{equation}\label{eq:wdshell}
+ P(\rho)=P_i(\rho/\rho_i)^{\Gamma_i},\qquad
+ \Gamma_i=\frac{\ln(P_{i+1}/P_i)}{\ln(\rho_{i+1}/\rho_i)},\qquad
+ H(P)=\int_{P_s}^{P}\frac{\dif P'}{\rho(P')}.
+\end{equation}
+Each power law spans one interval. Subtracting $P_s$ makes the structural pressure vanish at the surface.
+At fixed velocity unit $V$, the enthalpy unit is $V^2$.
+The iteration preserves the individual masses and adjusts the radius or both filling factors until the density conversion agrees with the prescribed density unit. The density defect must separately meet tolerance.
+
+Within each component, cells of equal mean density share a shell. Ordering the shells from high to low density assigns each an enclosed mass interval.
+The initial temperature and each mass fraction are averages over the overlapping intervals of the original profile, weighted by overlap mass.
+This construction can preserve the mass of an unresolved helium layer while diluting its peak abundance.
+The code reevaluates pressure $P_m$ and internal energy at the mapped density, temperature and composition.
+With structural pressure $P_0$, stellar kinetic energy $K$ and gravitational virial $W$, the two relative errors over the occupied volume are
+\begin{equation}\label{eq:wdmap}
+ \delta_P=\frac{\int |P_m-P_0|\,\dif V}{\int P_0\,\dif V},\qquad
+ \delta_{\rm vir}=\frac{|2K+W+3\int P_m\,\dif V|}{|W|}.
+\end{equation}
+Either error reaching 0.05 rejects the model. The added helium atmosphere must contribute less than $10^{-5}$ of the stellar mass.
+The \newphysics{tests/test_white_dwarf.cpp}{synthetic profiles} have masses of 0.62 and 0.58~$M_\odot$ and helium fractions of 0.02 and 0.0001.
+At $64^3$ and initial separation 0.34 box widths, $\delta_P\simeq0.00143$ and $\delta_{\rm vir}\simeq0.00409$.
+At 0.36 the density defect failed to converge in 400 iterations. These are initialization checks. The single-star test also transfers the model to a hydro mesh.
+
+\runin{Reactive gas}
+A separate \newphysics{NUCLEAR.md}{three-dimensional RK calculation} couples a Helmholtz gas to self-gravity on a stationary adaptive mesh on one locality.
+For density unit $D$ and time unit $t_u$, the unit cube has physical side $Vt_u$ and $G_{\rm code}=G_{\rm cgs}Dt_u^2$.
+The Sod and Sedov drivers support periodic gas boundaries with periodic gravity or an isolated James boundary for multigrid.
+Gravity half-kicks bracket a half burn, conservative transport and a second half burn.
+For signed mass $\Delta m$ crossing from left to right, define $\bar\Phi=(\Phi^n+\Phi^{n+1})/2$. The gravitational work assigned to each side is
+\begin{equation}\label{eq:reactwork}
+ \Delta E_L=\Delta E_R=\tfrac12\Delta m(\bar\Phi_L-\bar\Phi_R).
+\end{equation}
+The energy density increments use the respective cell volumes. Fine transfers replace the coarse flux on a mortar.
+The diagnostic subtracts the signed nuclear heat from the change in combined gas and binding energy.
+A \newphysics{tests/test_nuclear_hydro.cpp}{two-level test} includes subcycling, coarsening and restart. The test leaves the evolution of a thermal binary unverified.
+
+\subsection{Uniformly Rotating Relativistic Stars}\label{sec:rotgr}
+The axisymmetric initial data prescribe central density and uniform angular velocity $\Omega$ about the $z$ axis.
+In units $G=c=M_\odot=1$, with cylindrical radius $\varpi$, the quasi-isotropic metric takes the form
+\begin{equation}\label{eq:rotmetric}
+ \dif s^2=-N^2\dif t^2+A^2(\dif\varpi^2+\dif z^2)
+          +B^2\varpi^2(\dif\phi-\omega\dif t)^2 .
+\end{equation}
+Here $N$ denotes lapse and $\omega$ the angular velocity of inertial frames.
+The \newphysics{src/rotating_star.cpp}{elliptic solver} uses the field equations and first integral given by \citet{rotlecture}.
+For signed azimuthal speed $U$ measured by the normal observer and specific enthalpy $h$ normalized at the surface,
+\begin{equation}\label{eq:rotfirst}
+ U=\frac{B\varpi}{N}(\Omega-\omega),\qquad
+ \ln h=\ln h_c+\ln(N_c/N)-\tfrac12\ln(1-U^2).
+\end{equation}
+The subscript $c$ indicates the center. A spherical star seeds a sequence of increasing spin magnitudes with a cold polytropic or BSk24 EOS.
+The first zero of $\ln h$ on each ray terminates the connected fluid. A surface that fails to close before the light cylinder invalidates the trial.
+
+Factoring out cylindrical radius where needed gives scalar Laplacians of effective dimension $d=3,5,4,2$ for $\ln N$, $\omega$, $NB-1$ and $\ln(NA)$, respectively.
+Let $r^2=\varpi^2+z^2$, $R_0$ be the spherical seed radius, $x=r/(r+R_0)$ and $a=x(1-x)$.
+For even angular degree $\ell$ and radial source coefficient $S_\ell$, the corresponding potential coefficient satisfies
+\begin{equation}\label{eq:rotradial}
+ a^2 u_\ell''+a(d-1-2x)u_\ell'-\ell(\ell+d-2)u_\ell=r^2 S_\ell ,
+\end{equation}
+with derivatives in $x$. Centered differences give a tridiagonal system with regularity at the center and asymptotic flatness.
+The dragging solve uses $\omega/(1-x)^2$ as the unknown to resolve the cubic decay of $\omega$.
+For the two-dimensional operator the code reconstructs angular differences relative to the axis, where elementary flatness imposes $A=B$.
+Cubic Hermite interpolation and angular differentiation supply Cartesian initial data.
+Writing $\boldsymbol{\xi}=(-y,x_{\rm C},0)$ for the rotation generator in Cartesian coordinates $(x_{\rm C},y,z)$, the shift, fluid velocity and extrinsic curvature are
+\begin{equation}\label{eq:rotadm}
+ \beta^i=-\omega\xi^i,\qquad v^i=\frac{\Omega-\omega}{N}\xi^i,\qquad
+ K_{ij}=-\frac{B^2}{2N}\left(\xi^i\partial_j\omega+\xi^j\partial_i\omega\right).
+\end{equation}
+Here the components of $\boldsymbol{\xi}$ use the Euclidean Cartesian basis. The velocity applies inside the star.
+The equilibrium supplies the reference for the well-balanced Valencia and FO-CCZ4 evolution.
+
+\runin{Independent checks}
+The \newphysics{docs/rotating_star.md}{initial-data tests} evaluate constraints and stationary fluxes before equilibrium subtraction.
+For model BU2 of \citet{rotbu}, $\Omega=0.01509$ gives a Komar mass of 1.46602 and circumferential equatorial radius of 10.1052 with 384 radial intervals and 12 even modes.
+The coordinate equatorial radius is 8.55929, about 0.24\% below the tabulated 8.58. Increasing to 768 intervals and 16 modes gives 8.55944, leaving this difference unresolved.
+At $\Omega=0.02084$ the largest stationary Euler residual across five components and three sample points falls from $\pow{1.20}{-9}$ to $\pow{3.00}{-10}$ on the same refinement for the polytrope.
+For BSk24 it rises from $\pow{1.42}{-9}$ to $\pow{2.97}{-9}$.
+The finite-difference sampling interval also halves. Pointwise checks alone cannot establish convergence across the stellar surface or dynamical stability.
+
+\subsection{One-photon Magnetic Conversion}\label{sec:magconversion}
+An optional \newphysics{include/magnetic_pair_production.hpp}{local CPU source} converts a photon into a free electron and positron in a prescribed magnetic field.
+It acts on thermal multigroup $\M{1}$--$\M{4}$ states in an orthonormal frame with zero electric field.
+Define $b_B=|\vect B|/(\pow{4.414}{13}\,{\rm G})$, $s=|\vect n\times\widehat{\vect B}|$ for photon direction $\vect n$, $x=\epsilon s/2$ for photon energy $\epsilon$ in units of $m_ec^2$, and $\chi=b_Bx$.
+The smooth attenuation fit of \citet{magharding}, in the form used by \citet{magtimokhin}, gives
+\begin{equation}\label{eq:magpair}
+ \kappa_B=0.23\,\frac{\alpha_{\rm fs}}{\bar\lambda_C}\, b_B s
+ \exp\!\left[-\frac{4}{3\chi}
+ \left(1+0.42\,x^{-2.7}b_B^{-0.0038}\right)\right]
+ \quad (0<b_B<1,\ x\ge1,\ \chi<1),
+\end{equation}
+where $\alpha_{\rm fs}$ is the fine-structure constant and $\bar\lambda_C=\hbar/(m_ec)$.
+The opacity vanishes at zero field and below threshold. For $\chi<1/600$ the exponential underflows and the code returns zero. The code rejects $b_B\ge1$ or an active ray with $\chi\ge1$.
+The polarization average smooths over discrete Landau levels and can be inaccurate near threshold even in the accepted range.
+
+The solver multiplies the beam or each ordinate of the entropy reconstruction by $\exp(-\kappa_B c\Delta\tau)$ for proper duration $\Delta\tau$ at the representative energy of each group.
+Let $\Delta E_g$ and $\Delta\vect H_g/c$ denote the energy and momentum densities removed from group $g$, with $\vect H_g=\vect F_g/c$.
+For background mass density $D$, molecular weight $\mu$ and atomic mass unit $m_u$, put $b_e=m_e/(2\mu m_u)$ and $\Delta\vect p=\sum_g\Delta\vect H_g/c$.
+The change in free positrons per net electron and the momentum density gained by the gas are
+\begin{equation}\label{eq:magimpulse}
+ \Delta Y_+=\frac{1}{D b_e c^2}\sum_g\frac{\Delta E_g}{\epsilon_g},
+ \qquad \Delta\vect p_{\rm gas}=\widehat{\vect B}
+ (\widehat{\vect B}\cdot\Delta\vect p).
+\end{equation}
+The material receives all the lost energy, including pair rest energy. The caller receives the transverse impulse for the external field.
+The operator leaves positronium populations unchanged. It assumes rapid thermalization and excludes kinetic shells and field evolution.
+The \newphysics{tests/test_magnetic_pair_production.cpp}{regressions} exercise oblique beams, angular integration, optical depth limits and recovery after rejection. Existing transport drivers require an explicit call to activate this source.

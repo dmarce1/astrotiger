@@ -104,7 +104,7 @@ In three dimensions the CUDA species predictor shares the gas velocity at the sp
 For source-free uniform RK evolution with a fixed Helmholtz composition, a separate optimization reuses the admissibility calculation of pressure and sound speed in the consuming pass.
 
 \runin{Stellar profiles}
-A \latestcode{SCF.md}{self-consistent field model} can start from a MESA profile.
+A structural \latestcode{SCF.md}{self-consistent field model} can start from a MESA profile.
 The density distribution seeds the iteration. Power laws between successive pressure and density samples determine the enthalpy through $\dif H=\dif P/\rho$, with zero enthalpy at the outermost pressure.
 The solution rescales to the requested mass and geometry. It does not evolve the profile's composition or temperature.
 A softened central mass can represent the unresolved core while gas continues to the center, as in \citet{ohlmanncore}.

@@ -19,7 +19,11 @@ The two control cases had identical update counts between schedules.
 \runin{Shock control}
 On fixed-width uniform grids, \physicscode{README.md\#L5040-L5055}{multidimensional Euler HLLC} uses a transverse shock flag for each element face in modal DG, WENO and SIMD nodal updates.
 An RK stage refreshes the flags. ADER on CPU and CUDA uses the old means once per step and shares each flag across the space--time face samples. The normal test still uses each Riemann pair.
-Patch and adaptive nodal updates use the normal test alone. The \physicscode{benchmark/movie_review/carbuncle.md}{Mach 20 bow-shock comparison} isolates shock control with first-order cells and forward Euler stepping.
+On \newphysics{src/amr_hydro_shocks.ipp}{adaptive grids}, the modal and WENO solvers compare cell means across each touching subface.
+A compression $u_L-u_R>0.06\max(c_L,c_R)$ in the tested direction and a pressure ratio greater than $\sqrt{2}$ mark a transverse shock. Here $c_L$ and $c_R$ denote sound speeds, and the ratio places the larger pressure in the numerator.
+The transverse flag alone selects HLLE with the original Einfeldt bounds. Owners transmit the flags with limited traces or predictors. A waiting level retains its marks while the active child compares against the coarse predictor.
+The nodal subcell solver uses element means, and Cartesian finite volumes use the means before reconstruction. The two sides of a mortar combine their transverse flags. A two-state Riemann solver cannot infer this information from the normal states alone.
+The \physicscode{benchmark/movie_review/carbuncle.md}{Mach 20 bow-shock comparison} isolates shock control with first-order cells and forward Euler stepping.
 
 \runin{Ohmic diffusion}
 \citet{massonohmic} used diffusion and Alfv\'en wave tests for Ohmic dissipation on adaptive meshes.
@@ -42,7 +46,7 @@ The \physicscode{docs/resistive_mhd.md}{wave reference} evolves both damped mode
 \subsection{Conversion of Gas into Star Particles}\label{sec:starbirth}
 \citet{censtar} followed collapsing, cooling gas with collisionless particles. \citet{bryanenzo} describe the density, convergence, cooling and Jeans criteria in Enzo.
 The optional \physicscode{docs/star_formation.md}{OctoII prescription} follows the Method~0 implementation in \href{https://github.com/enzo-project/enzo-dev/blob/ff0939231ba3900ef579244f2084c6749da1e817/src/enzo/star_maker2.F\#L143-L283}{Enzo's source}.
-In periodic three-dimensional gas and particle runs on one locality, the solver tests all active leaf cells against the same state after an accepted coarse step, including when finer levels subcycle.
+In periodic three-dimensional gas and particle runs, the solver tests all active leaf cells against the same state after an accepted coarse step, including when finer levels subcycle.
 
 Let $\rho_g$ be the gas density and $\rho_p$ the cloud-in-cell density of existing collisionless particles at the candidate resolution.
 The \physicscode{include/star_formation.hpp}{free-fall time and Jeans mass} use different densities,
@@ -64,6 +68,12 @@ The stored dynamical time is $\max(t_{\rm ff},t_{\min})$. The lower bound does n
 All modes of density, momentum, total gas energy and partial densities scale by $q$, and the entropy tracer scales by $q^{1/\gamma}$.
 This conserves combined mass and momentum. The particle carries no thermal energy, and redistribution can change the discrete binding energy. Stellar feedback is absent.
 An $8^3$ test with permissive thresholds created 249 particles in one step with the prescribed rapid cooling and none with the default adiabatic choice. The particle count tests the selection rules at these thresholds.
+
+With \newphysics{src/amr_star_owners.hpp}{distributed gas and particles}, each owner tests its own leaves. Across a refinement boundary it restricts momentum and density separately before forming the neighboring velocity.
+A particle that overlaps a remote owner sends its mass, position and identifier once to that owner. Depositing in identifier order fixes the particle density before any births.
+Locality zero uses counts from productive patches to allocate identifiers in level, patch and cell order.
+After any births all owners refresh gravity before a kick or a regrid energy calculation. Moving particles retain their identifiers. Their formation records stay with the creating owner until restart.
+The \newphysics{tests/check_distributed_stars.py}{restart comparison} changes between serial and distributed layouts in both directions. It includes a checkpoint with no stars and a test with the Jeans criterion disabled.
 
 \subsection{Multiple Condensates and Grain Formation}\label{sec:birthdust}
 The single-material model in Section~\ref{sec:phase} needs a surviving seed.
@@ -96,7 +106,12 @@ The mixed source uses independent gas and dust meshes. Its extra composition and
 The optional \physicscode{src/saha_molecules.ipp}{Saha calculation} includes CH, CD, $\mathrm{CH}^+$ and $\mathrm{CD}^+$ in the common carbon and isotope balances, with competition from CO and formyl species when present.
 The positive ions form from $\mathrm{C}^+$ and neutral H or D. The ionization energy thus enters once.
 The rotor and oscillator sums terminate at dissociation. The deuterated thresholds include zero-point shifts.
-Only the ground electronic terms enter. This gives equilibrium abundances and omits kinetic production of $\mathrm{CH}^+$.
+Only the ground electronic terms enter for these diatomic hydrides. This gives equilibrium abundances and omits kinetic production of $\mathrm{CH}^+$.
+
+The optional \newphysics{src/saha_molecules.ipp}{methylene extension} adds $\mathrm{CH}_2$, $\mathrm{CHD}$, $\mathrm{CD}_2$ and their singly charged ions to the same elemental budgets.
+The neutral partition sum includes the triplet and first singlet. The ions use two doublets with the same rotational and vibrational constants and a common excitation gap of $2980.1\,{\rm cm}^{-1}$.
+The rotational symmetry numbers are 2, 1 and 2 in the order above. Counting the two mixed arrangements again would double the CHD contribution.
+Mass substitution changes the frequencies and zero-point offsets. Independent oscillators approximate the bending motion, and the model omits explicit vibronic coupling.
 
 \subsection{Stellar Spin and the Binary Frame}\label{sec:spin}
 \runin{Differential rotation}
@@ -197,3 +212,25 @@ In a two-locality test with one photon, migrating only on an ownership change re
 Optional \physicscode{docs/apex.md}{APEX intervals} include overlapping computation and communication. Adding them can double count time.
 An \physicscode{benchmark/hpx2_runtime/results.md}{HPX runtime study} of the Release Sedov executable measured memory and initialization counts without timing the solver. The production runtime settings remain unchanged.
 Optimized builds omit diagnostic scans that do not affect accepted states. They retain input validation, admissibility checks, convergence tests and recovery paths.
+
+APEX can also record radiation, particle and I/O phases. A \newphysics{tests/check_amr_apex.py}{remote action check} identifies the operation on the executing locality using a stable label.
+A \newphysics{benchmark/fpe_loops/README.md}{loop audit} retained 292 of 345 checks, moved or reused 45 and restricted eight to debug builds.
+All 140 paired CPU comparisons matched in checksum. Median time reductions ranged from 2.47\% to 16.18\% across five kernels, with a run-order dependence for $\M{1}$. The CUDA check covered compilation only.
+
+\runin{Bounded communication}
+The CPU slab multigrid solver reserves at most $3+2(\log_2 N-1)$ channel tags per incoming peer over the solver lifetime for grid width $N$.
+The drivers call solves in the same order. Posting a receive before the matching send and completing the reverse exchange permit reuse. Sharing packet storage removes a local buffer copy. The receiver still places the data in its destination slice.
+In \newphysics{benchmark/gravity_compare/hpx2_poisson/README.md}{ten alternating blocks} with two CPU localities and $N=32$, median times were 25.75~ms originally, 24.36~ms with tag reuse and 24.57~ms with both changes.
+The paired geometric mean time ratio for both changes relative to tag reuse alone was 1.008, with 95\% interval 0.998--1.018.
+Each six-solve sequence sent 8094 logical packets carrying 28,496,400 bytes.
+A separate direct CUDA exchange took 12.6\% longer at two localities and width 16 and 9.0\% longer at three localities and width 32.
+The shared P400 experiment does not measure separate GPUs. CUDA retains routed faces.
+
+Checkpoint transfers gather rows at locality zero and redistribute them on restart, including participation by empty owners.
+The serial gravity reduction folds packed patch moments into extended precision in layout order.
+For a single unrefined CUDA FLD patch on one owner, arithmetic parent indices replace sparse maps while preserving the order of the coarse faces.
+
+\runin{Extreme scales and visualization}
+The \newphysics{src/cosmology.cpp}{Friedmann integrator} switches to extended precision when the initial scales or the evolving scale factor risk exhausting the exponent range.
+Near the observer, a common power of two rescales the endpoint and the inner light-cone radius to protect the crossing discriminant. The sky direction is invariant.
+The \newphysics{benchmark/movie_review/MAGNETIC.md}{magnetic overlays} trace the two in-plane field components in both directions with fourth-order RK steps, using normalized, bilinearly sampled vectors. These instantaneous curves depend on seed placement and do not follow individual fluid parcels.
