@@ -68,12 +68,12 @@ For a particle of mass $m_p$ between eight periodic cell centers, let $\xi_d\in[
 The cloud-in-cell weights are products of either $1-\xi_d$ or $\xi_d$.
 For particle $p$ and mesh cell $j$ write these weights as $W_{jp}$.
 The \sourceguide{include/dark_matter_detail.hpp}{particle--mesh transfers} use the same weights both ways,
-\begin{equation}
+\begin{equation}\label{eq:clouddep}
  \rho_j=\frac{1}{V_j}\sum_p m_p W_{jp},\qquad
  \vect g_p^{\rm raw}=\sum_j W_{jp}\vect g_j,\qquad
  \sum_p m_p\vect g_p^{\rm raw}=\sum_j V_j\rho_j\vect g_j .
 \end{equation}
-The identity follows by exchanging the sums and holds across the periodic seam.
+The identity follows by exchanging the sums and holds across the periodic seam. Section~\ref{sec:weights} discusses the order of operations at extreme densities.
 In this mesh-only method the cell width sets the force resolution. The later P$^3$M option adds short-range pair forces (Section~\ref{sec:inventory}). Distinct particles at the same position can have different velocities, unlike the single dust stream in Section~\ref{sec:dust}.
 
 For comoving position $\vect x$, comoving mass density $\rho_c$ and specific canonical momentum $\vect p=a^2\dot{\vect x}$ the continuum equations for particles are
