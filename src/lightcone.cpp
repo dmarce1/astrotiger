@@ -63,7 +63,8 @@ Shell::Shell(Map &map, double length, double outer, double inner)
 
 template<class Real>
 static void observeParticle(Map &map, Real length, Real outer, Real inner,
-    std::array<Real, 3> const &position, std::array<Real, 3> const &delta, Real mass) {
+    std::array<Real, 3> const &position, std::array<Real, 3> const &delta, Real mass,
+    std::array<Real, 3> const &wrapped) {
     Real const travel = outer - inner;
     Real const a = travel * travel - dot(delta, delta);
     if (!(a > 0))
@@ -71,11 +72,11 @@ static void observeParticle(Map &map, Real length, Real outer, Real inner,
     // An ordinary wrapped start needs images -1 and 0. At a box crossing
     // another image can enter the unit-radius aperture during this drift.
     // KDK bounds each component of the displacement to less than one box.
-    std::array<int, 3> lo{}, hi{};
+    std::array<int, 3> lo{}, hi{}, shift{};
     for (int d = 0; d < 3; ++d) {
-        Real const end = position[d] + delta[d];
-        lo[d] = end >= length ? -2 : -1;
-        hi[d] = end <= 0 || position[d] == 0 ? 1 : 0;
+        shift[d] = delta[d] < 0 ? -int(wrapped[d] > position[d]) : int(wrapped[d] < position[d]);
+        lo[d] = shift[d] > 0 ? -2 : -1;
+        hi[d] = shift[d] < 0 || position[d] == 0 || (shift[d] == 0 && wrapped[d] == 0) ? 1 : 0;
     }
     for (int i = lo[0]; i <= hi[0]; ++i) {
         Real const x = position[0] + i * length;
@@ -92,7 +93,15 @@ static void observeParticle(Map &map, Real length, Real outer, Real inner,
                 Real const c = outer * outer - dot(p, p);
                 if (c <= 0)
                     continue;
-                std::array<Real, 3> const end{p[0] + delta[0], p[1] + delta[1], p[2] + delta[2]};
+                // The closed end must use the same image as the next open start.
+                // Adding delta after translating p can lose or duplicate a crossing.
+                // At the apex there is no next shell. Keep the unwrapped offset
+                // there so a tiny negative coordinate is not rounded to the origin.
+                std::array<Real, 3> const end = inner == 0 ?
+                    std::array{p[0] + delta[0], p[1] + delta[1], p[2] + delta[2]} :
+                    std::array{wrapped[0] + (i + shift[0]) * length,
+                        wrapped[1] + (j + shift[1]) * length,
+                        wrapped[2] + (k + shift[2]) * length};
                 Real const e = dot(end, end) - inner * inner;
                 if (e < 0)
                     continue;
@@ -133,10 +142,30 @@ static void observeParticle(Map &map, Real length, Real outer, Real inner,
 }
 
 void Shell::observe(Vector const &position, Vector const &delta, double mass) const {
+    // A drift spans less than one box in each coordinate.
+    Vector wrapped;
+    for (int d = 0; d < 3; ++d) {
+        double x = position[d];
+        // Translate first only when an unwrapped sum could overflow.
+        constexpr double max = std::numeric_limits<double>::max();
+        if (length_ > max / 2 && delta[d] >= max - x)
+            x -= length_;
+        x += delta[d];
+        if (x < 0)
+            x += length_;
+        if (x >= length_)
+            x -= length_;
+        wrapped[d] = x;
+    }
+    observe(position, delta, mass, wrapped);
+}
+
+void Shell::observe(Vector const &position, Vector const &delta, double mass,
+    Vector const &wrapped) const {
     // h*h and a*e have units of length to the fourth power. Reserve headroom
     // for periodic offsets and for small differences near a shell boundary.
     if (std::min(length_, outer_) >= 0x1p-200 && std::max(length_, outer_) <= 0x1p250) {
-        observeParticle(map_, length_, outer_, inner_, position, delta, mass);
+        observeParticle(map_, length_, outer_, inner_, position, delta, mass, wrapped);
         return;
     }
     // Widen before forming images or products. On targets with a narrow
@@ -148,7 +177,8 @@ void Shell::observe(Vector const &position, Vector const &delta, double mass) co
     observeParticle<long double>(map_, scale(length_), scale(outer_), scale(inner_),
         {scale(position[0]), scale(position[1]), scale(position[2])},
         {scale(delta[0]), scale(delta[1]), scale(delta[2])},
-        std::scalbn(static_cast<long double>(mass), 2 * shift));
+        std::scalbn(static_cast<long double>(mass), 2 * shift),
+        {scale(wrapped[0]), scale(wrapped[1]), scale(wrapped[2])});
 }
 
 View::View(Parameters const &settings, cosmology::ScaleFactor const &scale, double length,
