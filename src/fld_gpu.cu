@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <exception>
@@ -19,6 +20,8 @@
 
 namespace fld::detail {
 std::array<double, 2> globalSum(std::array<double, 2>);
+std::array<double, 2> peerSum(std::array<double, 2>);
+std::vector<Vector> peerExchange(std::vector<Vector>);
 }
 
 namespace fld::gpu {
@@ -131,21 +134,80 @@ struct Level {
     }
 };
 
+// The last few grids fit one block. Reuse its scratch space for the
+// Jacobi iterate and the defect. Never change row or child summation order.
+struct SmallCycle {
+    struct Grid {
+        Matrix a;
+        Index const *begin, *child, *parent;
+    };
+    static constexpr unsigned capacity = 3;
+    Grid grid[capacity];
+    Matrix bottom;
+    unsigned count;
+};
+
+__global__ void smallCycle(SmallCycle grids) {
+    __shared__ double work[threads];
+    auto const i = threadIdx.x;
+    for (unsigned l = 0; l < grids.count; ++l) {
+        auto const &fine = grids.grid[l];
+        auto const &a = fine.a;
+        auto const &coarse = l + 1 < grids.count ? grids.grid[l + 1].a : grids.bottom;
+        if (i < a.size) work[i] = a.inverse[i] * a.rhs[i];
+        __syncthreads();
+        if (i < a.size) a.phi[i] = fma(a.inverse[i], a.defect(i, work), work[i]);
+        __syncthreads();
+        if (i < a.size) work[i] = a.defect(i, a.phi);
+        __syncthreads();
+        if (i < coarse.size) {
+            double sum = 0;
+            for (Index k = fine.begin[i]; k < fine.begin[i + 1]; ++k)
+                sum += work[fine.child[k]];
+            coarse.rhs[i] = sum;
+        }
+        __syncthreads();
+    }
+    if (i == 0) grids.bottom.phi[0] = grids.bottom.rhs[0] / grids.bottom.mass[0];
+    __syncthreads();
+    auto const *correction = grids.bottom.phi;
+    for (unsigned l = grids.count; l; --l) {
+        auto const &fine = grids.grid[l - 1];
+        auto const &a = fine.a;
+        if (i < a.size) a.phi[i] += correction[fine.parent[i]];
+        __syncthreads();
+        if (i < a.size) work[i] = fma(a.inverse[i], a.defect(i, a.phi), a.phi[i]);
+        __syncthreads();
+        if (i < a.size) a.phi[i] = fma(a.inverse[i], a.defect(i, work), work[i]);
+        __syncthreads();
+        correction = a.phi;
+    }
+}
+
 struct Map {
     std::vector<std::size_t> offset;
     Buffer<Index> indices;
 
-    void build(std::vector<detail::Peer> const &peers, bool send) {
+    void build(std::vector<detail::Peer> const &peers, bool send, [[maybe_unused]] Index owned) {
         std::vector<Index> all;
         offset.reserve(peers.size() + 1);
         offset.push_back(0);
         for (auto const &peer : peers) {
             auto const &ids = send ? peer.send : peer.receive;
-            all.insert(all.end(), ids.begin(), ids.end());
-            offset.push_back(all.size());
+            // With one remote owner, Mesh appends every newly discovered
+            // ghost to its only receive list in slot order.
+            if (send || peers.size() != 2) {
+                all.insert(all.end(), ids.begin(), ids.end());
+            } else {
+#ifndef NDEBUG
+                for (std::size_t i = 0; i < ids.size(); ++i)
+                    assert(ids[i] == owned + offset.back() + i);
+#endif
+            }
+            offset.push_back(offset.back() + ids.size());
         }
-        narrow(all.size());
-        indices.upload(all.data(), all.size());
+        narrow(offset.back());
+        if (!all.empty()) indices.upload(all.data(), all.size());
     }
 
     Index count() const { return static_cast<Index>(offset.back()); }
@@ -182,8 +244,8 @@ struct Engine::Impl {
         std::vector<unsigned char> const &axes, std::vector<unsigned char> const &borderAxes,
         Controls controls)
       : opts(controls), sites(peers.size()), n(narrow(graph.front().rows)), levels(graph.size()) {
-        send.build(peers, true);
-        receive.build(peers, false);
+        send.build(peers, true, n);
+        receive.build(peers, false, n);
         staging.resize(3ull * std::max(send.count(), receive.count()));
         wire.reserve(staging.size());
         if (!n) return;
@@ -268,7 +330,7 @@ struct Engine::Impl {
                 }
             });
         }
-        auto in = dist::exchange(std::move(out));
+        auto in = sites == 2 ? detail::peerExchange(std::move(out)) : dist::exchange(std::move(out));
         if (receive.count()) {
             local([&] {
                 for (std::size_t p = 0; p < sites; ++p) {
@@ -279,9 +341,11 @@ struct Engine::Impl {
                     std::copy(in[p].begin(), in[p].end(), staging.begin() + first);
                 }
                 std::size_t const length = std::size_t(fields) * receive.count() * sizeof(double);
-                check(cudaMemcpyAsync(wire.data(), staging.data(), length, cudaMemcpyHostToDevice,
+                auto *target = sites == 2 ? data + std::size_t(fields) * n : wire.data();
+                check(cudaMemcpyAsync(target, staging.data(), length, cudaMemcpyHostToDevice,
                     stream), "FLD halo upload");
                 astro_cuda::recordTransfer(cudaMemcpyHostToDevice, length);
+                if (sites == 2) return;
                 transfer<false><<<blocks(receive.count()), threads, 0, stream>>>(
                     receive.count(), receive.indices.data(), fields, data, wire.data());
             });
@@ -306,7 +370,8 @@ struct Engine::Impl {
                 pair = make_double2(range[2] ? INFINITY : range[0], range[1]);
             } else {
                 // Propagate a failure in the already scheduled reduction.
-                auto const sums = detail::globalSum({failure ? NAN : pair.x, pair.y});
+                std::array<double, 2> const localDots{failure ? NAN : pair.x, pair.y};
+                auto const sums = sites == 2 ? detail::peerSum(localDots) : detail::globalSum(localDots);
                 pair = make_double2(sums[0], sums[1]);
             }
         }
@@ -328,7 +393,11 @@ struct Engine::Impl {
     }
 
     void cycle() {
-        for (std::size_t l = 0; l + 1 < levels.size(); ++l) {
+        std::size_t const bottomLevel = levels.size() - 1;
+        std::size_t cut = bottomLevel;
+        while (cut && bottomLevel - cut < SmallCycle::capacity && levels[cut - 1].a.size <= threads)
+            --cut;
+        for (std::size_t l = 0; l < cut; ++l) {
             auto const &fine = levels[l];
             auto const a = fine.a;
             auto const count = blocks(a.size);
@@ -337,8 +406,19 @@ struct Engine::Impl {
             defect<<<count, threads, 0, stream>>>(a);
             fine.cells.sum(a.work, levels[l + 1].a.rhs, stream);
         }
-        bottom<<<1, 1, 0, stream>>>(levels.back().a);
-        for (std::size_t l = levels.size() - 1; l; --l) {
+        if (cut == bottomLevel) {
+            bottom<<<1, 1, 0, stream>>>(levels.back().a);
+        } else {
+            SmallCycle grids{};
+            grids.bottom = levels.back().a;
+            for (auto l = cut; l < bottomLevel; ++l) {
+                auto const &fine = levels[l];
+                grids.grid[grids.count++] = {fine.a, fine.cells.begin.data(),
+                    fine.cells.child.data(), fine.parent.data()};
+            }
+            smallCycle<<<1, threads, 0, stream>>>(grids);
+        }
+        for (std::size_t l = cut; l; --l) {
             auto const &fine = levels[l - 1];
             auto const a = fine.a;
             auto const count = blocks(a.size);
