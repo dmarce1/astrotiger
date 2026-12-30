@@ -108,7 +108,8 @@ void Radiation::populateRegion(std::vector<Packet>& destination, Grid const&, si
     }
 }
 
-void Radiation::classifySubcell(Grid& grid, Diagnostics* diagnostics, Grid const* oldMesh) {
+void Radiation::classifySubcell(Grid& grid, Diagnostics* diagnostics, Grid const* oldMesh,
+    std::span<size_t const> kinetic) {
     // Each remap reads only its own old reservoir. Save just the geometry.
     std::vector<DiffusionRegion> previous;
     if (!oldMesh) previous = grid.diffusionRegion;
@@ -123,6 +124,11 @@ void Radiation::classifySubcell(Grid& grid, Diagnostics* diagnostics, Grid const
             grid.diffusion[cell] =
                 static_cast<unsigned char>(grid.diffusionRegion[cell].fraction > 0.0);
         }
+    }
+    for (size_t cell : kinetic) {
+        grid.diffusionRegion[cell] = DiffusionRegion{};
+        grid.diffusionRegion[cell].centroid = grid.center(cell);
+        grid.diffusion[cell] = 0;
     }
     std::vector<Energy> converted(grid.size()), work(grid.size());
     std::vector<MomentumVector> momentum(grid.size());
@@ -171,7 +177,8 @@ void Radiation::classifySubcell(Grid& grid, Diagnostics* diagnostics, Grid const
                 admissible = admissible && units::isfinite(coefficients.leakage) &&
                     coefficients.leakage >= Velocity{} &&
                     (face.other < 0 ||
-                        (coefficients.acceptance >= 0.0 && coefficients.acceptance <= 1.0));
+                        (coefficients.acceptance >= 0.0 &&
+                            (config_.p1Interface || coefficients.acceptance <= 1.0)));
             }
             if (!admissible) {
                 if (config_.mode == RadiationMode::diffusion) {
@@ -316,9 +323,10 @@ void Radiation::classifySubcell(Grid& grid, Diagnostics* diagnostics, Grid const
     updateCensus(grid);
 }
 
-void Radiation::classify(Grid& grid, Diagnostics* diagnostics) {
+void Radiation::classify(Grid& grid, Diagnostics* diagnostics, std::span<size_t const> kinetic) {
+    if (diagnostics) diagnostics->interfaceFallbackCells += kinetic.size();
     if (config_.subcellInterface) {
-        classifySubcell(grid, diagnostics);
+        classifySubcell(grid, diagnostics, nullptr, kinetic);
         return;
     }
     auto const previous = grid.diffusion;
@@ -330,6 +338,7 @@ void Radiation::classify(Grid& grid, Diagnostics* diagnostics) {
                     sigmaTotal(grid, config_, cell) * (grid.mesh ? grid.spacing(cell)[0] : h) >=
                         config_.diffusionThreshold));
     }
+    for (size_t cell : kinetic) grid.diffusion[cell] = 0;
     // Reserve the full gas impulse's kinetic work from the new diffusion
     // reservoir. The diffusion-order model omits radiation inertia; retaining
     // gamma*(L-u.P) here spuriously cools Newtonian material by O(v^2/c^2).
@@ -378,8 +387,8 @@ void Radiation::classify(Grid& grid, Diagnostics* diagnostics) {
     // The positive stochastic realization of the moving Marshak condition has
     // a restricted current range. Resolve unsupported interfaces with IMC;
     // repeat because demotion exposes additional diffusion faces.
-    bool changed;
-    do {
+    bool changed = !config_.p1Interface;
+    while (changed) {
         changed = false;
         std::vector<size_t> demote;
         for (size_t cell = 0; cell < grid.size(); ++cell) {
@@ -412,7 +421,7 @@ void Radiation::classify(Grid& grid, Diagnostics* diagnostics) {
             }
             changed = true;
         }
-    } while (changed);
+    }
 
     // The removed photon momentum goes to material, and its finite kinetic
     // work has already been reserved from the diffusion energy above.
