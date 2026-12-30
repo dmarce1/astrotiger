@@ -168,20 +168,31 @@ inline bool admissibleProjection(Conserved const& gas, Config const& config,
         !units::isfinite(projected.thermalEnergy) || projected.thermalEnergy < EnergyDensity{}) {
         return false;
     }
+#ifndef NDEBUG
     for (MomentumDensity value : projected.momentum) {
         if (!units::isfinite(value)) {
             return false;
         }
     }
+#endif
     if (!(projected.density > Density{})) {
+        return false;
+    }
+    // With finite positive density, a nonfinite momentum makes the sum of
+    // squared velocities infinite or NaN. Neither can pass the strict bound.
+    VelocityVector const projectedVelocity = radiation_frame::velocity(projected);
+    auto const speedSquared = radiation_frame::dot(projectedVelocity, projectedVelocity);
+#ifndef NDEBUG
+    if (!units::isfinite(speedSquared)) {
+        return false;
+    }
+#endif
+    if (!(speedSquared < config.lightSpeed * config.lightSpeed)) {
         return false;
     }
     Temperature const temp = temperature(projected, config.cv);
     Pressure const p = pressure(projected, config.gamma);
-    VelocityVector const projectedVelocity = radiation_frame::velocity(projected);
-    auto const speedSquared = radiation_frame::dot(projectedVelocity, projectedVelocity);
-    return units::isfinite(temp) && temp > Temperature{} && units::isfinite(p) && p > Pressure{} &&
-        units::isfinite(speedSquared) && speedSquared < config.lightSpeed * config.lightSpeed;
+    return units::isfinite(temp) && temp > Temperature{} && units::isfinite(p) && p > Pressure{};
 }
 
 inline void placeInside(Packet& packet, Grid const& grid) {

@@ -1,8 +1,10 @@
 // Collective 2LPT start and bounded particle I/O for synchronized AMR.
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <exception>
 #include <memory>
@@ -70,16 +72,28 @@ struct Moments {
 
 struct Totals {
     ParticleTotals value;
-    long double energy = 0;
+    long double energy = 0, stellar = 0;
+
+    void append(std::size_t id, Particle const &body, std::size_t cold) {
+        value.append({&body, 1}, energy);
+        if (id >= cold) stellar += body.mass;
+    }
 
     void serialize(auto &ar, unsigned) {
         ar & value.mass & value.momentum & energy;
+        if (getOptions().starFormation.enabled) ar & stellar;
     }
 };
 
 // Complete the same ordered long-double folds as the local solver. Only
 // the accumulated moments cross each ID boundary, including the last one.
 struct Store final : d::ParticleStore {
+    struct Record {
+        std::size_t id;
+        star_formation::Birth birth;
+    };
+    std::size_t cold = 0;
+    std::vector<Record> births;
     c::channel_communicator chain = c::create_channel_communicator("/octoII/mixed/ordered/",
         c::num_sites_arg{d::sites()}, c::this_site_arg{d::rank()}).get();
 
@@ -117,6 +131,27 @@ struct Store final : d::ParticleStore {
 
 std::unique_ptr<Store> state;
 
+// Birth records remain on the creating locality, indexed independently
+// of later migrations. Reserve before voting on an accepted source step.
+void reserveBirths(std::size_t extra) {
+    auto &records = state->births;
+    auto const limit = records.max_size();
+    if (extra > limit - records.size())
+        throw std::length_error("Too many resident star records");
+    auto const required = records.size() + extra;
+    if (required > records.capacity()) {
+        auto const n = records.capacity();
+        records.reserve(std::max(required, n + std::min(n / 2, limit - n)));
+    }
+}
+
+void recordBirth(std::size_t id, star_formation::Birth birth) {
+    auto &records = state->births;
+    assert(id >= state->cold && (records.empty() || records.back().id < id));
+    assert(records.size() < records.capacity());
+    records.push_back({id, birth});
+}
+
 void close() {
     d::resident = nullptr;
     state.reset();
@@ -129,7 +164,7 @@ Totals totals() {
     Totals row;
     if (s.repartition) {
         s.ordered(row, 1, [&](Totals &r) {
-            for (auto const &body : s.bodies) r.value.append({&body.particle, 1}, r.energy);
+            for (auto const &[id, body] : s.bodies) r.append(id, body, s.cold);
         });
     } else {
         Buffers out(d::sites());
@@ -164,9 +199,10 @@ Totals totals() {
                 if (!v[3]) throw std::runtime_error("Missing particle diagnostic");
         });
         s.ordered(row, 1, [&](Totals &r) {
+            auto id = first;
             for (auto const &v : values) {
                 Particle const body{{}, {v[0], v[1], v[2]}, v[3]};
-                r.value.append({&body, 1}, r.energy);
+                r.append(id++, body, s.cold);
             }
         });
     }
@@ -229,11 +265,12 @@ Buffers Store::transfer(Buffers out) const {
     return out;
 }
 
-Packet open(std::size_t count, int width, double length, double gravity, double internal) {
+Packet open(std::size_t count, std::size_t cold, int width, double length, double gravity, double internal) {
     if (state) throw std::logic_error("Nested distributed particle session");
     state = std::make_unique<Store>();
     d::resident = state.get();
     state->count = count;
+    state->cold = cold;
     if (!width) return {};    // Restart. Stream the original ID intervals instead.
 #ifndef OCTOII_DISTRIBUTED_2LPT
     throw std::invalid_argument("Distributed 2LPT requires OCTOII_DISTRIBUTED_2LPT=ON");
@@ -321,28 +358,65 @@ Packet open(std::size_t count, int width, double length, double gravity, double 
 #endif
 }
 
+// Number of original cold particles in an ID interval of length n.
+std::size_t prefix(std::size_t first, std::size_t n, std::size_t cold) {
+    return first < cold ? std::min(n, cold - first) : 0;
+}
+
 void load(std::size_t first, Packet rows) {
-    auto &bodies = state->bodies;
-    if (rows.size() % 7 || first != state->start(d::rank()) + bodies.size() ||
-        first + rows.size() / 7 > state->start(d::rank() + 1))
+    auto &s = *state;
+    auto const end = s.start(d::rank() + 1);
+    if (first != s.start(d::rank()) + s.bodies.size() || first > end)
         throw std::runtime_error("Invalid AMR particle restart interval");
-    for (std::size_t i = 0; i < rows.size(); i += 7) {
+    auto const cold = prefix(first, rows.size() / 7, s.cold);
+    auto const extra = rows.size() - 7 * cold;
+    auto const stars = extra / 10;
+    if (extra % 10 || cold + stars > end - first)
+        throw std::runtime_error("Invalid AMR particle restart block");
+    if (stars) reserveBirths(stars);
+    for (std::size_t i = 0; i < rows.size(); ) {
         auto const *v = rows.data() + i;
-        bodies.push_back({first++, {{v[0], v[1], v[2]}, {v[3], v[4], v[5]}, v[6]}});
+        s.bodies.push_back({first, {{v[0], v[1], v[2]}, {v[3], v[4], v[5]}, v[6]}});
+        i += 7;
+        if (first >= s.cold) {
+            recordBirth(first, {v[7], v[8], v[9]});
+            i += 3;
+        }
+        ++first;
     }
 }
 
-Packet fetch(std::size_t first, std::size_t last) {
-    auto const &bodies = state->bodies;
-    auto const less = [](auto const &body, std::size_t id) { return body.id < id; };
-    auto it = std::lower_bound(bodies.begin(), bodies.end(), first, less);
-    auto const end = std::lower_bound(it, bodies.end(), last, less);
+enum class Columns : std::uint8_t { particles, births, both };
+
+// Each sorted stream can belong to a different locality. Keep one HPX
+// request per owner and ID interval even for a joint checkpoint block.
+Packet fetch(std::size_t first, std::size_t last, Columns columns) {
+    auto const range = [&](auto const &entries, std::size_t lo, std::size_t fields,
+                           d::ParticleIds::Size &count) {
+        auto const less = [](auto const &row, std::size_t id) { return row.id < id; };
+        auto const it = std::lower_bound(entries.begin(), entries.end(), lo, less);
+        auto const end = std::lower_bound(it, entries.end(), last, less);
+        for (auto p = it; p != end; ++p) count.add(p->id, fields);
+        return std::span(it, end);
+    };
+    d::ParticleIds::Size bodySize, birthSize;
+    std::span<d::Body const> bodies;
+    std::span<Store::Record const> births;
+    if (columns != Columns::births)
+        bodies = range(state->bodies, first, d::bodySize - 1, bodySize);
+    if (columns != Columns::particles)
+        births = range(state->births, std::max(first, state->cold), 3, birthSize);
     Packet rows;
-    d::ParticleIds::Size count;
-    for (auto p = it; p != end; ++p) count.add(p->id, d::bodySize - 1);
-    rows.reserve(count.words);
+    if (bodies.empty() && births.empty()) return rows;
+    rows.reserve(bodySize.words + birthSize.words + (columns == Columns::both));
+    if (columns == Columns::both) rows.push_back(double(bodies.size()));
     d::ParticleIds ids;
-    for (; it != end; ++it) d::packBody(rows, *it, ids);
+    for (auto const &body : bodies) d::packBody(rows, body, ids);
+    d::ParticleIds stellarIds;
+    for (auto const &[id, birth] : births) {
+        stellarIds.append(rows, id);
+        rows.insert(rows.end(), {birth.time, birth.dynamicalTime, birth.metallicity});
+    }
     return rows;
 }
 
@@ -384,8 +458,12 @@ ResidentSession::~ResidentSession() {
     cancelRead();
 }
 
+std::size_t ResidentSession::count() const {
+    return cold_ ? mixed::state->count : 0;
+}
+
 void ResidentSession::cancelRead() noexcept {
-    if (!count_) return;
+    if (!cold_) return;
     for (auto const &target : amr::distributed::workerTargets()) {
         try {
             hpx::async<closeAmrParticles_action>(target).get();
@@ -393,14 +471,15 @@ void ResidentSession::cancelRead() noexcept {
             std::fprintf(stderr, "Failed to release AMR particle owner\n");
         }
     }
-    count_ = peak_ = 0;
+    cold_ = peak_ = 0;
+    stellarMass_ = 0;
 }
 
 void ResidentSession::initialize(int width, double length, double gravity, double internal) {
     auto const count = getOptions().initial.particleCount;
     if (!count || count >= (std::size_t{1} << 53))
         throw std::invalid_argument("Invalid distributed AMR lattice size");
-    count_ = count;
+    cold_ = count;
     mixed::Planes const layout{std::size_t(width), amr::distributed::sites()};
     std::size_t next = 0, local = 0, bytes = 0, packets = 0;
     mixed::all<openAmrParticles_action>([&](std::size_t site, mixed::Packet const &gas) {
@@ -410,31 +489,51 @@ void ResidentSession::initialize(int width, double length, double gravity, doubl
         if (!site) local = next;
         bytes += std::size_t(gas[2]) + (site ? sizeof(double) * gas.size() : 0);
         packets += std::size_t(gas[3]) + (site != 0);
-    }, count_, width, length, gravity, internal);
-    if (next != count_) throw std::runtime_error("Incomplete distributed AMR lattice");
+    }, count, cold_, width, length, gravity, internal);
+    if (next != count) throw std::runtime_error("Incomplete distributed AMR lattice");
     std::printf("lpt_local_particles=%zu lpt_remote_particles=%zu lpt_remote_cells=%zu "
                 "lpt_deposit_bytes=%zu lpt_deposit_packets=%zu\n",
-        local, count_ - local, (layout.width - layout.first(1)) * width * width, bytes, packets);
+        local, count - local, (layout.width - layout.first(1)) * width * width, bytes, packets);
 }
 
 void ResidentSession::beginRead(std::size_t count) {
-    if (count_ || mixed::state) throw std::logic_error("Nested distributed particle session");
-    if (!count || count >= (std::size_t{1} << 53))
+    beginStarRead(count, 0);
+}
+
+void ResidentSession::beginStarRead(std::size_t count, std::size_t stars) {
+    if (cold_ || mixed::state) throw std::logic_error("Nested distributed particle session");
+    if (stars >= count || count >= (std::size_t{1} << 53))
         throw std::invalid_argument("Invalid AMR restart particle count");
-    count_ = count;
-    mixed::all<openAmrParticles_action>([](auto, auto const &) {}, count_, 0, 0., 0., 0.);
+    cold_ = count - stars;
+    mixed::all<openAmrParticles_action>([](auto, auto const &) {}, count, cold_, 0, 0., 0., 0.);
 }
 
 void ResidentSession::load(std::size_t first, std::span<Particle const> block) {
+    loadWithBirths(first, block, {});
+}
+
+void ResidentSession::loadWithBirths(std::size_t first, std::span<Particle const> block,
+    std::span<Birth const> births) {
+    if (first > count() || block.size() > count() - first ||
+        births.size() != block.size() - mixed::prefix(first, block.size(), cold_))
+        throw std::runtime_error("Mismatched AMR particle and stellar restart blocks");
     auto const &owners = amr::distributed::workerTargets();
     peak_ = std::max(peak_, block.size());
     while (!block.empty()) {
         auto const site = first / mixed::state->block();
         auto const part = block.first(std::min(block.size(), mixed::state->start(site + 1) - first));
         mixed::Packet rows;
-        rows.reserve(part.size() * 7);
-        for (auto const &[x, p, mass] : part)
+        auto const cold = mixed::prefix(first, part.size(), cold_);
+        rows.reserve(part.size() * 7 + (part.size() - cold) * 3);
+        auto id = first;
+        for (auto const &[x, p, mass] : part) {
             rows.insert(rows.end(), {x[0], x[1], x[2], p[0], p[1], p[2], mass});
+            if (id++ >= cold_) {
+                auto const &birth = births.front();
+                rows.insert(rows.end(), {birth.time, birth.dynamicalTime, birth.metallicity});
+                births = births.subspan(1);
+            }
+        }
         if (site) hpx::async<loadAmrParticles_action>(owners[site], first, std::move(rows)).get();
         else mixed::load(first, std::move(rows));
         first += part.size();
@@ -443,19 +542,60 @@ void ResidentSession::load(std::size_t first, std::span<Particle const> block) {
 }
 
 void ResidentSession::fetch(std::size_t first, std::span<Particle> block) {
-    peak_ = std::max(peak_, block.size());
+    fetchWithBirths(first, block, {});
+}
+
+void ResidentSession::fetchBirths(std::size_t first, std::span<Birth> births) {
+    if (first < cold_ || first > count() || births.size() > count() - first)
+        throw std::out_of_range("Invalid stellar snapshot interval");
+    while (!births.empty()) {
+        auto const part = births.first(std::min(blockSize(), births.size()));
+        fetchWithBirths(first, {}, part);
+        first += part.size();
+        births = births.subspan(part.size());
+    }
+}
+
+void ResidentSession::fetchWithBirths(std::size_t first, std::span<Particle> block,
+    std::span<Birth> births) {
+    using mixed::Columns;
+    namespace d = amr::distributed;
+    auto const n = block.empty() ? births.size() : block.size();
+    if (first > count() || n > count() - first || (!births.empty() &&
+            births.size() != n - mixed::prefix(first, n, cold_)))
+        throw std::out_of_range("Invalid AMR particle snapshot interval");
+    auto const start = first + n - births.size();
+    auto const columns = births.empty() ? Columns::particles : block.empty() ? Columns::births : Columns::both;
+    peak_ = std::max(peak_, n);
     std::fill(block.begin(), block.end(), Particle{});
-    std::size_t received = 0;
+    std::fill(births.begin(), births.end(), Birth{});
+    std::size_t received = 0, records = 0;
     mixed::all<fetchAmrParticles_action>([&](std::size_t, mixed::Packet const &rows) {
-        amr::distributed::visitBodies(rows, [&](amr::distributed::Body const &entry) {
-            auto const &[id, body] = entry;
+        if (rows.empty()) return;
+        std::span<double const> in(rows);
+        auto const particle = [&](std::size_t id, auto row) {
             if (id - first >= block.size() || block[id - first].mass)
                 throw std::runtime_error("Invalid AMR snapshot particle ID");
-            block[id - first] = body;
+            block[id - first] = d::readBody(id, row).particle;
             ++received;
-        });
-    }, first, first + block.size());
-    if (received != block.size()) throw std::runtime_error("Incomplete AMR particle snapshot");
+        };
+        if (columns == Columns::both) {
+            auto const size = d::particleId(in.front());
+            in = in.subspan(1);
+            d::ParticleIds::visit(in, d::bodySize - 1, particle, size);
+        } else if (columns == Columns::particles) {
+            d::ParticleIds::visit(in, d::bodySize - 1, particle);
+        }
+        if (!in.empty())
+            d::ParticleIds::visit(in, 3, [&](std::size_t id, auto row) {
+                if (id - start >= births.size() || births[id - start].dynamicalTime || !(row[1] > 0))
+                    throw std::runtime_error("Invalid stellar birth ID or time");
+                births[id - start] = {row[0], row[1], row[2]};
+                ++records;
+            });
+    }, first, first + n, columns);
+    if (received != block.size() || records != births.size())
+        throw std::runtime_error("Incomplete AMR particle snapshot");
 }
 
 ParticleTotals ResidentSession::totals() const {
@@ -464,6 +604,7 @@ ParticleTotals ResidentSession::totals() const {
         if (!site) {
             result = row.value;
             result.kinetic = 0.5L * row.energy;
+            stellarMass_ = row.stellar;
         }
     });
     return result;
@@ -471,21 +612,25 @@ ParticleTotals ResidentSession::totals() const {
 
 ParticleTotals ResidentSession::snapshot(std::string const &base, dark_matter::Snapshot step,
     rockstar::Series &halos) {
-    halos.begin(count_);
+    auto const n = count();
+    halos.begin(cold_);
     ParticleCsv csv(base, step);
     std::vector<Particle> buffer(blockSize());
     ParticleTotals result;
-    long double energy = 0;
-    for (std::size_t first = 0; first < count_; first += buffer.size()) {
-        auto const block = std::span(buffer).first(std::min(buffer.size(), count_ - first));
+    long double energy = 0, mass = 0;
+    for (std::size_t first = 0; first < n; first += buffer.size()) {
+        auto const block = std::span(buffer).first(std::min(buffer.size(), n - first));
         fetch(first, block);
         csv.append(block);
-        halos.append(block);
+        auto const cold = mixed::prefix(first, block.size(), cold_);
+        if (cold) halos.append(block.first(cold));
+        for (auto const &body : block.subspan(cold)) mass += body.mass;
         result.append(block, energy);
     }
     csv.finish();
     halos.finish(base, step);
     result.kinetic = 0.5L * energy;
+    stellarMass_ = mass;
     return result;
 }
 

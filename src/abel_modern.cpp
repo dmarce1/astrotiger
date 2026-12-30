@@ -21,8 +21,14 @@ Rates shieldedRates(double t, Densities const& n, Environment const& field) {
     double const length = field.shieldingLength;
     if (!(length >= 0. && std::isfinite(length)))
         throw std::invalid_argument("Invalid shielding length");
+    applyShield(k, t, n, field);
+    return k;
+}
+
+void applyShield(Rates& k, double t, Densities const& n, Environment const& field) {
+    double const length = field.shieldingLength;
     if (length == 0. || field.photo[7] == 0.)
-        return k;
+        return;
     // Wolcott-Green, Haiman & Bryan (2011), eq. 10. Thermal Doppler width.
     double const column = n[H2] * length;
     double const x = column / 5.e14;
@@ -39,7 +45,6 @@ Rates shieldedRates(double t, Densities const& n, Environment const& field) {
         0.03465 * std::exp(-2.293e-4 * std::sqrt(onePlusY)) / std::pow(onePlusY, 0.473);
     k.hdDissociation *= self * std::exp(std::fma(-0.00520, h2, -0.149 * hi)) /
         (std::pow(1. + hi, 1.620) * std::pow(1. + h2, 0.238));
-    return k;
 }
 
 ThermalRates molecularTerms(Densities const& n, double t, Rates const& rates,
@@ -127,10 +132,15 @@ Densities Network::densities(std::span<double const> species, std::size_t cell) 
 
 double Network::react(std::span<double, massive> partial, double internal, double gamma,
     double seconds, Environment const& field, double tolerance) const {
+    return react(partial, internal, detail::ThermalStep(gamma, seconds, field, tolerance));
+}
+
+double Network::react(std::span<double, massive> partial, double internal,
+    detail::ThermalStep const& step) const {
     auto const initial = densities(partial, 0);
     auto n = initial;
     double energy = internal;
-    advanceThermal(n, energy, gamma, seconds, field, tolerance);
+    step.advance(n, energy);
     for (std::size_t s = 0; s < massive; ++s) {
         auto const i = particleIndex(s);
         if (n[i] != initial[i])

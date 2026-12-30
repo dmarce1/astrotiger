@@ -10,10 +10,12 @@
 #include <type_traits>
 #include <valarray>
 
+#include "amr_apex.hpp"
 #include "constants.hpp"
 #include "dg/dg_transforms.hpp"
 #include "hyper_subgrid.hpp"
 #include "imex_runge_kutta.hpp"
+#include "gray_exchange_step.hpp"
 #include "m2_transport.hpp"
 #include "m3_transport.hpp"
 #include "m4_transport.hpp"
@@ -50,6 +52,7 @@ struct GrayExchange {
 
     void advance(auto& grid, double dt, double rho, double mu, Opacities opacity, double gamma,
         double ratio, double faceDepth = 0) {
+        OCTOII_APEX_SCOPE(grayTime, "radiation.gray");
         using State = std::remove_cvref_t<decltype(grid.state())>;
         using Grid = std::remove_cvref_t<decltype(grid)>;
         static_assert(State::kMomentOrder == rank);
@@ -71,6 +74,7 @@ struct GrayExchange {
                 if constexpr (order == 1) {
                     // ARS(1,1,1) transports first, then applies backward Euler.
                     grid.stageDerivative(c * h / ratio, 0, faceDepth);
+                    radiation::detail::MomentStep const exchange(rho, mu, opacity, gamma, h, ratio);
                     Material next = gas;
                     grid.template endStep<false>([&](auto& u) {
                         for (std::size_t i = 0; i < gas[0][0].size(); ++i) {
@@ -82,16 +86,7 @@ struct GrayExchange {
                             for (int f = 0; f < 4; ++f) {
                                 material[f] = gas[f][0][i];
                             }
-                            if constexpr (rank == 4) {
-                                radiation::solveImplicitM4(state, material, rho, mu, opacity, gamma,
-                                    h, nullptr, ratio, dimensions == 1);
-                            } else if constexpr (rank == 3) {
-                                radiation::solveImplicitM3(state, material, rho, mu, opacity, gamma,
-                                    h, nullptr, ratio, dimensions == 1);
-                            } else {
-                                radiation::solveImplicitM2(state, material, rho, mu, opacity, gamma,
-                                    h, nullptr, ratio, dimensions == 1);
-                            }
+                            exchange.solve(state, material, nullptr, dimensions == 1);
                             for (int f = 0; f < fields; ++f) {
                                 u[f][0][i] = state[f];
                             }
@@ -139,6 +134,7 @@ private:
             }
             grid.enforceRealizability();
             double const diagonal = RK::implicitA(s, s);
+            radiation::detail::MomentStep const exchange(rho, mu, opacity, gamma, dt * diagonal, ratio);
             using Nodes = std::array<double, kNodeSize<dimensions, order, kSolverQuadrature>>;
             for (std::size_t i = 0; i < gas[0][0].size(); ++i) {
                 std::array<Nodes, fields> radiationNodes;
@@ -177,18 +173,7 @@ private:
                         using Grid = std::remove_cvref_t<decltype(grid)>;
                         throw typename Grid::InvalidMean();
                     }
-                    auto const rate = [&] {
-                        if constexpr (rank == 4) {
-                            return radiation::m4StageRate(state, material, rho, mu, opacity, gamma,
-                                dt * diagonal, ratio, dimensions == 1);
-                        } else if constexpr (rank == 3) {
-                            return radiation::m3StageRate(state, material, rho, mu, opacity, gamma,
-                                dt * diagonal, ratio, dimensions == 1);
-                        } else {
-                            return radiation::m2StageRate(state, material, rho, mu, opacity, gamma,
-                                dt * diagonal, ratio, dimensions == 1);
-                        }
-                    }();
+                    auto const rate = exchange.rate(state, material, dimensions == 1);
                     for (int f = 0; f < fields; ++f) {
                         radiationNodes[f][q] = dt * rate[f];
                     }

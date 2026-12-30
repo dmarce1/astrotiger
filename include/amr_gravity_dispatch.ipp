@@ -1,19 +1,24 @@
 // Included from amr_gravity.hpp after PeriodicGravity is defined.
 namespace distributed {
 
-template <typename Mesh>
+template <typename Mesh, typename Source = std::nullptr_t>
 Result evolveGravity(Mesh &mesh, double time, double end, int maxCycles, TimeStepping stepping,
     double length, double constant, bool mixed = false,
     std::span<dark_matter::Particle> particles = {}, std::vector<Body> *owned = nullptr,
     Endpoint *endpoint = nullptr, gravity::Method method = gravity::Method::multigrid,
-    bool ownerLocal = false) {
+    bool ownerLocal = false, Source source = nullptr) {
     Result result{time};
-    PeriodicGravity gravity(mesh, length, constant, &result, particles, mixed, owned, method);
+    std::optional<PeriodicGravity<Mesh>> gravity;
+    auto const rebuild = [&] {
+        gravity.emplace(mesh, length, constant, &result, particles, mixed, owned, method);
+    };
+    rebuild();
     if (rank() == 0) {
-        result.initialPotential = gravity.potentialEnergy();
+        result.initialPotential = gravity->potentialEnergy();
     }
     while (result.time < end && result.cycles < maxCycles) {
-        double const dt = gravity.advance(result.time, end, stepping);
+        double const before = result.time;
+        double const dt = gravity->advance(before, end, stepping);
         if (!(dt > 0 && dt <= end - result.time && std::isfinite(dt))) {
             throw std::runtime_error("Invalid distributed Euler-Poisson time step");
         }
@@ -21,16 +26,21 @@ Result evolveGravity(Mesh &mesh, double time, double end, int maxCycles, TimeSte
         ++result.cycles;
         result.fineSteps += mesh.lastFineSteps();
         result.updates += mesh.lastCellUpdates();
+        // Run after acceptance, before the next kick or a saved regrid
+        // endpoint. A zero-cycle field refresh never calls the source.
+        if constexpr (!std::is_same_v<Source, std::nullptr_t>) {
+            if (source(result, result.time - before, gravity)) rebuild();
+        }
     }
     result.bytes = mesh.payloadBytes();
     result.packets = mesh.packets();
     if (rank() == 0) {
-        result.finalPotential = gravity.potentialEnergy();
-        result.residual = gravity.residual();
-        result.poissonWidth = gravity.width();
+        result.finalPotential = gravity->potentialEnergy();
+        result.residual = gravity->residual();
+        result.poissonWidth = gravity->width();
     }
     if (endpoint) {
-        std::move(gravity).takeEndpoint(*endpoint, ownerLocal);
+        std::move(*gravity).takeEndpoint(*endpoint, ownerLocal);
     }
     return result;
 }

@@ -47,6 +47,7 @@ class Stepper {
     Mesh& mesh;
     int const order;
     Field stage, next;
+    FieldShocks<2> shocks;
     std::vector<int> slot;
     std::vector<Patch> owned;
     std::vector<Budget> budgets;
@@ -58,7 +59,7 @@ class Stepper {
         return (2 * half + 1 - ratio) / double(ratio);
     }
 
-    void gather(Field& field, bool energyOnly) {
+    void gather(Field &field, bool energyOnly, bool slopes = true) {
         if (distributed::sites() > 1) {
             mesh.part.halos<distributed::HaloStencil::interfaces>(0, mesh.layout,
                 energyOnly ? 1 : State::fieldCount(), 0, [&](Cell c, bool, auto const& transfer) {
@@ -72,6 +73,7 @@ class Stepper {
                     }
                 });
         }
+        if (!slopes) return;
         // Average the strip of touching fine cells in conserved variables.
         // Entropy synchronization needs the maximum energy of that strip.
         auto const accumulate = [&](Cell c, Cell donor, int axis, int sign, int half) {
@@ -187,7 +189,9 @@ class Stepper {
         // One common +axis HLLC flux per subface. Aggregate subfaces in
         // plan order before updating a coarse cell (Berger & Colella 1989).
         interfaceFlux(mesh, axis,
-            [&](Cell c, int sign, int half) { return trace(from, c, axis, sign, half, linear); },
+            [&](Cell c, int sign, int half) {
+                return linear ? trace(from, c, axis, sign, half, true) : from[c.patch][c.index];
+            },
             [&](Cell c, int sign, int half, State const& flux, double weight) {
                 auto& edge = owned[slot[c.patch]].edge(c.index, axis, sign);
                 if (weight == 1) {
@@ -195,7 +199,7 @@ class Stepper {
                 } else {
                     edge.flux = half ? edge.flux + weight * flux : weight * flux;
                 }
-            });
+            }, shocks, !linear);
         for (auto& patch : owned) {
             int const p = patch.p;
             double const delta = dt / patch.h;
@@ -225,7 +229,8 @@ class Stepper {
                     State right;
                     if (k + 1 < n) {
                         auto const other = faces(patch, u, i + stride, axis, linear);
-                        right = solveRiemannProblem(face.hi, other.lo, axis);
+                        right = solveRiemannProblem(face.hi, other.lo, axis,
+                            shocks.face({p, i}, {p, i + stride}, axis));
                         face = other;
                     } else {
                         right = outer(1);
@@ -242,9 +247,9 @@ class Stepper {
 
     bool advanceStage(Field& from, Field& to, double time, double dt, bool linear,
         bool finish, History& budget) {
-        if (linear) {
-            gather(from, false);
-        }
+        // FV1 and retries reuse the means halo directly for shared fluxes.
+        gather(from, false, linear);
+        shocks.detect(mesh, from);
         sweep(from, to, 0, time, dt, linear);
         sweep(from, to, 1, time, dt, linear);
         if (finish) {

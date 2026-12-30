@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "amr_apex.hpp"
 #include "amr_io.hpp"
 #include "amr_light_io.hpp"
 #include "amr_regrid.hpp"
@@ -127,11 +128,13 @@ namespace detail {
 template <class Gas, class Light>
 void writeCoupledCheckpoint(Gas const &gas, Light const &light, std::string const &path,
     CoupledStep const &state) {
+    OCTOII_APEX_SCOPE(writeTime, "io.coupled.write");
     detail::coupledTransfer<true>(gas, light, path, state, std::nullopt);
 }
 
 template <class Gas, class Light>
 CoupledStep readCoupledCheckpoint(Gas &gas, Light &light, std::string const &path, double finalTime) {
+    OCTOII_APEX_SCOPE(readTime, "io.coupled.read");
     static_assert(noexcept(gas.cancelGasRead()) && noexcept(light.cancelLightRead()));
     if (gas.size() || light.size())
         throw std::logic_error("Active coupled AMR restart destination");

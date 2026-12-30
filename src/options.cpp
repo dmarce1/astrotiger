@@ -257,6 +257,8 @@ bool processOptions(int argc, char* argv[]) {
         ("hydro.sahaHeliumHydrides", withDefault(opts.hydro.sahaHeliumHydrides),
             "include HeH+ and HeD+ in molecular Saha equilibrium (requires hydro.sahaDeuterium)")
         ("hydro.sahaLithiumHydrides", withDefault(opts.hydro.sahaLithiumHydrides), "LiH, LiD, LiH+, LiD+ (requires hydro.sahaDeuterium)")
+        ("hydro.sahaMethylene", withDefault(opts.hydro.sahaMethylene),
+            "CH2, CHD, CD2 and their singly charged ions (requires hydro.sahaCarbonHydrides)")
         ("hydro.sahaCarbonHydrides", withDefault(opts.hydro.sahaCarbonHydrides), "CH, CD, CH+, CD+ (requires hydro.sahaDeuterium)")
         ("hydro.sahaOxygenMolecules", withDefault(opts.hydro.sahaOxygenMolecules), "CO, OH and H2O (requires hydro.sahaDeuterium)")
         ("hydro.sahaFormylIons", withDefault(opts.hydro.sahaFormylIons), "include HCO+ and DCO+ with CO")

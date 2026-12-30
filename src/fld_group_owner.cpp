@@ -14,12 +14,10 @@
 #include <utility>
 #include <vector>
 
-#include <hpx/collectives/all_reduce.hpp>
-#include <hpx/collectives/create_communicator.hpp>
-#include <hpx/modules/runtime_local.hpp>
 #include <hpx/serialization/array.hpp>
 #include <hpx/serialization/vector.hpp>
 
+#include "amr_collective_sequence.hpp"
 #include "amr_collectives.hpp"
 #include "amr_partition.hpp"
 #include "amr_ratio.hpp"
@@ -33,47 +31,22 @@ namespace fld {
 namespace {
 
 namespace d = amr::distributed;
-namespace c = hpx::collectives;
 using Description = std::vector<std::uint16_t>;
 using Interval = std::array<std::uint64_t, 4>;
 
 // A mismatch reduces to the invalid, empty (or all zero) request.
 struct Match {
+    static constexpr char const *name = "/octoII/fld/group_owner/";
+
     template <class T>
     T operator()(T a, T const &b) const {
         if (a == b) return a;
         return {};
     }
-
-    void serialize(auto &, unsigned) {}
 };
-
-struct Agreement {
-    c::communicator comm = c::create_communicator("/octoII/fld/group_owner/",
-        c::num_sites_arg{d::sites()}, c::this_site_arg{d::rank()});
-    std::size_t generation = 0;
-};
-
-Agreement &sequence() {
-    static Agreement *active = nullptr;
-    if (!active) {
-        auto value = std::make_unique<Agreement>();
-        auto *ptr = value.get();
-        hpx::register_pre_shutdown_function([owner = std::move(value)]() mutable {
-            active = nullptr;
-            owner.reset();
-        });
-        active = ptr;
-    }
-    return *active;
-}
 
 bool agree(auto request) {
-    if (d::sites() > 1) {
-        auto &s = sequence();
-        request = c::all_reduce(s.comm, std::move(request), Match{}, c::this_site_arg{d::rank()},
-            c::generation_arg{++s.generation}).get();
-    }
+    if (d::sites() > 1) request = d::reduceOwners<Match>(std::move(request));
     return !request.empty() && request.front() != 0;
 }
 
@@ -272,12 +245,13 @@ struct GroupOwner::Impl {
     }
 
     void couple(double dt) {
+        radiation::MultigroupStep const step(density, mu, gamma, dt, ratio);
         for (std::size_t i = 0; i < trial.size(); i += stride) {
             for (std::size_t g = 0; g < moments.size(); ++g)
                 moments[g] = {trial[i + g], 0., 0., 0.};
             auto &heat = trial[i + moments.size()];
             Exchange::Gas gas{0., 0., 0., heat};
-            exchange->solve(moments, gas, density, mu, gamma, dt, ratio);
+            exchange->solve(moments, gas, step);
             if (!positive(gas[3])) throw std::runtime_error("Invalid FLD material energy");
             heat = gas[3];
             for (std::size_t g = 0; g < moments.size(); ++g) {
@@ -304,7 +278,7 @@ GroupOwner::GroupOwner(Layout const &layout, int width, double length, GroupMedi
         if (failure) std::rethrow_exception(failure);
         throw std::invalid_argument("Inconsistent multigroup FLD setup");
     }
-    if (d::sites() > 1) state_->generation = sequence().generation;
+    if (d::sites() > 1) state_->generation = d::reductionSequence<Match>().generation;
 }
 
 GroupOwner::GroupOwner(std::unique_ptr<Impl> state) : state_(std::move(state)) {}

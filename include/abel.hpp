@@ -31,6 +31,19 @@ struct Environment {
     double shieldingLength = 0.;    // cm, modern LW column, zero for optically thin
 };
 
+namespace detail {
+// A DG patch shares the radiation field, equation of state and time interval.
+// The referenced field must remain unchanged for the duration of the step.
+struct ThermalStep {
+    double const gamma, seconds, tolerance;
+    Environment const& field;
+    ThermalStep(double gamma, double seconds, Environment const& field, double tolerance);
+
+    template <class State>
+    void advance(State& n, double& internal) const;
+};
+}    // namespace detail
+
 // The Solomon rate uses the specific energy flux at 12.87 eV (erg/cm^2/s/Hz).
 Environment environment(std::span<PhotonBin const> bins, double lymanWernerFlux,
     double orthoParaRatio, double redshift = 0.);
@@ -71,6 +84,8 @@ public:
 
     double react(std::span<double, electron> partial, double internal, double gamma, double seconds,
         Environment const& field, double tolerance) const;
+    double react(std::span<double, electron> partial, double internal,
+        detail::ThermalStep const& step) const;
 
 private:
     std::array<unsigned char, electron> index_{};

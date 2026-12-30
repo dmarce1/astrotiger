@@ -401,26 +401,29 @@ namespace {
         return fraction;
     }
 
-    // Linear rotor and independent oscillators. Bound each ladder
+    // Rigid rotor and independent oscillators. Bound each ladder
     // separately at dissociation to keep the high-temperature sum finite.
-    template <std::size_t N>
-    Internal linearSpectrum(double t, double binding, double theta, std::array<double, N> modes) {
-        Internal q{t / theta, t, 1};
+    template <bool bent = false, std::size_t N>
+    Internal rotorSpectrum(double t, double binding, double scale, std::array<double, N> modes) {
+        Internal q = bent ? Internal{scale, 1.5 * t, 1.5} : Internal{t / scale, t, 1};
         // A ladder of N states contributes (1-exp(-N x))/(1-exp(-x)).
         // Differentiate the same factors for excitation and Cv.
-        auto const factor = [&](double level, int power) {
+        auto const factor = [&](double level, double power) {
             double const x = level / t;
             double const base = -std::expm1(-x);
-            double const scale = std::abs(power) == 2 ? base * base : base;
-            q.sum = power > 0 ? q.sum / scale : q.sum * scale;
+            double const weight = bent && power == -1.5 ? base * std::sqrt(base) :
+                (std::abs(power) == 2 ? base * base : base);
+            q.sum = power > 0 ? q.sum / weight : q.sum * weight;
             double const e = x < 1.e-4 ? 1 - x * (0.5 - x / 12) : x / std::expm1(x);
             q.excitation += power * t * e;
             q.cv += power * (x < 1.e-4 ? 1 - x * x / 12 : e * (x + e));
         };
-        factor(binding, -1);    // Integrate the rotor up to the threshold.
+        // Apply the same finite temperature factor per rotational pair
+        // of degrees of freedom, including the nonlinear rotor's third axis.
+        factor(binding, bent ? -1.5 : -1.);
         for (std::size_t i = 0; i < N; ++i) {
             double const level = modes[i] * hc;
-            int const multiplicity = i == 1 ? 2 : 1;    // Doubly degenerate formyl bend.
+            int const multiplicity = !bent && i == 1 ? 2 : 1;    // Doubly degenerate formyl bend.
             factor(level, multiplicity);
             factor(std::ceil(binding / level) * level, -multiplicity);
         }
@@ -428,7 +431,7 @@ namespace {
     }
 
     Internal formylSpectrum(double t, double binding, double mhz, std::array<double, 3> modes) {
-        return linearSpectrum(t, binding, planck * 1.e6 * mhz / k, modes);
+        return rotorSpectrum(t, binding, planck * 1.e6 * mhz / k, modes);
     }
 
     // X 2Pi neutrals (unresolved electronic weight 4) and X 1Sigma+ ions
@@ -436,11 +439,60 @@ namespace {
     // a neutral H/D uses the same electronic weights as the atomic solver.
     Molecule carbonHydride(double n, double t, double isotope, bool ion,
         double binding, double b0, double fundamental) {
-        auto q = linearSpectrum(t, binding, b0 * hc, std::array{fundamental});
+        auto q = rotorSpectrum(t, binding, b0 * hc, std::array{fundamental});
         if (!ion)
             q.sum *= 4;
         constexpr double carbonIon = 12. - 0.00054858;
         return associationPair(q, n, t, reduced(ion ? carbonIon : 12., isotope), binding, ion ? 12 : 18);
+    }
+
+    // Methylene has two indistinguishable terminal positions except in
+    // CHD. The rotational symmetry number already counts that difference.
+    // Rigid rotor factors sqrt(pi / (A B C)), frequencies and gaps in
+    // cm^-1. See README for the level sources and isotope approximations.
+    struct MethyleneLevels {
+        double shift, gap, triplet, singlet;
+        std::array<double, 3> ground, excited;
+        double ionShift, ionABC;
+        std::array<double, 3> ion;
+    };
+
+    constexpr MethyleneLevels methyleneHH{0, 3147, .030023187, .043634236,
+        {3377, 3148, 1091}, {3012, 2938, 1407}, 0, 3663.35005, {997., 2899.5, 3131.6}};
+    constexpr MethyleneLevels methyleneHD{497.94, 3163.75, .049482345, .071546828,
+        {3279.66, 2377.70, 962.77}, {2976.78, 2185.13, 1232.72},
+        459.31, 1346.70921, {880.73, 2194.17, 3034.58}};
+    constexpr MethyleneLevels methyleneDD{1006.22, 3176.61, .078646523, .112667235,
+        {2532.99, 2255.90, 814.66}, {2226.92, 2146.20, 1030.66},
+        928.01, 531.76244, {746.60, 2071.91, 2353.57}};
+
+    Internal electronicTerms(Internal ground, Internal excited, double gap, double t) {
+        double const upper = excited.sum * std::exp(-gap / t);
+        double const total = ground.sum + upper, p = upper / total;
+        double const delta = gap + excited.excitation - ground.excitation;
+        double const slope = delta / t;
+        return {total, ground.excitation + p * delta,
+            ground.cv + p * (excited.cv - ground.cv + (1 - p) * slope * slope)};
+    }
+
+    void methylenePair(MethyleneLevels const& levels, double n, double t, double a, double b,
+        Molecule& molecule, Molecule& ion) {
+        // ATcT 1.202 at 0 K, C + 2H - CH2 and C+ + 2H - CH2+.
+        double const neutral = 752385 / 8.314462618 + levels.shift * hc;
+        double const charged = 836703 / 8.314462618 + levels.ionShift * hc;
+        double const pair = reduced(a, b);
+        double const rotor = (a == b ? 0.5 : 1.) * (t / hc) * std::sqrt(t / hc);
+        auto const triplet = rotorSpectrum<true>(t, neutral, 3 * levels.triplet * rotor, levels.ground);
+        double const gap = levels.gap * hc;
+        auto const singlet = rotorSpectrum<true>(t, neutral - gap, levels.singlet * rotor, levels.excited);
+        molecule = associationTriple(electronicTerms(triplet, singlet, gap, t), n, t,
+            pair, reduced(12., a + b), neutral, 9 * 4);
+        // Approximate the first excited doublet by the same vibrational
+        // and rotational spectrum, shifted by the CH2+ vibronic origin.
+        auto const lower = rotorSpectrum<true>(t, charged,
+            2 * rotor * std::sqrt(std::numbers::pi / levels.ionABC), levels.ion);
+        ion = associationTriple(electronicTerms(lower, lower, 2980.1 * hc, t), n, t,
+            pair, reduced(12. - 0.00054858, a + b), charged, 6 * 4);
     }
 
     struct Hydrogen {
@@ -458,6 +510,7 @@ namespace {
         Molecule hehPlus, hedPlus;
         Molecule lih, lid, lihPlus, lidPlus;
         Molecule ch, cd, chPlus, cdPlus;
+        Molecule ch2, chd, cd2, ch2Plus, chdPlus, cd2Plus;
 
         Hydrogen(SahaMixture const& mix, double rho, double t) {
             if (!mix.sahaH2)
@@ -603,6 +656,15 @@ namespace {
                     cd = carbonHydride(rho * avo, t, deuterium, false, neutral + 372.49 * hc, 7.70187357, 2032.03419);
                     cdPlus = carbonHydride(rho * avo, t, deuterium, true, ion + 372.42 * hc, 7.56474, 2035.40);
                 }
+                if (mix.sahaMethylene) {
+                    double const n = rho * avo;
+                    if (h > 0)
+                        methylenePair(methyleneHH, n, t, protium, protium, ch2, ch2Plus);
+                    if (h > 0 && d > 0)
+                        methylenePair(methyleneHD, n, t, protium, deuterium, chd, chdPlus);
+                    if (d > 0)
+                        methylenePair(methyleneDD, n, t, deuterium, deuterium, cd2, cd2Plus);
+                }
             }
             if (he > 0) {
                 // Use the He-4 molecular data for the whole helium ladder.
@@ -730,6 +792,10 @@ namespace {
                 hd2oPlus = hydronium(6.164131755, {621.373, 1212.0759, 1464.7758, 2502.9580, 2604.5338, 3508.2291},
                     dd, 2 * deuterium, proton);
             }
+        }
+
+        bool methylene() const {
+            return ch2.association > 0 || cd2.association > 0;
         }
 
         bool carbonHydrides() const {

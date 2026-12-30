@@ -44,11 +44,15 @@ inline constexpr double dissociativeRecombinationEnd = 4000.;
 
 // Keep the full original network for abel::rates. In the modern network
 // unused slots stay zero until molecular() replaces them.
+void checkPhoto(PhotoRates const& photo);
 Rates baseRates(RateTemperature const& temperature, PhotoRates const& photo, bool original);
 
 }    // namespace abel::detail
 
 namespace abel::modern {
+// Only for states validated at entry or accepted by Kinetics::trial.
+Rates ratesForStage(double kelvin, Densities const& n, PhotoRates const& photo);
+void applyShield(Rates& k, double t, Densities const& n, Environment const& field);
 ThermalRates molecularTerms(Densities const& n, double kelvin, Rates const& rates,
     Environment const& field, abel::ThermalRates base);
 }    // namespace abel::modern

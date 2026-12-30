@@ -36,6 +36,18 @@ requirement for production code, tests, benchmarks and utilities.
 - If a distributed FFT is required, use the existing HPX 2 FFTW3 project.
   Local FFTW3 transforms do not require a distributed implementation.
 
+## HPX action annotations
+
+Every HPX action must have a stable, descriptive APEX annotation on the
+locality that executes it. Use the registered HPX action name when APEX
+reports it directly. Otherwise annotate the action body explicitly. Apply
+this rule to production code, tests, benchmarks and utilities.
+
+Keep labels independent of runtime IDs, filenames and problem sizes.
+Preserve existing wire names and avoid extra tasks or messages for profiling.
+Verify new or changed action labels with APEX enabled, including a remote
+invocation for distributed actions.
+
 ## Source transfers to MrCharlie
 
 The user authorizes all OctoII conversations to transfer project source

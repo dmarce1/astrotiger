@@ -32,12 +32,17 @@ inline RayExtinction alongRay(ExtinctionPolynomial const& polynomial, Vec3 const
     return result;
 }
 
+namespace detail {
+
 // Return infinity when the requested optical depth lies beyond this segment.
 // A collision exactly on a segment endpoint belongs to the face/census event.
 inline Length distanceToOpticalDepth(
-    RayExtinction const& ray, double opticalDepth, Length maximumDistance) {
-    if (!(opticalDepth >= 0.0) || !std::isfinite(opticalDepth) || !(maximumDistance >= Length{}) ||
-        !units::isfinite(maximumDistance)) {
+    RayExtinction const& ray, double opticalDepth, Length maximumDistance, bool sampled) {
+#ifndef NDEBUG
+    sampled = false;
+#endif
+    if ((!sampled && (!(opticalDepth >= 0.0) || !std::isfinite(opticalDepth))) ||
+        !(maximumDistance >= Length{}) || !units::isfinite(maximumDistance)) {
         throw std::invalid_argument("invalid affine optical-depth flight request");
     }
     if (!(opticalDepth < ray.opticalDepth(maximumDistance))) {
@@ -63,6 +68,13 @@ inline Length distanceToOpticalDepth(
     // This root avoids subtracting two nearly equal extinction values and also
     // covers a constant coefficient without dividing by the gradient.
     return std::min(maximumDistance, 2.0 * scaledDepth / denominator);
+}
+
+}    // namespace detail
+
+inline Length distanceToOpticalDepth(
+    RayExtinction const& ray, double opticalDepth, Length maximumDistance) {
+    return detail::distanceToOpticalDepth(ray, opticalDepth, maximumDistance, false);
 }
 
 }    // namespace mcfld::opacity_transport

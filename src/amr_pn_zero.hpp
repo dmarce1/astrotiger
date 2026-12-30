@@ -85,9 +85,6 @@ struct Job {
     std::size_t bytes() const {
         return 2 * sizeof(int) + sizeof(double) + 2 * sizeof(bool) + boxes.size() * sizeof(std::uint16_t);
     }
-    void serialize(auto& ar, unsigned) {
-        ar & width & finest & end & coupled & output & boxes;
-    }
 };
 
 struct Reply {
@@ -95,9 +92,6 @@ struct Reply {
     std::vector<double> values;
     std::size_t bytes() const {
         return 2 * sizeof(int) + values.size() * sizeof(double);
-    }
-    void serialize(auto& ar, unsigned) {
-        ar & steps & cells & values;
     }
 };
 
