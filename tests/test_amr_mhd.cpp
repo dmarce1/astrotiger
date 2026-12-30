@@ -15,6 +15,7 @@
 #include "amr_layout.hpp"
 #include "amr_magnetic_launch.hpp"
 #include "amr_mhd.hpp"
+#include "mhd_literature.hpp"
 #include "mhd_problems.hpp"
 #include "options.hpp"
 
@@ -30,6 +31,8 @@ struct Settings {
     MhdCleaning const cleaning = globalOptions.hydro.mhdCleaning;
     RiemannSolver const solver = globalOptions.hydro.mhdSolver;
     std::string const integrator = globalOptions.hydro.integrator;
+    std::string const reconstruction = globalOptions.hydro.reconstruction;
+    double const gamma = globalOptions.hydro.gamma;
     int const ratio = globalOptions.amr.ratio;
 
     explicit Settings(MhdCleaning mode, RiemannSolver flux = RiemannSolver::hlld) {
@@ -40,6 +43,8 @@ struct Settings {
         globalOptions.hydro.mhdCleaning = cleaning;
         globalOptions.hydro.mhdSolver = solver;
         globalOptions.hydro.integrator = integrator;
+        globalOptions.hydro.reconstruction = reconstruction;
+        globalOptions.hydro.gamma = gamma;
         globalOptions.amr.ratio = ratio;
     }
 };
@@ -452,6 +457,89 @@ void checkCTSamples(auto const &samples, size_t count) {
     EXPECT_LT(samples.divergence, 2e-12);
     EXPECT_LT(samples.coarseFineJump, 2e-12);
     EXPECT_LT(samples.jump, 2e-12);
+}
+
+// Compare the proposed interval with the CFL step on the identical mesh.
+// A copied outer trace is not a prediction of the waiting cell interior.
+template <int D>
+void wenoWaveInterval(int n, int depth, int ratio, double pressure, int retries) {
+    Settings const settings(MhdCleaning::ct);
+    globalOptions.hydro.reconstruction = "weno";
+    globalOptions.hydro.integrator = "rk";
+    globalOptions.hydro.gamma = 5. / 3;
+    globalOptions.amr.ratio = ratio;
+    using Grid = amr::MHD<D, 3>;
+    constexpr auto mode = D == 2 ? amr::LayoutMode::patch : amr::LayoutMode::octree;
+    constexpr int block = D == 2 ? 4 : 2;
+    Grid grid(n, depth, mode, block);
+    grid.initialize(
+        [&](auto const &x) {
+            auto u = [&] {
+                if constexpr (D == 2)
+                    return mhd::alfvenWave(x);
+                else
+                    return mhd::alfvenWave3D(x);
+            }();
+            u[4] += (pressure - 0.1) / (globalOptions.hydro.gamma - 1);
+            return u;
+        },
+        [](auto const &x) { return mhd::alfvenPotential(x); }, mhd::alfvenBackground<D>);
+    std::vector<std::vector<amr::PointD<D>>> tags(depth);
+    for (auto &level : tags)
+        level.push_back({});
+    ASSERT_TRUE(grid.regrid(amr::makeLayout<D>(n, tags, mode, block)));
+    ASSERT_GT(grid.coarseFineFaces(), 0u);
+    auto const initial = grid.totals();
+    auto control = grid;
+    double const fineDt = control.advance(0., 1., TimeStepping::synchronized);
+    typename Grid::CTChecks checks;
+    double const dt = grid.advance(0., 1., TimeStepping::subcycle, &checks);
+    int const steps = amr::refinementPower(depth);
+    EXPECT_EQ(grid.lastFineSteps(), steps);
+    EXPECT_DOUBLE_EQ(dt, std::ldexp(fineDt * steps, -retries));
+    int const parents = (steps - 1) / (ratio - 1);
+    checkCTSamples(checks.stages, steps + 2 * (parents + steps));
+    checkCTSamples(checks.intermediate, (ratio - 1) * parents);
+    checkCTSamples(checks.closing, parents);
+    checkInvariants(grid, initial);
+}
+
+TEST(AmrMHD, WenoSubcyclingChecksOnlyCurrentDonors) {
+    wenoWaveInterval<2>(32, 1, 3, 0.1, 0);
+    // On the middle level, a coarse donor to level two need not be
+    // a provisional fine donor to level zero.
+    wenoWaveInterval<3>(8, 2, 2, 0.03, 0);
+    // A genuinely inadmissible provisional donor still halves the step.
+    wenoWaveInterval<3>(8, 2, 2, 0.01, 2);
+}
+
+TEST(AmrMHD, WenoLimitedSubcyclingPreservesBilinearDonorPotential) {
+    namespace lit = mhd::literature;
+    Settings const settings(MhdCleaning::ct);
+    globalOptions.hydro.reconstruction = "weno";
+    globalOptions.hydro.integrator = "rk";
+    globalOptions.amr.ratio = 2;
+    for (auto problem : {lit::Case::rotor, lit::Case::blast, lit::Case::alignedBlast}) {
+        SCOPED_TRACE(static_cast<int>(problem));
+        bool const rotor = problem == lit::Case::rotor;
+        globalOptions.hydro.gamma = rotor ? 1.4 : 5. / 3;
+        amr::MHD<2, 2> grid(rotor ? 32 : 64, 1);
+        grid.initialize([&](auto const &x) { return lit::initial(problem, x); },
+            [&](auto const &x) { return lit::potential(problem, x); }, lit::background(problem), true);
+        ASSERT_TRUE(grid.adapt(0.08));
+        ASSERT_GT(grid.coarseFineFaces(), 0u);
+        auto const initial = grid.totals();
+        for (int i = 0; i < 3; ++i) {
+            auto control = grid;
+            double const fineDt = control.advance(0., 1., TimeStepping::synchronized);
+            amr::MHD<2, 2>::CTChecks checks;
+            ASSERT_DOUBLE_EQ(grid.advance(0., 1., TimeStepping::subcycle, &checks), 2 * fineDt);
+            checkCTSamples(checks.stages, 5);
+            checkCTSamples(checks.intermediate, 1);
+            checkCTSamples(checks.closing, 1);
+            checkInvariants(grid, initial);
+        }
+    }
 }
 
 // The one-cell gap makes some cells both provisional fine donors and
