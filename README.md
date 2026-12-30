@@ -4078,6 +4078,9 @@ four resolutions.
 
 ## TOV stars with dynamical FO-CCZ4
 
+See [uniformly rotating stars](docs/rotating_star.md) for the axisymmetric
+`grhd_rotating_star` solver, spin parameter and frame dragging.
+
 ```sh
 cmake --build build --target octoII fo_ccz4_tests
 ctest --test-dir build -R '^(Tov|FoCcz4Box|Problems.Tov_)' --output-on-failure
