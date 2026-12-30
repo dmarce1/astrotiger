@@ -5,13 +5,72 @@
 
 #include <gtest/gtest.h>
 
+#include "hydro_problems.hpp"
 #include "nodal_amr_step.hpp"
+#include "nodal_simd.hpp"
 
 namespace nodal::adaptive {
 namespace {
 
 using Box2 = amr::Region<2>;
 using Lgl = nodal::detail::Line<order>;
+
+TEST(NodalAmrTransfer, SingleLevelGreshoMatchesUniformCubicCorrection) {
+    constexpr int n = 16;
+    using Grid = SimdHydro<2, order, DensityBounds::cubic>;
+    for (bool ader : {false, true}) {
+        SCOPED_TRACE(ader);
+        Mesh mesh(n, {{0, Box2(n)}});
+        auto const at = [&](std::size_t i) -> Gas & {
+            auto const x = i / (order * n), y = i % (order * n);
+            return mesh.state[x / order * n + y / order][x % order * order + y % order];
+        };
+        Grid grid(n, RiemannSolver::hllc, ader ? Integrator::ader : Integrator::ssprk104);
+        grid.initialize([&](auto const &p, std::size_t i) {
+            return at(i) = problems::gresho(p);
+        });
+        Stepper stepper;
+        double const cfl = ader ? 1. / 7 : .5 / 7;
+        double const dt = grid.advance(.5, cfl);
+        ASSERT_DOUBLE_EQ(stepper.step(mesh, Transfer{}, n, ader, .5, cfl), dt);
+        // The two predictors accumulate face contributions in different orders.
+        double const tolerance = ader ? 1.e-10 : 1.e-7;
+        for (std::size_t i = 0; i < grid.state().size(); ++i) {
+            auto const u = grid.state()[i];
+            for (int f = 0; f < Gas::kFields; ++f)
+                ASSERT_NEAR(u[f], at(i)[f], tolerance) << "node " << i << " field " << f;
+        }
+    }
+}
+
+TEST(NodalAmrTransfer, CubicRetainsShearAtRoundoffButLimitsRealMassTransfers) {
+    using Correction = detail::FluxCorrection<2, order, DensityBounds::cubic>;
+    auto const state = problems::gresho({.5, .5});
+    auto const node = [&](int) -> Gas const & { return state; };
+    auto const bounds = [](int, double rho) { return std::pair{rho, rho}; };
+    for (double sign : {-1., 1.}) {
+        for (bool jump : {false, true}) {
+            Cell delta{};
+            Statistics trial;
+            auto const flux = [&](int edge) {
+                Gas f{};
+                if (edge == 0) {
+                    f.setDensity(sign * (jump ? .125 : 1.e-16));
+                    f.setMomentum(0, .25);
+                }
+                // The other axis can exhaust the same node's density budget.
+                if (edge == 12) f.setDensity(sign * .125);
+                return f;
+            };
+            ASSERT_EQ(Correction::apply<true>(node, node, bounds, {1., 1., 1., 1.},
+                          delta, trial, 0., flux), 1.);
+            EXPECT_EQ(trial.limited, jump ? 2u : 1u);
+            EXPECT_EQ(delta[0][0], jump ? 0. : -.25);
+            EXPECT_EQ(delta[1][0], -delta[0][0]);
+            EXPECT_EQ(delta[4].getDensity(), 0.);
+        }
+    }
+}
 
 Gas profile(double x, double y) {
     Gas u;
