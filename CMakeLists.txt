@@ -137,6 +137,7 @@ set(octoII_src
   src/scf_run.cpp
   src/grrad_problem.cpp
   src/dark_matter_run.cpp
+  src/amr_dark_matter.cpp
   src/dark_matter_distributed.cpp
   src/radiation_run.cpp
   src/fld_run.cpp
@@ -822,9 +823,11 @@ include(cmake/amr_coupling.cmake)
 include(cmake/amr_coupled_checks.cmake)
 include(cmake/amr_coupled_options.cmake)
 include(cmake/amr_radiation_cli.cmake)
+include(cmake/amr_benchmark_cli.cmake)
 
 if(OCTOII_BUILD_MMS)
   set_source_files_properties(src/problems.cpp PROPERTIES COMPILE_DEFINITIONS OCTOII_BUILD_MMS)
+  target_sources(octoII PRIVATE src/amr_mms.cpp)
   target_link_libraries(octoII PRIVATE mms_problem)
   foreach(order RANGE 1 4)
     target_link_libraries(octoII PRIVATE mms_order_${order})
@@ -836,6 +839,7 @@ if(OCTOII_HELMHOLTZ)
 endif()
 
 if(OCTOII_NUCLEAR_NETWORK)
+  target_sources(octoII PRIVATE src/amr_nuclear_burn.cpp)
   target_link_libraries(octoII PRIVATE astro_nuclear)
 endif()
 

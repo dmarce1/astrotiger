@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+import amr_catalog_benchmarks
 import amr_catalog_optics
 import amr_catalog_radial
 import amr_catalog_radiation
@@ -940,8 +941,7 @@ def check_transport(records):
     for name, end in (("orszag_tang_3d", 0.5), ("mhd_blast_3d", 0.2),
                       ("mhd_blast_axis_3d", 0.2), ("current_sheet_3d", 10)):
         check_fixed_mhd(records, name, end)
-    for name in ("grrad", "gravity", "dark_matter"):
-        check(not records[name]["distributed_amr"], f"Unverified path for {name}")
+    check(not records["grrad"]["distributed_amr"], "Unverified path for grrad")
 
 
 def main():
@@ -954,6 +954,7 @@ def main():
     # selector exercises the same groups with one shared catalog read.
     suites = {
         "--core": lambda: check_core(data, records),
+        "--benchmarks": lambda: amr_catalog_benchmarks.verify(data, records, invoke, check),
         "--fixed-hydro": lambda: check_fixed_meshes(records),
         "--slab": lambda: check_slab(records),
         "--transport": lambda: check_transport(records),
