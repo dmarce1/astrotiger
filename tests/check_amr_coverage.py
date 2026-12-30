@@ -20,7 +20,8 @@ import check_hpx_patches as patches
 class Coverage(unittest.TestCase):
     def setUp(self):
         self.cases, self.pilots = coverage.read_manifest()
-        self.catalog = {"schema": 1, "build": {"features": ["OCTOII_DISTRIBUTED_2LPT"]},
+        self.catalog = {"schema": 1, "build": {"nuclear_network": "aprox13", "features": [
+            "OCTOII_DISTRIBUTED_2LPT", "OCTOII_DISTRIBUTED_GRAVITY", "OCTOII_BUILD_MMS"]},
                         "problems": [
             dict(name=name, available=True, distributed_amr=name in self.cases)
             for name in (*self.cases, *self.pilots) if name not in coverage.P1_FAMILIES.values()]}
@@ -84,6 +85,51 @@ class Coverage(unittest.TestCase):
                 self.assertIn(option, flags)
             stop = "4e-6" if name.startswith("dusty") else "100"
             self.assertIn("--run.finalTime=" + stop, flags)
+
+    def test_benchmark_features(self):
+        features = self.catalog["build"]["features"]
+        features.remove("OCTOII_DISTRIBUTED_GRAVITY")
+        with self.assertRaisesRegex(ValueError, "inconsistent distributed benchmark"):
+            self.check()
+        self.catalog["build"]["nuclear_network"] = "net90"
+        disabled = {*coverage.STATIC_GRAVITY, "nuclear_burn"}
+        for row in self.catalog["problems"]:
+            if row["name"] in disabled:
+                row["distributed_amr"] = False
+        self.assertEqual(self.check(), disabled)
+        for name in coverage.BENCHMARKS:
+            flags = coverage.options(name, *self.cases[name])
+            self.assertIn("--amr.partition=level", flags)
+            self.assertIn("--amr.subcycle=false", flags)
+            self.assertIn("--amr.regridInterval=0", flags)
+
+    def test_remote_benchmark_work(self):
+        gravity = dict(localities=2, remote_source=8, remote_field=8, remote_coarse=3,
+                       transfer_bytes=320, transfer_packets=2, poisson_bytes=88, poisson_packets=4)
+        self.assertEqual(coverage.gravity_traffic(gravity)["transfer_bytes"], 320)
+        for key in gravity:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                coverage.gravity_traffic({**gravity, key: 0})
+
+        parcels = dict(localities=2, network="aprox13", steps=1, cells=32, patches=8, fine_cells=16,
+                       restricted_cells=24, remote_cells=16, remote_fine_cells=8, remote_restricted_cells=12,
+                       halo_bytes=0, halo_buffers=0, transfer_buffers=2, transfer_bytes=2093, initial_mass=1e7,
+                       mass=1e7, heat=3., remote_heat=1.)
+        self.assertEqual(coverage.parcel_work(parcels, 24)["halo_bytes"], 0)
+        for key in ("transfer_bytes", "remote_heat", "remote_fine_cells", "remote_restricted_cells"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                coverage.parcel_work({**parcels, key: 0}, 24)
+
+    def test_manufactured_traffic(self):
+        state = dict(steps=2, retries=0, time=.04, relative_l2=.02, cells=960, finest_level=1,
+                     fine_cells=512, cell_updates=1920, localities=2, resident_cells=960, remote_cells=480,
+                     remote_updates=960, ghost_cells=10, remote_faces=12, remote_periodic=4, remote_mixed=5,
+                     active_mixed=9, halo_bytes=640, halo_buffers=4, report_bytes=15540, report_buffers=1,
+                     transfer_bytes=15554, transfer_buffers=2)
+        self.assertEqual(coverage.mms_work("mms_radiation", state, 8)["active_mixed"], 9)
+        for key in ("active_mixed", "halo_bytes", "remote_periodic", "remote_updates", "transfer_bytes"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                coverage.mms_work("mms_radiation", {**state, key: 0}, 8)
 
     def test_assignment(self):
         self.assertEqual(self.check(), set())
@@ -425,6 +471,19 @@ class Coverage(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     coverage.check_thermal_budget({**state, key: 1}, name, 1.e43, heat, 250)
 
+    def test_shell_mask_traffic(self):
+        oracle = mock.Mock()
+        oracle.shock_traffic.return_value = (12, 2)
+        name = "dusty_shell_3d_m1"
+        state = dict(ghost_cells=7, fine_cells=64, resident_cells=1056, cells=1056, reductions=14,
+                     active_mixed=6, remote_mixed=1, halo_packets=14, halo_bytes=8 * (4 + 6) * 6 * 7 + 12)
+        with mock.patch.dict(sys.modules, check_amr_volume_shell=oracle):
+            coverage.check_shell_traffic(name, 6, state)
+            oracle.shock_traffic.assert_called_once_with(name, "octree", 2)
+            for key, delta in (("halo_bytes", -12), ("halo_bytes", 4), ("halo_packets", -2), ("halo_packets", 1)):
+                with self.subTest(key=key, delta=delta), self.assertRaises(ValueError):
+                    coverage.check_shell_traffic(name, 6, {**state, key: state[key] + delta})
+
     def test_volume_moments(self):
         for name in coverage.VOLUME_MOMENTS:
             expected = ["rad", 24, .0515] if name in coverage.GRAY_VOLUME else ["rad", 24]
@@ -652,7 +711,7 @@ class Coverage(unittest.TestCase):
             report(records)
 
     def test_absent_build(self):
-        self.catalog["build"]["features"] = []
+        self.catalog["build"]["features"].remove("OCTOII_DISTRIBUTED_2LPT")
         self.catalog["problems"][0]["available"] = False
         self.assertEqual(self.check(), {"sod", "cosmology_3d"})
 
