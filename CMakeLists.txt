@@ -2095,6 +2095,7 @@ if(BUILD_TESTING)
     tests/test_multigroup.cpp
     tests/test_grrad_spectrum_exchange.cpp
     tests/test_pairs.cpp
+    tests/test_magnetic_pair_production.cpp
     tests/test_planck.cpp
     src/multigroup.cpp
     src/planck.cpp
