@@ -27,8 +27,32 @@ struct Layout {
 
 std::size_t completedBlocks() noexcept;
 
+namespace detail {
+
+struct Pool;
+
+// A complete synchronous block owns one slot, including the host copies.
+// Pack and row callbacks must be local, non-suspending and non-recursive.
+class Lease {
+    Pool &pool_;
+    int slot_;
+
+public:
+    Lease();
+    ~Lease();
+    Lease(Lease const &) = delete;
+    Lease &operator=(Lease const &) = delete;
+
+    template <int D, int N>
+    void run(Layout const &layout, double const *means, double *higher) const;
+};
+
+}    // namespace detail
+
 template <int D, int N>
-void execute(Layout const &layout, double const *means, double *higher);
+void execute(Layout const &layout, double const *means, double *higher) {
+    detail::Lease{}.run<D, N>(layout, means, higher);
+}
 
 #ifndef __CUDACC__
 // The host determines the solver's mode ordering. The input is either
@@ -66,14 +90,15 @@ Layout layout(auto const &box, bool halo, int fields, double h) {
     return a;
 }
 
-// Reuse one staging area for the two synchronous transfers. The caller
-// may gather a physical boundary or a transferred AMR halo while packing.
+// Acquire before allocating so waiting patches do not hold staging arrays.
+// Share one array across both transfers, then free it before returning the slot.
 template <int D, int N>
 void block(Layout const &a, auto const &fill, auto const &row) {
+    detail::Lease const lease;
     auto data = std::make_unique_for_overwrite<double[]>(
         std::max(a.inputs, a.cells * a.rows) * a.fields);
     fill(data.get());
-    execute<D, N>(a, data.get(), data.get());
+    lease.run<D, N>(a, data.get(), data.get());
     auto const *p = data.get();
     for (int f = 0; f < a.fields; ++f)
         for (int m = 1; m <= a.rows; ++m) {
