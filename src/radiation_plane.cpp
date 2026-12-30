@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "amr_plane_run.hpp"
 #include "options.hpp"
 #include "problems.hpp"
 #include "radiation_plane.hpp"
@@ -19,6 +20,10 @@ namespace {
 
     template <class State>
     void evolvePlane(Run const& run) {
+        if (getOptions().amr.levels > 0) {
+            plane::adaptive::run<State>(run);
+            return;
+        }
         bool const line = run.name.starts_with("line_source");
         bool const crossing = run.name.starts_with("crossing_beams");
         bool const single = run.name.starts_with("single_shadow");
