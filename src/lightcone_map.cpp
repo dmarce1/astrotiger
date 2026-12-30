@@ -61,12 +61,17 @@ static int project(int nside, Vector const &direction) {
         !(r > 0))
         throw std::domain_error("Invalid light-cone direction");
     double const mu = z / r;
-    double t = x == 0 && y == 0 ? 0 : std::atan2(y, x) * (2 / std::numbers::pi);
-    if (t < 0) {
-        // Stay west of the seam even after the belt adds half a quadrant.
-        // Otherwise 0.5 + t can round to 4.5 and select a thirteenth face.
-        t = std::min(t + 4, std::nextafter(4.5, 0.) - 0.5);
-    }
+    // Scaling by the polar component can erase both horizontal components.
+    double const u = direction[0], v = direction[1];
+    double t = u == 0 && v == 0 ? 0 : std::atan2(v, u) * (2 / std::numbers::pi);
+    if (t < 0 || v < 0)
+        t += 4;
+    // Keep a ray just west of a meridian on its original side even if
+    // atan2, wrapping or the belt's half-quadrant offset rounds it east.
+    double const meridian = 0.5 + t;
+    if ((meridian == 1.5 && u > 0) || (meridian == 2.5 && v > 0) ||
+        (meridian == 3.5 && u < 0) || meridian == 4.5) [[unlikely]]
+        t = std::nextafter(meridian, 0.) - 0.5;
     int face, i, j;
     if (std::abs(mu) <= 2. / 3.) {
         // Ascending and descending diagonal grid lines on the equal-area belt.
