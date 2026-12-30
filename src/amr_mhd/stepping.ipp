@@ -239,7 +239,8 @@ void MHD<D, N>::derivatives(Workspace &work, int first, int last, double dt, int
         for (int l = std::max(first_, first - 1); l <= std::min(last_, last + 1); ++l) {
             if (l < first || l > last)
                 projectMagnetic(l);
-            checkNodes(l);
+            int const donorBit = l < first ? 1 : l > last ? 2 : 0;
+            checkNodes(l, 0, ct_ ? donorBit : 0);
         }
     }
     auto const selected = [&](Cell c) {
@@ -410,11 +411,33 @@ void MHD<D, N>::parentStage(int level, int next, int substep, double dt, double 
             if (endpoint && !restore)
                 s.base = s.value;
         }
-    if (ct_) {
-        copyTraces(band.coarseCopies);
-        // A one-cell-wide parent can also border its own parent.
-        if (band.overlapsParent)
-            synchronize(a_, TraceAction::potential, level - 1, true);
+    if (ct_)
+        refreshDonorTraces<true>(level - 1, restore);
+}
+
+// Only the trace prefix has a predicted potential. In limited 2D WENO
+// the positivity anchor assumes an affine curl. Impose the parent corners
+// before rebuilding the bilinear potential and exporting the ring traces.
+// Restoration must copy back the original traces without limiting them.
+template <int D, int N>
+template <bool coarse>
+void MHD<D, N>::refreshDonorTraces(int level, bool restore) {
+    auto const &band = local_.bands[coarse ? level : level - 1];
+    auto const &copies = coarse ? band.coarseCopies : band.fineCopies;
+    bool const close = limited_ && weno_ && !restore;
+    if (!close)
+        copyTraces(copies);
+    // A one-cell-wide parent can also border its own parent.
+    if (coarse ? band.overlapsParent : !restore)
+        synchronize(a_, TraceAction::potential, level, true);
+    if (close) {
+        auto const &cells = coarse ? band.coarse : band.fine;
+        size_t const traces = coarse ? band.coarseTraces : band.fineTraces;
+        for (size_t i = 0; i < traces; ++i) {
+            auto const [p, c] = cells[i];
+            bilinearPotential(a_[p][c]);
+        }
+        copyTraces(copies);
     }
 }
 
@@ -438,9 +461,8 @@ void MHD<D, N>::provisional(int level, Prediction operation) {
     });
     if (!ct_)
         return;
-    copyTraces(band.fineCopies);
+    refreshDonorTraces<false>(level + 1, operation == Prediction::restore);
     if (operation != Prediction::restore) {
-        synchronize(a_, TraceAction::potential, level + 1, true);
         // The joint Euler update used a different dt on each descendant.
         // Constrain waiting interfaces too. At the midpoint only a thin
         // overlapping child ring can change another mixed trace.

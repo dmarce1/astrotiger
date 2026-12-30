@@ -201,6 +201,12 @@ public:
         std::function<void(size_t, Fields &, double)> apply;
         double maxAcceleration = 0;
         bool recordMass = false;
+        double length = 1.;  // Gravity normalizes a stationary box to unit width.
+        struct Clocks {
+            double startScale;
+            cosmology::Interval interval;
+        };
+        Clocks *accepted = nullptr;
     };
     // Return the elapsed time between synchronized states. Counts exclude retries.
     double advance(double time, double finalTime,

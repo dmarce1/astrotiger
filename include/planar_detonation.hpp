@@ -34,6 +34,9 @@ struct Problem {
     Policy policy{};
     bool adaptive = false;
     bool reactions = true;
+    bool mask = true; // Disable source suppression independently of shock detection.
+    int interface = 0; // Fixed fine-to-coarse transition in R, zero for none.
+    int extent = 12; // Domain length in R.
 
     bool carbon() const { return fuel == Fuel::carbonOxygen; }
     double density() const { return carbon() ? 1.e7 : 1.e6; }
@@ -55,7 +58,9 @@ struct Problem {
     void validate() const {
         policy.validate();
         if (!(radius > 0 && radius <= 1.e11 && radius >= 1.e-4 && zones >= 6 &&
-                zones <= 1000000 && zones % 2 == 0 && cfl >= 1.e-4 && cfl <= 0.8))
+                zones <= 1000000 && zones % 2 == 0 &&
+                extent >= 12 && extent <= 100 && interface >= 0 && interface < extent &&
+                !(interface && adaptive) && cfl >= 1.e-4 && cfl <= 0.8))
             throw std::invalid_argument("Check radius, even zones per radius and CFL");
     }
 };
@@ -227,7 +232,7 @@ class Planar {
     void react(double dt) {
         nuclear::Fractions scratch;
         for (auto &a : cells) {
-            if (a.veto) {
+            if (a.veto && problem.mask) {
                 ++suppressed;
                 continue;
             }
@@ -237,7 +242,7 @@ class Planar {
                 continue;
             double t = a.temperature;
             auto const result = burn(dt, dt * a.gas.sound / (a.width * dx),
-                problem.policy.fraction, a.veto, 1, a.internal(), a.x, scratch,
+                problem.policy.fraction, false, 1, a.internal(), a.x, scratch,
                 [&](double duration, auto x) {
                     auto const z = network.burn(a.rho(), a.temperature, duration, x);
                     t = z.temperature;
@@ -280,11 +285,12 @@ public:
         a.x = x;
         a.u[1] = problem.density();
         if (p.adaptive)
-            tags.resize(6 * p.zones);
-        for (int j = 0; j < 12 * p.zones; j += a.width) {
+            tags.resize(p.extent * p.zones / 2);
+        for (int j = 0; j < p.extent * p.zones; j += a.width) {
             a.index = j;
             a.original = j < p.zones;
-            a.width = p.adaptive && !a.original ? 2 : 1;
+            a.width = (p.adaptive && !a.original) ||
+                (p.interface && j >= p.interface * p.zones) ? 2 : 1;
             if (j <= p.zones) {
                 a.temperature = p.temperature(a.center() * dx);
                 auto const z = eos.evaluate({a.temperature, a.rho(), mix.abar, mix.zbar});

@@ -68,6 +68,13 @@ def shell_densities(edges, masses, isotopes, order=1):
     return rho  # physical density multiplied by t^3
 
 
+def shell_velocity_moment(edges, masses):
+    """Return 5/3 times the integrated squared speed for uniform shells."""
+    # Cancel b-a analytically in (b**5-a**5)/(b**3-a**3).
+    return fsum(m * (b*b + a*a - (a*b)**2 / (b*b + a*b + a*a))
+                for m, a, b in zip(masses, edges, edges[1:]))
+
+
 def _segments(edges, rho, order):
     """Integrate over projected annuli, one ray at a time. Positive z faces observer."""
     # Composite 3-point Gauss in normalized half-chord u. Area element
@@ -81,32 +88,37 @@ def _segments(edges, rho, order):
                 u = (panel + node) / order
                 area = 2 * pi * delta * u * weight / order
                 inner = 0.0
+                chord2 = delta*u*u
                 path = []
                 for j in range(i, len(rho)):
                     top = edges[j+1]
-                    outer = sqrt((top-b)*(top+b) + delta*u*u)
+                    outer = sqrt((top-b)*(top+b) + chord2)
                     if rho[j]:
-                        path.append((j, inner, outer))
+                        # Adjacent radii can project to coincident endpoints.
+                        # Rationalize outer-inner and keep the length separately.
+                        base = edges[j]
+                        length = outer if j == i else (top-base)*(top+base)/(outer+inner)
+                        path.append((j, inner, outer, length))
                     inner = outer
                 column = 0.0
                 for sign, half in ((1, reversed(path)), (-1, path)):
-                    for j, low, high in half:
-                        left, right = (low, high) if sign == 1 else (-high, -low)
-                        yield j, area, left, right, column
-                        column += (high - low) * rho[j]
+                    for j, low, high, length in half:
+                        left = low if sign == 1 else -high
+                        yield j, area, left, length, column
+                        column += length * rho[j]
 
 
 def _sources(edges, rho, isotopes, order):
     # Normalize the quadrature volume per shell, preserving even thin-shell
     # inventories. Replay rays instead of storing a quadratic table of chords.
     volumes = [0.0] * len(rho)
-    for i, area, low, high, _ in _segments(edges, rho, order):
-        volumes[i] += area * (high-low)
-    for i, area, low, high, column in _segments(edges, rho, order):
+    for i, area, _, length, _ in _segments(edges, rho, order):
+        volumes[i] += area * length
+    for i, area, low, length, column in _segments(edges, rho, order):
         ni, co = isotopes[i].get("ni56", 0.0), isotopes[i].get("co56", 0.0)
         if ni or co:
-            fraction = area * (high-low) / volumes[i]
-            yield ni*fraction, co*fraction, low, high, column, rho[i]
+            fraction = area * length / volumes[i]
+            yield ni*fraction, co*fraction, low, length, column, rho[i]
 
 
 def _transmission(depth):
@@ -119,8 +131,8 @@ def _escape(edges, rho, isotopes, order, kappa, times):
     # epoch. Storage scales as shells + epochs, independent of the ray count.
     scales = [kappa / (t*t) for t in times]
     ni, co = [0.0] * len(times), [0.0] * len(times)
-    for n, c, low, high, column, density in _sources(edges, rho, isotopes, order):
-        thickness = density * (high-low)
+    for n, c, _, length, column, density in _sources(edges, rho, isotopes, order):
+        thickness = density * length
         for i, scale in enumerate(scales):
             f = exp(-scale * column) * _transmission(scale * thickness)
             ni[i] += n * f
@@ -148,8 +160,7 @@ def light_curve(edges, masses, isotopes, days, *, kappa_gamma=0.025,
     if not (isfinite(step_days) and step_days > 0):
         raise ValueError("step_days must be finite and positive")
     # Match mass and kinetic energy of the binned profile to a uniform sphere.
-    v2 = fsum(m * (b*b + a*a - (a*b)**2 / (b*b + a*b + a*a))
-              for m, a, b in zip(masses, edges, edges[1:])) / fsum(masses)
+    v2 = shell_velocity_moment(edges, masses) / fsum(masses)
     diffusion2 = 9 * kappa_optical * fsum(masses) / (4 * pi**3 * C * sqrt(v2))
     nickel, cobalt, iron = (fsum(row.get(k, 0.0) for row in isotopes)
                             for k in ("ni56", "co56", "fe56"))
@@ -236,13 +247,16 @@ def line_847(edges, masses, isotopes, day, kev_edges, *, order=32, kappa_line=0.
     photons = [0.0] * (len(v)-1)
     _, made, ec = _chain(t)
     scale = kappa_line / (t*t)
-    for n, c, low, high, column, density in _sources(edges, rho, isotopes, order):
-        rate = (n*made + c*ec) * NUCLEI_PER_GRAM / TAU_CO / (high-low)
+    for n, c, low, length, column, density in _sources(edges, rho, isotopes, order):
+        rate = (n*made + c*ec) * NUCLEI_PER_GRAM / TAU_CO / length
+        # Clip in segment-local coordinates, even for sub-ulp projections.
         j = max(0, bisect_right(v, low)-1)
-        while j < len(photons) and v[j] < high:
-            right = min(high, v[j+1])
-            width = right - max(low, v[j])
-            depth = scale * (column + (high-right)*density)
+        left = max(0., v[j] - low)
+        while j < len(photons) and left < length:
+            right = min(length, v[j+1] - low)
+            width = right - left
+            depth = scale * (column + (length-right)*density)
             photons[j] += rate * width * exp(-depth) * _transmission(scale*density*width)
+            left = right
             j += 1
     return photons

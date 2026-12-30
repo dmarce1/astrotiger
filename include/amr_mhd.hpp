@@ -340,7 +340,10 @@ private:
     template <typename Visit>
     void visitFluxNodes(int level, Visit const &visit, bool tracesOnly = false) const;
     void reconstruct(int level, int tick);
-    void checkNodes(int level = -1, int tick = 0);
+    void checkNodes(int level = -1, int tick = 0, int donorBit = 0);
+    static void bilinearPotential(Potential &a);
+    template <bool coarse>
+    void refreshDonorTraces(int level, bool restore);
     double advanceInterval(double time, double finalTime, TimeStepping stepping, CTChecks *checks);
     double timeStep(Workspace &work);
     void stage(Workspace &work, double dt, double weight);

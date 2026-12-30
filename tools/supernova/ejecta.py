@@ -9,7 +9,7 @@ from struct import Struct
 import numpy as np
 
 from .network import network, postprocess
-from .transport import C, shell_densities
+from .transport import C, shell_densities, shell_velocity_moment
 
 HEADER = Struct("<8sQQddd")
 
@@ -73,13 +73,24 @@ class Ejecta:
     diagnostics: dict
 
 
-def replay(times, trace, *, rtol=1.e-7, freeze_cold=False):
+def samples(times, trace):
+    """Validate one native trace and stream its thermodynamic knots in cgs."""
     rows = trace.rows
     if (not isfinite(trace.mass) or trace.mass <= 0 or rows.shape != (len(times), 10)
             or not np.isfinite(rows).all() or np.any(rows[:, 8] < 0) or np.any(rows[:, 9] > 0)):
         raise ValueError(f"Invalid mass or sample for ID {trace.id}")
-    return postprocess(zip(times, rows[:, 6], rows[:, 7]), trace.initial, rtol,
-                       freeze_cold=freeze_cold)
+    return zip(times, rows[:, 6], rows[:, 7])
+
+
+def replay(times, trace, *, rtol=1.e-7, freeze_cold=False, dense=False):
+    knots = samples(times, trace)
+    if dense:
+        from .dense import replay as burn
+        try:
+            return burn(knots, trace.initial, rtol, freeze_cold=freeze_cold).x
+        except (RuntimeError, ValueError) as error:
+            raise type(error)(f"Tracer {trace.id}: {error}") from error
+    return postprocess(knots, trace.initial, rtol, freeze_cold=freeze_cold)
 
 
 def _deposit(total, mass, x):
@@ -88,7 +99,7 @@ def _deposit(total, mass, x):
 
 
 def remap(times, traces, edges, *, explosion_s=0., origin=(0., 0., 0.), bulk=(0., 0., 0.),
-          tolerance=0.05, rtol=1.e-7, freeze_cold=False):
+          tolerance=0.05, rtol=1.e-7, freeze_cold=False, dense=False):
     """Replay an ID-ordered stream. Positions relative to the explosion center
     at explosion_s and velocities in the remnant rest frame, all in cgs.
     """
@@ -103,11 +114,16 @@ def remap(times, traces, edges, *, explosion_s=0., origin=(0., 0., 0.), bulk=(0.
     if (times.ndim != 1 or len(times) < 2 or not np.isfinite(times).all()
             or np.any(np.diff(times) <= 0)):
         raise ValueError("Require a strictly increasing tracer clock")
-    age = float(times[-1]) - explosion_s
-    # Demand a resolved late expansion interval, not two coincident outputs.
-    j = int(np.searchsorted(times, explosion_s + 0.9*age, side="right")) - 1
-    prior = float(times[j]) - explosion_s
-    if age <= 0 or j < 0 or prior <= 0:
+    last = float(times[-1])
+    age = last - explosion_s
+    # Exclude the final sample and recheck the actual gap. The absolute
+    # threshold can round up to a later sample on a large-offset clock.
+    gap = age / 10.
+    j = int(np.searchsorted(times[:-1], last - gap, side="right")) - 1
+    if j >= 0 and last - float(times[j]) < gap:
+        j -= 1
+    prior = float(times[j]) - explosion_s if j >= 0 else 0.
+    if not isfinite(age) or age <= 0 or prior <= 0:
         raise ValueError("Need positive expansion ages separated by at least 10% of the final age")
 
     masses = [0.] * (len(edges) - 1)
@@ -120,7 +136,7 @@ def remap(times, traces, edges, *, explosion_s=0., origin=(0., 0., 0.), bulk=(0.
         if i != trace.id:
             raise ValueError("Missing, duplicate or reordered tracer IDs")
         m = trace.mass
-        x = replay(times, trace, rtol=rtol, freeze_cold=freeze_cold)
+        x = replay(times, trace, rtol=rtol, freeze_cold=freeze_cold, dense=dense)
         total += m
         _deposit(inventory, m, x)
         row = trace.rows[-1]
@@ -173,9 +189,10 @@ def remap(times, traces, edges, *, explosion_s=0., origin=(0., 0., 0.), bulk=(0.
             raise ArithmeticError(f"Remap lost {isotope}")
     shell_densities(edges, masses, shells)
     # The velocity-bin average preserves mass, but changes the second moment.
-    binned = 0.3*fsum(m*(b**5 - a**5)/(b**3 - a**3)
-                      for m, a, b in zip(masses, edges, edges[1:]))
+    binned = 0.3 * shell_velocity_moment(edges, masses)
     checks.update(prior_age_s=prior, freeze_cold=freeze_cold, mass_g=total, unbound_g=mass, bound_g=remnant,
                   kinetic_erg=kinetic, binned_kinetic_erg=binned, vmax_cm_s=vmax,
                   rms_speed_cm_s=sqrt(2*kinetic/mass))
+    if dense:
+        checks["replay"] = "dense_sn160"
     return Ejecta(age, edges, masses, shells, ejecta, bound, checks)

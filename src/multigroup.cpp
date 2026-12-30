@@ -723,6 +723,7 @@ int MultigroupExchange<rank>::lowSpeed(std::span<Moments> state, Gas const& gas,
                 total += work_[g].initial[0] - transfer_[g].response * work_[g].offset;
             }
         }
+        bool provisional = false;
         if (!compton) {
             if (moving && !absorbing) {
                 // Coherent scattering has sum dE = beta . sum dH (with
@@ -733,6 +734,11 @@ int MultigroupExchange<rank>::lowSpeed(std::span<Moments> state, Gas const& gas,
                 if constexpr (rank == 1) {
                     heat += dot(b, dh) * sqr(b2) / (1 + b2 + sqr(b2));
                 }
+            } else if (iteration == 0 && absorbing && b2 > 0 && total <= 0 && std::isfinite(total)) {
+                // Drag can give radiation more than the initial heat before
+                // dh accounts for the lost kinetic energy. Use the zero
+                // emission initialized above for a momentum predictor only.
+                provisional = true;
             } else {
                 heat = temperatureSolve(total, heat, moving);
             }
@@ -743,7 +749,8 @@ int MultigroupExchange<rank>::lowSpeed(std::span<Moments> state, Gas const& gas,
 
         Vector nextDh{};
         double nextDe = 0;
-        bool converged = true;
+        double activeEnergy = 0;
+        bool converged = !provisional;
         if (dt > 0) {
             for (std::size_t g = 0; g < state.size(); ++g) {
                 auto& p = work_[g];
@@ -755,6 +762,7 @@ int MultigroupExchange<rank>::lowSpeed(std::span<Moments> state, Gas const& gas,
                     angularUpdate<rank>(p, b, b2, step * group.absorption,
                         step * group.extinction(), slab, coupled ? &transfer_[g] : nullptr, axis, step);
                 converged &= compareMoments(next, p.state, iteration == 0).within;
+                activeEnergy += next[0];
                 nextDe += next[0] - p.initial[0];
                 for (int d = 0; d < 3; ++d) {
                     nextDh[d] += next[1 + d] - p.initial[1 + d];
@@ -762,7 +770,8 @@ int MultigroupExchange<rank>::lowSpeed(std::span<Moments> state, Gas const& gas,
                 p.state = next;
             }
             // Compare against the actual candidate, including its kinetic
-            // energy change. Even one ulp of E can exceed a cold gas's heat.
+            // energy change. The temperature root and rounded changes
+            // can differ at the energy scale used by compareMoments.
             double const finalHeat = heat0 + dot(b0, nextDh) - 0.5 * dot(nextDh, nextDh) - nextDe;
             if (iteration == 0 && converged && (stationary ? heat == heat0 :
                     std::abs(heat0 - heat) <= 1e-10 * heat) &&
@@ -772,7 +781,8 @@ int MultigroupExchange<rank>::lowSpeed(std::span<Moments> state, Gas const& gas,
                 }
                 nextDh = {};
                 nextDe = 0;
-            } else if (!converged || (!stationary && !(std::abs(finalHeat - heat) <= 1e-10 * heat))) {
+            } else if (!converged || (!stationary && !(finalHeat > 0 &&
+                           std::abs(finalHeat - heat) <= 1e-10 * heat + 2e-14 * activeEnergy))) {
                 dh = nextDh;
                 continue;
             }

@@ -299,11 +299,12 @@ private:
     [[no_unique_address]] std::conditional_t<kReactive, double, NoHeat> sourceHeat_{};
 
     double halfSourceStep(double step, int substeps = 0,
-        [[maybe_unused]] detonation::Patch guard = {}) requires(kReactive) {
+        [[maybe_unused]] detonation::Patch guard = {},
+        [[maybe_unused]] double physicalStep = 0., [[maybe_unused]] double scale = 1.) requires(kReactive) {
         double heat = 0.;
         if constexpr (kAbel) {
             heat = abel::react<dimensionCount, modeCount, degree, InvalidMean>(
-                np1State_, species_, 0.5 * step, substeps != 0);
+                np1State_, species_, 0.5 * (physicalStep ? physicalStep : step), substeps != 0, scale);
             checkMeans();
             if constexpr (kModeVolume > 1) {
                 // As in updateTau, bound projected values between quadrature
