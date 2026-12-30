@@ -1,3 +1,4 @@
+#include <cfenv>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -72,6 +73,42 @@ TEST_P(OpacityUnits, InverseUnitsAndPowerDoNotRequireTheForwardConversionToFit) 
     auto const& units = getUnits();
     EXPECT_DOUBLE_EQ(units.erg2code(), units.dyne2code() / units.code2cm());
     EXPECT_NEAR(getCodeConstants().lsol / solarPower, 1., 2.e-15);
+}
+
+TEST_P(OpacityUnits, OversizedMassUnitThrowsBeforeFloatingPointOverflow) {
+    std::feclearexcept(FE_OVERFLOW);
+    EXPECT_THROW(setLengthScale(std::numeric_limits<double>::max()), std::overflow_error);
+    EXPECT_EQ(std::fetestexcept(FE_OVERFLOW), 0);
+    EXPECT_EQ(getUnits().code2cm(), GetParam());
+}
+
+TEST_P(OpacityUnits, DerivedUnitsSurviveOverflowOfRelatedConstants) {
+    auto const cgs = getCgsConstants();
+    double const force = getUnits().code2dyne();
+    std::feclearexcept(FE_OVERFLOW);
+    setLengthScale(8.e185);
+    auto const large = getCodeConstants();
+    EXPECT_TRUE(std::isinf(large.aR));
+    EXPECT_NEAR(large.sigma / 8.e185 / 8.e185 * force * cgs.c / cgs.sigma, 1., 2.e-15);
+    setLengthScale(2.e-187);
+    auto const small = getCodeConstants();
+    EXPECT_TRUE(std::isinf(small.h));
+    EXPECT_NEAR(small.hbar * 2.e-187 * 2.e-187 * force / cgs.c / cgs.hbar, 1., 2.e-15);
+    setLengthScale(3.e-290);
+    EXPECT_NEAR(getCodeConstants().pc * 3.e-290 / cgs.pc, 1., 2.e-15);
+    EXPECT_EQ(std::fetestexcept(FE_OVERFLOW), 0);
+}
+
+TEST_P(OpacityUnits, SubnormalTimePreservesLengthIndependentUnits) {
+    double const force = getUnits().code2dyne();
+    double const power = getCodeConstants().lsol;
+    setLengthScale(1.e-313);
+    EXPECT_EQ(std::fpclassify(getUnits().code2s()), FP_SUBNORMAL);
+    auto const c = getCodeConstants();
+    EXPECT_DOUBLE_EQ(c.c, 1.);
+    EXPECT_DOUBLE_EQ(c.g, 1.);
+    EXPECT_DOUBLE_EQ(getUnits().code2dyne(), force);
+    EXPECT_NEAR(c.lsol / power, 1., 2.e-15);
 }
 
 TEST_P(OpacityUnits, FiniteExtinctionCanHaveAnOversizedMassColumn) {
