@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "amr_apex.hpp"
 #include "amr_distribution.hpp"
 #include "amr_exchange.hpp"
 #include "amr_faces.hpp"
@@ -371,6 +372,7 @@ public:
     // dimensionality of each uniform driver, including the planar front.
     double advance(double remaining, TimeStepping method, double chi, double ratio, bool planar,
         auto const& check, double time = 0., double length = D == 1 ? 1. : 2.) {
+        OCTOII_APEX_PHASE(advanceTime, "radiation.advance");
         if (layout_.empty() || !(length > 0 && std::isfinite(length) &&
                 remaining > 0 && chi >= 0 && ratio >= 1 &&
                 std::isfinite(remaining) && std::isfinite(chi) && std::isfinite(ratio))) {
@@ -418,6 +420,7 @@ public:
         // Interior faces read only owned current states and write pending
         // states. Imported current states are needed by interfaces below.
         auto const interiors = [&](int start) {
+            OCTOII_APEX_PHASE(interiorTime, "radiation.interior");
             forPatches(size(), [&](size_t p) {
                 auto const& [level, box] = layout_[p];
                 if (level >= start && owns(p)) {
@@ -427,6 +430,7 @@ public:
             });
         };
         auto const update = [&](int start, int finish) {
+            OCTOII_APEX_PHASE(facesTime, "radiation.faces");
             // The two increments use the same fine subface and time interval.
             // Dividing by the coarse volume scales its weight by r^-D.
             // During subcycling, hold the coarse state fixed over r fine steps.
@@ -456,6 +460,7 @@ public:
                     }
                 }
             });
+            OCTOII_APEX_NEXT(facesTime, "radiation.source");
             forPatches(size(), [&](size_t p) {
                 int const level = layout_[p].level;
                 if (level >= finish && owns(p)) {

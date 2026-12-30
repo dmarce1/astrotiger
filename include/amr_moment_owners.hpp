@@ -11,6 +11,7 @@
 #include <valarray>
 #include <vector>
 
+#include "amr_apex.hpp"
 #include "amr_collectives.hpp"
 #include "amr_exchange.hpp"
 #include "amr_partition.hpp"
@@ -361,6 +362,7 @@ public:
     double maxStep() const { return 0.6 * finest_ / (2 * kModeCount - 1); }
 
     void step(double dt, double lightRatio = getOptions().radiation.clightRsla) {
+        OCTOII_APEX_PHASE(momentsTime, "radiation.moments");
         // A handoff may change the requested end time or reduced light speed.
         // Reject disagreements collectively before any stage is constructed.
         bool const valid = ready_ && dt > 0 && std::isfinite(dt) && lightRatio >= 1 &&

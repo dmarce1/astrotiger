@@ -1,4 +1,4 @@
-# AMR profiling with APEX
+# Solver and I/O profiling with APEX
 
 Use an [HPX build with APEX enabled](https://uo-oaciss.github.io/apex/quickstarthpx/)
 (`HPX_WITH_APEX=ON`). Select that installation with `HPX_DIR`. HPX starts and
@@ -30,13 +30,17 @@ Use the same environment variables on the production executable.
 another tool parses solver stdout. For a two-locality check, configure
 `OCTOII_AMR_LAUNCHER` with the normal two-process HPX launcher and run
 `ctest --test-dir "$build" -R '^AmrDistributed\.Apex$' --output-on-failure`.
-The tests compare fingerprints of every owned RK and ADER coefficient,
-step sizes, binding energy, residual and gravity traffic reported by the
-same executable with profiling disabled and enabled.
+The tests compare owned RK and ADER coefficient fingerprints, radiation
+moments, particle states, step sizes, binding energy, residual and gravity
+traffic with profiling disabled and enabled. The single-locality test also
+advances coupled M1 and standalone dark matter, round-trips gas and particle
+checkpoints, and checks that Silo output is nonempty. The two-locality case
+exercises particle migration and a remote HPX action.
 
 ## Reading the results
 
-The APEX counter name is `octoII.amr.<phase>.us`. A sample is one elapsed
+Counter names have the form `octoII.<phase>.us`. The first table lists
+phases under `octoII.amr`. A sample is one elapsed
 interval in microseconds on the calling locality, including scheduling
 delays and time suspended. The timestamp travels with the HPX task.
 Inclusive counters overlap, so adding them double-counts work.
@@ -56,6 +60,26 @@ Inclusive counters overlap, so adding them double-counts work.
 | `halo.pack`, `halo.transfer`, `halo.unpack` | Building, exchanging and consuming selected halo buffers |
 | `exchange.post`, `exchange.interior`, `exchange.wait` | Posting all-to-all, running overlapped work and finishing the future |
 | `maximum` | Componentwise all-reduce through completion |
+| `radiation.advance`, `radiation.interior`, `radiation.faces`, `radiation.source` | Adaptive moment transport, owned interiors, interface fluxes and scattering with state checks |
+| `radiation.coupled`, `radiation.exchange` | Full local gas and M1 step and each nonzero implicit exchange |
+| `radiation.volume`, `radiation.volume_interior`, `radiation.volume_faces`, `radiation.volume_source` | Cartesian moment trial, interiors, interfaces and boundary or material update including checks |
+| `radiation.moments`, `radiation.diffusion` | Owner-local slab moment and diffusion steps |
+| `particles.route`, `particles.receive`, `particles.reduce`, `particles.kick` | Preparing migration, consuming arrivals, reducing forces and drift work, and final kick |
+| `particles.pack`, `particles.deposit`, `particles.sample`, `particles.unpack` | Slab queries, mass deposition, force sampling and consuming replies |
+
+The following phases use the `octoII` prefix directly. I/O timers include
+validation and any work required to publish the file in the measured call.
+
+| Phase | Measured interval |
+| --- | --- |
+| `radiation.scattering`, `radiation.gray`, `radiation.multigroup` | DG scattering, gray gas exchange and multigroup steps. Scattering includes the slab moment solvers |
+| `particles.advance`, `particles.solve`, `particles.pairs` | Standalone evolution step, field update and optional short-range pair correction |
+| `particles.deposit`, `particles.balance`, `particles.drift`, `particles.kick` | Local density assignment, force balance, kick-drift and final kick. The fused balance includes the kick |
+| `io.grid.read`, `io.grid.write`, `io.grid.silo` | Uniform DG checkpoint transfer and Silo grid output |
+| `io.amr.read`, `io.amr.write`, `io.amr.silo` | AMR checkpoint load, save and Silo output |
+| `io.coupled.read`, `io.coupled.write` | Joint gas and radiation restart or save |
+| `io.particles.read`, `io.particles.write`, `io.particles.publish` | One particle block read or append, and final close and publication |
+| `actions.check_amr_apex` | APEX test worker on the executing locality |
 
 With overlap enabled, the derivative or predictor can defer interior work
 to `exchange.interior`. The entire callback lies inside `halo.transfer`.
@@ -66,6 +90,12 @@ communication. The existing `OCTOII_AMR_PROFILE` summary remains independent.
 `octoII.amr.patch_worker` identifies each additional HPX task draining
 the patch queue. The caller also drains work inside the enclosing phase.
 No extra HPX tasks, transfers, reductions or barriers are added for profiling.
+
+Use a stable [HPX action name](https://docs.hpx.dev/branches/master/html/manual/profiling_and_tracing.html#naming-your-tasks)
+visible in APEX. If the registered name is insufficient, place
+`OCTOII_APEX_SCOPE(actionTime, "actions.example")` in the action body
+and verify the resulting counter. Keep file paths and particle identifiers
+out of the label. Preserve action registration names and wire formats.
 
 For overhead comparisons, use identical HPX builds, flags, problem sizes
 and worker placements. Compare a default build (`OCTOII_WITH_APEX=OFF`)

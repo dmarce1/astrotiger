@@ -41,7 +41,49 @@ struct Mesh {
     std::vector<unsigned char> axes, borderAxes;
     double dx;
 
-    Mesh(Layout const &layout, int width, double length, bool distributed, Boundary bc) {
+    // A single unrefined cube visits every parent in row-major order.
+    // Keep the same first-seen face order as Level::aggregate so the
+    // restriction sums and the CUDA row walks remain identical.
+    static Level aggregateCube(Level &fine) {
+        Index const width = fine.n - 1;
+        Index const m = (width + 1) / 2;
+        Level next(m, std::size_t(m) * m * m);
+        fine.parent.reserve(fine.rows);
+        for (Index i = 0; i < width; ++i)
+            for (Index j = 0; j < width; ++j) {
+                Index const start = (i / 2 * m + j / 2) * m;
+                for (Index k = 0; k < width; ++k)
+                    fine.parent.push_back(start + k / 2);
+            }
+
+        // A surviving edge spans one stride or wraps by (m-1) strides.
+        // Key each by its positive-axis origin. At m=2 both directions
+        // join the same pair, which must share one coarse conductance.
+        std::vector<std::array<Index, 3>> ids(next.rows, {absent, absent, absent});
+        next.edges.reserve(3 * next.rows);
+        fine.coarseFace.reserve(fine.edges.size());
+        for (auto const &edge : fine.edges) {
+            Index const a = std::min(fine.parent[edge.a], fine.parent[edge.b]);
+            Index const b = std::max(fine.parent[edge.a], fine.parent[edge.b]);
+            if (a == b) {
+                fine.coarseFace.push_back(absent);
+                continue;
+            }
+            Index const gap = b - a;
+            unsigned const axis = gap < m ? 0 : gap < m * m ? 1 : 2;
+            Index const stride = axis == 0 ? 1 : axis == 1 ? m : m * m;
+            auto &id = ids[gap == stride ? a : b][axis];
+            if (id == absent) {
+                id = static_cast<Index>(next.edges.size());
+                next.edges.push_back({a, b});
+            }
+            fine.coarseFace.push_back(id);
+        }
+        return next;
+    }
+
+    Mesh(Layout const &layout, int width, double length, bool distributed, Options const &opts) {
+        auto const bc = opts.boundary;
         int depth = 0;
         for (auto const &patch : layout)
             depth = std::max(depth, patch.level);
@@ -61,23 +103,29 @@ struct Mesh {
 
         // Packed owner-local indices followed by deduplicated ghost slots.
         std::vector<Index> offset(layout.size());
+        // A validated level-zero singleton covers the whole domain. It needs
+        // neither a point list nor sparse lookup tables during CUDA setup.
+        bool const cube = opts.cuda && !distributed && !depth && layout.size() == 1;
+        std::size_t owned = 0;
         std::vector<Point> points;
         for (std::size_t p = 0; p < layout.size(); ++p) {
             if (owner[p] != me)
                 continue;
             auto const &[level, box] = layout[p];
             int const h = amr::refinementPower(depth - level);
-            offset[p] = checked(points.size());
-            checked(points.size() + box.volume());
+            offset[p] = static_cast<Index>(owned);
+            owned = checked(owned + box.volume());
+            if (cube)
+                continue;
             forEach(box, [&](Point x) {
                 for (int &i : x)
                     i *= h;
                 points.push_back(x);
             });
         }
-        auto &fine = levels.emplace_back(finest, points.size());
-        fine.edges.reserve(3 * points.size());
-        axes.reserve(3 * points.size());
+        auto &fine = levels.emplace_back(finest, owned);
+        fine.edges.reserve(3 * owned);
+        axes.reserve(3 * owned);
         for (std::size_t p = 0; p < layout.size(); ++p) {
             if (owner[p] != me)
                 continue;
@@ -114,7 +162,7 @@ struct Mesh {
             if (sent[rank].insert(i).second)
                 peers[rank].send.push_back(i);
             auto const key = (std::uint64_t(b.patch) << 32) | unsigned(b.index);
-            auto const [it, fresh] = ghosts.try_emplace(key, checked(points.size() + ghosts.size()));
+            auto const [it, fresh] = ghosts.try_emplace(key, checked(owned + ghosts.size()));
             if (fresh)
                 peers[rank].receive.push_back(it->second);
             boundary.push_back({i, it->second});
@@ -122,15 +170,20 @@ struct Mesh {
         }
         // Wait for the deduplicated ghost count. Growing a full owner array
         // for a single remote slot can otherwise double its allocation.
-        side.reserve(points.size() + ghosts.size());
+        side.reserve(owned + ghosts.size());
         for (std::size_t p = 0; p < layout.size(); ++p) {
             if (owner[p] == me)
                 side.insert(side.end(), layout[p].box.volume(),
                     Width(amr::refinementPower(depth - layout[p].level)));
         }
-        side.resize(points.size() + ghosts.size());
+        side.resize(owned + ghosts.size());
         for (auto const &[key, slot] : ghosts)
             side[slot] = Width(amr::refinementPower(depth - layout[key >> 32].level));
+        if (cube) {
+            while (levels.back().n != 2)
+                levels.push_back(aggregateCube(levels.back()));
+            return;
+        }
         while (levels.back().n != 2) {
             int const ratio = depth-- > 0 ? amr::refinementRatio() : 2;
             levels.push_back(levels.back().aggregate(points, ratio));
@@ -196,7 +249,7 @@ struct Composite::Impl : detail::Mesh {
     std::vector<detail::Gradient> gradient;
 
     Impl(Layout const &layout, int width, double length, bool distributed, Options opts)
-      : Mesh(layout, width, length, distributed, opts.boundary)
+      : Mesh(layout, width, length, distributed, opts)
       , options(opts)
       , cells(levels.front().rows)
       , x(opts.cuda ? 0 : side.size())
