@@ -136,7 +136,7 @@ bool processOptions(int argc, char* argv[]) {
         ("run.problem", withDefault(opts.run.problem), "problem name (see --run.listProblems)")
         ("run.mode", po::value(&opts.run.mode),
             "hydro (newtonian, srhd), MMS (hydro, radiation, coupled) or "
-            "gravity (multipole, james, periodic, driven), dark matter (sphere, wave, 2lpt) or "
+            "gravity (multipole, james, periodic, driven), dark matter (sphere, wave, 2lpt, AMR-only boosted_wave) or "
             "SCF (single, binary), or a benchmark variant (see benchmark/)")
         ("run.finalTime", po::value(&opts.run.finalTime), "override the problem end time");
 
@@ -147,7 +147,7 @@ bool processOptions(int argc, char* argv[]) {
         ("burn.maxEnergyFraction", withDefault(opts.burn.maxEnergyFraction),
             "maximum fractional heating or cooling per step, shared by the two half burns")
         ("burn.density", withDefault(opts.burn.density), "nuclear_burn density in g/cm^3")
-        ("burn.temperature", withDefault(opts.burn.temperature), "nuclear_burn temperature in K")
+        ("burn.temperature", withDefault(opts.burn.temperature), "nuclear_burn base temperature in K")
         ("burn.fuel", withDefault(opts.burn.fuel), "isotope or mixture such as {{0.5,C-12},{0.5,O-16}}");
 #endif
     std::string abelModel = "modern";
@@ -172,7 +172,8 @@ bool processOptions(int argc, char* argv[]) {
     grid.add_options()    //
         ("grid.cellsPerAxis", po::value(&opts.grid.cellsPerAxis), "override the problem grid width")
         ("grid.order", po::value(&opts.grid.order),
-            "DG order (MMS, multigroup, gray M2-M4 use 1-4) or gravity (2 or 4, also 6 for FFT/P3M)")
+            "DG order (uniform MMS, multigroup, gray M2-M4 use 1-4) or gravity (2 or 4, also 6 for FFT/P3M). "
+            "Fixed AMR benchmarks use 1 for MMS and nuclear burn, 2 for static gravity and dark matter")
         ("grid.boxLength", withDefault(opts.grid.boxLength), "domain length in code units")
         ("grid.omega.x", withDefault(opts.grid.omega.x), "3D AMR x angular velocity (rad per clock unit)")
         ("grid.omega.y", withDefault(opts.grid.omega.y), "3D AMR y angular velocity (rad per clock unit)")
@@ -211,7 +212,7 @@ bool processOptions(int argc, char* argv[]) {
         ("amr.blockSize", withDefault(opts.amr.blockSize), "cells per axis in an octree leaf")
         ("amr.levels", withDefault(opts.amr.levels), "maximum number of refinements")
         ("amr.ratio", withDefault(opts.amr.ratio), "integer refinement factor per axis and subcycled level")
-        ("amr.threshold", withDefault(opts.amr.threshold), "relative density or energy jump or shadow discrepancy to refine")
+        ("amr.threshold", withDefault(opts.amr.threshold), "refinement threshold for jumps, shadow discrepancies or benchmark profiles")
         ("amr.shadow", withDefault(opts.amr.shadow), "tag periodic Euler patches using an independently evolved r:1 shadow")
         ("amr.radiationCellsPerAxis", po::value<int>(&opts.amr.radiationCellsPerAxis),
             "radiation_hydro_3d radiation base width (default grid.cellsPerAxis)")
@@ -863,6 +864,13 @@ bool processOptions(int argc, char* argv[]) {
         }
     }
     configureAmrTime(opts, values, fld);
+    // Fixed benchmark meshes have no checkpoint writer. Reject explicit requests at dispatch.
+    if (opts.amr.levels > 0 && values["checkpoint.interval"].defaulted() &&
+        (benchmark == "gravity" || benchmark == "binary_potential" || benchmark == "gravity_prism" ||
+         benchmark == "maclaurin_spheroid" || benchmark == "dark_matter" || benchmark == "mms" ||
+         benchmark == "mms_hydro" || benchmark == "mms_radiation" || benchmark == "mms_coupled" ||
+         benchmark == "nuclear_burn"))
+        opts.checkpoint.interval = 0;
     if (opts.checkpoint.interval < 0) {
         throw std::invalid_argument("--checkpoint.interval must be nonnegative");
     }
@@ -884,7 +892,8 @@ bool processOptions(int argc, char* argv[]) {
     if (values.count("grid.order") && opts.grid.order <= 0) {
         throw std::invalid_argument("--grid.order must be positive");
     }
-    if (benchmark == "dark_matter" && opts.run.mode == "wave" &&
+    if (benchmark == "dark_matter" &&
+        (opts.run.mode == "wave" || (opts.amr.levels > 0 && opts.run.mode == "boosted_wave")) &&
         values["initial.particleCount"].defaulted()) {
         opts.initial.particleCount = 32 * 32 * 32;
     }

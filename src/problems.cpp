@@ -1,5 +1,4 @@
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstdio>
 #include <iomanip>
@@ -9,6 +8,7 @@
 #include <string>
 #include <string_view>
 
+#include "amr_benchmark_options.hpp"
 #include "amr_collectives.hpp"
 #include "amr_corner_fv.hpp"
 #include "amr_gravity.hpp"
@@ -22,14 +22,9 @@
 #include "grrad_case.hpp"
 #include "grrad_run.hpp"
 #include "kerr_schild.hpp"
-#ifdef OCTOII_BUILD_MMS
-#include "mms_study.hpp"
-#endif
-#ifdef OCTOII_NUCLEAR
-#include "nuclear.hpp"
-#endif
 #include "linear_gr.hpp"
 #include "nodal_run.hpp"
+#include "optional_problem_drivers.hpp"
 #include "options.hpp"
 #include "problem_catalog.hpp"
 #include "problems.hpp"
@@ -40,30 +35,6 @@
 namespace problems {
 namespace {
 
-#ifdef OCTOII_BUILD_MMS
-    template <mms::Mode mode>
-    void runMms(Run const& run) {
-        constexpr std::array solvers{&mms::run<1>, &mms::run<2>, &mms::run<3>, &mms::run<4>};
-        if (run.order > 4 || (run.width != 8 && run.width != 16 && run.width != 32)) {
-            throw std::invalid_argument(
-                "MMS requires grid.order 1-4 and grid.cellsPerAxis 8, 16 or 32");
-        }
-        auto const integrator =
-            run.integrator == "ader" ? mms::Integrator::ader : mms::Integrator::rk;
-        auto const result =
-            solvers[run.order - 1](mms::Profile{}, mode, run.width, run.finalTime, integrator, 0.8);
-        double error = 0, reference = 0;
-        for (int f = 0; f < 9; ++f) {
-            error = std::hypot(error, result.norms.l2[f]);
-            reference = std::hypot(reference, result.norms.referenceL2[f]);
-        }
-        if (!(reference > 0 && std::isfinite(error) && std::isfinite(reference))) {
-            throw std::runtime_error("Invalid MMS norms");
-        }
-        std::printf("steps=%d relative_l2=%.17g\n", result.steps, error / reference);
-    }
-#endif
-
     struct Problem {
         char const* name;
         double finalTime;
@@ -72,22 +43,6 @@ namespace {
         char const* description;
         bool supportsSRHD = false;
     };
-
-#ifdef OCTOII_NUCLEAR
-    void runNuclearBurn(Run const& run) {
-        auto const& initial = getOptions().burn;
-        auto x = nuclear::fuel(chemistry::Composition::parse(initial.fuel));
-        auto const result =
-            nuclear::Network{}.burn(initial.density, initial.temperature, run.finalTime, x);
-        std::printf("network=%s density=%.17g temperature=%.17g delta_e=%.17g Ye=%.17g\n",
-            nuclear::name.data(), initial.density, result.temperature, result.specificHeatRelease,
-            result.electronFraction);
-        auto const& nuclei = nuclear::isotopes();
-        for (std::size_t i = 0; i < nuclei.size(); ++i) {
-            std::printf("Z=%u A=%u X=%.17g\n", nuclei[i].Z, nuclei[i].A, x[i]);
-        }
-    }
-#endif
 
     constexpr Problem catalog[] = {
 #ifdef OCTOII_NUCLEAR
@@ -321,7 +276,7 @@ namespace {
     // particular choice of method, refinement or backend runs on two sites.
     enum class Route {
         none, patches, nohWall, nohCorner, leblanc, airTube, acoustic, fixedHydro, fixedMHD,
-        periodicDG, radiationFV, diffusionDG, fld, mcfld, uniform
+        periodicDG, radiationFV, diffusionDG, fixedBenchmark, fld, mcfld, uniform
     };
 
     struct Capability {
@@ -335,7 +290,8 @@ namespace {
             return route == Route::patches || route == Route::periodicDG || noh() ||
                 route == Route::leblanc || route == Route::airTube || route == Route::acoustic ||
                 route == Route::fixedHydro || route == Route::fixedMHD || route == Route::radiationFV ||
-                route == Route::diffusionDG || route == Route::fld || route == Route::mcfld;
+                route == Route::diffusionDG || route == Route::fixedBenchmark ||
+                route == Route::fld || route == Route::mcfld;
         }
     };
 
@@ -349,6 +305,9 @@ namespace {
         "james",
 #endif
     };
+
+    constexpr Route staticRoute = detail::staticGravityEnabled ? Route::fixedBenchmark : Route::none;
+    constexpr Capability staticGravity{"runGravity", gravityModes, staticRoute};
 
     bool campaign(Problem const &p) {
         return p.solve == runPeriodicRadiation || p.solve == runEnsman ||
@@ -377,6 +336,8 @@ namespace {
         if (p.solve == runLiteratureGravity) {
             if (detail::gravityPatches(name))
                 return {"runLiteratureGravity", {}, Route::patches};
+            if (detail::staticGravityCase(name))
+                return {"runLiteratureGravity", isolatedModes, staticRoute};
             if (name == "synchronized_binary")
                 return {"runLiteratureGravity", detail::binary};
             return {"runLiteratureGravity", p.finalTime == 0 ? Modes(isolatedModes) : Modes{}};
@@ -430,9 +391,9 @@ namespace {
         if (p.solve == runGrRad)
             return {"runGrRad", detail::grrad, Route::uniform};
         if (name.starts_with("mms_"))
-            return {"runMms"};
+            return {"runMms", {}, Route::fixedBenchmark};
         if (name == "nuclear_burn")
-            return {"runNuclearBurn"};
+            return {"runNuclearBurn", {}, detail::parcelEnabled ? Route::fixedBenchmark : Route::none};
         // Drivers without an explicit mode or distributed AMR entry point.
 #define LOCAL_DRIVER(fn) if (p.solve == fn) return {#fn}
         if (p.solve == runEnsman)
@@ -563,9 +524,9 @@ void printCatalog() {
         separator = ",";
     }
     out << R"(}}},"problems":[)";
-    writeRecord("dark_matter", {"runDarkMatter", detail::particles}, {32, 2});
+    writeRecord("dark_matter", {"runDarkMatter", detail::particleModes, Route::fixedBenchmark}, {32, 2});
     out << ',';
-    writeRecord("gravity", {"runGravity", gravityModes}, {32, 2});
+    writeRecord("gravity", staticGravity, {32, 2});
     out << ',';
     writeRecord("scf", {"runScf", detail::stellar}, {32, 4});
     for (auto const &p : catalog) {
@@ -627,6 +588,9 @@ void run(Options const& options) {
         name += "_" + (options.run.mode.empty() ?
             std::string(options.hydro.integrator == "ader" ? "hydro" : "coupled") : options.run.mode);
     }
+    bool const requestedMesh = options.amr.levels > 0 || options.amr.layout == "octree";
+    if (requestedMesh)
+        detail::checkBenchmarkBuild(name);
     bool const cosmology = name == "cosmology_3d";
     bool const volume = name == "sod_3d" || name == "sedov_3d" || cosmology;
     if (options.grid.omega.rotating() && (!volume || options.grid.boxLength != 1)) {
@@ -643,7 +607,10 @@ void run(Options const& options) {
         if (options.gravity.darkMatter) {
             throw std::invalid_argument("gravity.darkMatter requires an AMR gas problem");
         }
-        detail::checkMode(name, options.run.mode, detail::particles);
+        if (requestedMesh)
+            detail::checkBenchmark(name, options);
+        else
+            detail::checkMode(name, options.run.mode, detail::particles);
         runDarkMatter(options);
         return;
     }
@@ -657,7 +624,7 @@ void run(Options const& options) {
             "grid.scale requires ideal-gas Euler AMR on the unit cube without self-gravity");
     }
     auto const *problem = findProblem(name);
-    auto const cap = problem ? describe(*problem, name) : Capability{};
+    auto const cap = problem ? describe(*problem, name) : name == "gravity" ? staticGravity : Capability{};
     bool const fixedMhdCase = cap.route == Route::fixedMHD;
     bool const fvMHD = detail::finiteVolumeMHD(name);
     bool const mhd = problem && problem->solve == runMHD;
@@ -665,8 +632,8 @@ void run(Options const& options) {
         (options.hydro.magneticDiffusivity > 0 || (name != "alfven_wave" && name != "orszag_tang"));
     bool const coupled = name == "radiation_hydro_3d";
     // MCFLD has its own cell-centered octree and composite diffusion solve.
-    bool const adaptive = name != "mcfld" && (coupled || patchMHD || volume ||
-        options.amr.levels > 0 || options.amr.layout == "octree");
+    bool const adaptive = name != "mcfld" && (coupled || patchMHD || volume || requestedMesh);
+    bool const fixedBenchmark = adaptive && cap.route == Route::fixedBenchmark;
     bool const relativisticGas = name.starts_with("grhd_") || name.starts_with("grmhd_");
     bool const puncture = name == "schwarzschild_puncture";
     bool const blackHole = name == "schwarzschild" || name == "kerr" || puncture;
@@ -708,7 +675,7 @@ void run(Options const& options) {
     bool const boundaryFV = noh || leblanc || airTube || acoustic;
     bool const fixedHydro = adaptive && cap.route == Route::fixedHydro;
     bool const fixedMHD = adaptive && fixedMhdCase;
-    bool const distributedSolver = boundaryFV || fixedHydro || fixedMHD || periodicDG || radiationFV ||
+    bool const distributedSolver = boundaryFV || fixedHydro || fixedMHD || periodicDG || radiationFV || fixedBenchmark ||
         cap.route == Route::fld || cap.route == Route::mcfld ||
         cap.route == Route::uniform || (adaptive && (cap.route == Route::patches || cap.route == Route::diffusionDG)) ||
         (name == "gravity" && (options.gravity.solver == gravity::Method::fft ||
@@ -724,7 +691,9 @@ void run(Options const& options) {
         throw std::invalid_argument(
             "Distributed AMR requires a patch problem and at least two HPX localities");
     }
-    if (gravity) {
+    if (fixedBenchmark) {
+        detail::checkBenchmark(name, options);
+    } else if (gravity) {
         bool const helmholtz = options.hydro.eos == "helmholtz" && volume && !cosmology;
         if ((!volume && !(adaptive && gravityProblem)) || (!helmholtz && options.hydro.eos != "ideal") ||
             options.grid.omega.rotating() || (cosmology ? options.run.mode != "2lpt" :
@@ -838,9 +807,10 @@ void run(Options const& options) {
             throw std::invalid_argument("SRHD requires 1 < hydro.gamma <= 2");
         }
         auto const selected = pn ? std::string_view(name) : key;
-        int const defaultOrder = radiationFV || fixedMHD ? 1 : (gravity || periodicDG) ? kHydro.order : p.mesh.order;
+        Mesh const mesh = fixedBenchmark ? detail::benchmarkMesh(name) : p.mesh;
+        int const defaultOrder = radiationFV || fixedMHD ? 1 : (gravity || periodicDG) ? kHydro.order : mesh.order;
         Run const request{selected, options.run.finalTime ? options.run.finalTime : p.finalTime,
-            options.grid.cellsPerAxis ? options.grid.cellsPerAxis : p.mesh.width,
+            options.grid.cellsPerAxis ? options.grid.cellsPerAxis : mesh.width,
             options.grid.order ? options.grid.order : (useNodal ? kNodalOrder : defaultOrder),
             options.output.enabled, options.output.interval,
             options.checkpoint.restart, options.checkpoint.interval, srhd,
