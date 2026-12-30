@@ -18,6 +18,8 @@
 #include "benchmark_slab.hpp"
 #include "constants.hpp"
 #include "ensman.hpp"
+#include "ensman_hydro.hpp"
+#include "ensman_shell.hpp"
 #include "euler_state.hpp"
 #include "m2_transport.hpp"
 #include "m3_transport.hpp"
@@ -61,13 +63,13 @@ namespace {
     }
 
     template <int order>
-    void evolve(Run const& run, Case problem) {
+    void evolve(Run const& run, Case problem, double coolingFraction = kCoolingAbsorption) {
         int const n = run.width;
         bool const shock = problem == Case::subcritical || problem == Case::supercritical;
         bool const moving = shock || problem == Case::blast;
         bool const bulb = problem == Case::equilibrium;
         bool const thermal = problem == Case::heating || problem == Case::cooling;
-        double const absorption = problem == Case::heating ? 1e-5 : (bulb ? 0 : 1e-7);
+        double const absorption = problem == Case::heating ? 1e-5 : (bulb ? 0 : coolingFraction);
         Scale const scale(bulb);
         double const dx = length(problem) * scale.distance / n;
         double const ratio = getOptions().radiation.clightRsla;
@@ -261,6 +263,37 @@ void runPressureTubeAmr(Run const& run) {
 }
 
 void runEnsman(Run const& run) {
+    using namespace ensman_paper;
+    auto const name = run.name;
+    bool const uniformSphere = name.starts_with("ensman_heating_m") || name.starts_with("ensman_cooling_m");
+    if (name.starts_with("ensman_") && !uniformSphere) {
+        if (run.width < 4 || run.width > 1000000 || run.order != 1 ||
+            getOptions().amr.levels || getOptions().amr.layout == "octree" ||
+            getOptions().radiation.clightRsla != 1)
+            throw std::invalid_argument("Ensman paper tests require a single mesh, FV1 and physical c");
+        if (name == "ensman_collapse") return collapse(run);
+        if (name.starts_with("ensman_sedov_") || name.starts_with("ensman_blowoff_") ||
+            name == "ensman_sound_sphere")
+            return ensman_paper::hydro(run);
+        if (name.starts_with("ensman_subcritical_") || name.starts_with("ensman_supercritical_") ||
+            name.starts_with("ensman_blast_")) {
+            if (name.ends_with("_adiabatic")) return shell::evolve<0>(run);
+            if (name.ends_with("_1t")) return shell::evolve<-1>(run);
+            if (name.ends_with("_2t")) return shell::evolve<-2>(run);
+            if (name.ends_with("_m1")) return shell::evolve<1>(run);
+            if (name.ends_with("_m2")) return shell::evolve<2>(run);
+            if (name.ends_with("_m3")) return shell::evolve<3>(run);
+        }
+        bool const heating = name.starts_with("ensman_heating_");
+        double const fraction = heating ? 1.e-5 : name.contains("scattering") ? 0. :
+            name.contains("k6") ? 1.e-6 : name.contains("k7") ? 1.e-7 : 1.;
+        if (name.contains("_1t") || name.contains("_2t"))
+            return diffusion(run, heating, name.ends_with("_1t"), fraction);
+        if (name.ends_with("_m1")) return evolve<1>(run, Case::cooling, fraction);
+        if (name.ends_with("_m2")) return evolve<2>(run, Case::cooling, fraction);
+        if (name.ends_with("_m3")) return evolve<3>(run, Case::cooling, fraction);
+        throw std::invalid_argument("Unknown Ensman paper benchmark");
+    }
     auto const problem = select(run.name);
     if (problem == ensman::Case::blast &&
         (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree")) {
