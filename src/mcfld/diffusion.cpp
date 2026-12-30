@@ -7,6 +7,7 @@
 
 #include "distribution.hpp"
 #include "mcfld/simd.hpp"
+#include "p1_interface.hpp"
 #include "radiation_detail.hpp"
 
 namespace mcfld {
@@ -188,7 +189,7 @@ namespace {
 
 void Radiation::diffuseSubcell(Grid& grid, Time dt, std::vector<double> const& fleck,
     std::vector<EnergyDensity> const& emission, std::vector<EnergyDensity> const& incomingMoment,
-    Diagnostics& diagnostics, double implicitness, RadiationClock clock) {
+    Diagnostics& diagnostics, double implicitness, RadiationClock clock, P1Currents* currents) {
     diagnostics.linearIterations = 0;
     diagnostics.linearResidual = 0.0;
     size_t const count = grid.size();
@@ -238,7 +239,7 @@ void Radiation::diffuseSubcell(Grid& grid, Time dt, std::vector<double> const& f
                 auto const coefficients =
                     moving_interface::coefficients(frameVelocity_[cell], config_.lightSpeed,
                         face.opticalDepth / face.distance, 2.0 * face.distance, face.normal);
-                if (face.other >= 0 &&
+                if (!currents && face.other >= 0 &&
                     !(coefficients.acceptance >= 0.0 && coefficients.acceptance <= 1.0)) {
                     throw RetryRadiationStep("iterated cut-cell leakage is not admissible");
                 }
@@ -267,7 +268,12 @@ void Radiation::diffuseSubcell(Grid& grid, Time dt, std::vector<double> const& f
             auto const coefficients =
                 moving_interface::coefficients(frameVelocity_[cell], config_.lightSpeed,
                     face.opticalDepth / face.distance, 2.0 * face.distance, face.normal);
-            Energy const energy = dt * face.area * coefficients.leakage * grid.radiation[cell];
+            Energy const leakage = dt * face.area * coefficients.leakage * grid.radiation[cell];
+            Energy incident{};
+            double arrival = 0.;
+            Energy const energy = currents && face.other >= 0 ?
+                currents->outgoing(P1Currents::cut(cell, faceIndex), leakage,
+                    coefficients.acceptance, incident, arrival) : leakage;
             if (face.other < 0) {
                 auto const escaped = radiation_frame::toLab(energy *
                         radiation_frame::lorentzFactor(frameVelocity_[cell], config_.lightSpeed),
@@ -283,6 +289,10 @@ void Radiation::diffuseSubcell(Grid& grid, Time dt, std::vector<double> const& f
             if (!(energy > Energy{})) {
                 continue;
             }
+            P1Emission const angular = currents ?
+                P1Emission(cell, energy, incident, leakage, arrival, frameVelocity_[cell],
+                    config_.lightSpeed, face.normal) :
+                P1Emission{};
             checkBatch(packets_);
             diagnostics.diffusionToMc += energy;
             Energy remainingEnergy = energy;
@@ -308,7 +318,7 @@ void Radiation::diffuseSubcell(Grid& grid, Time dt, std::vector<double> const& f
                 placeStreaming(packet, grid);
                 auto const emitted = radiation_frame::toLab(packet.energy *
                         radiation_frame::lorentzFactor(frameVelocity_[cell], config_.lightSpeed),
-                    sampleInterfaceDirection(
+                    angular.sample(
                         frameVelocity_[cell], config_.lightSpeed, face.normal, packet.randomState),
                     frameVelocity_[cell], config_.lightSpeed);
                 exchange(grid, config_, cell, frameVelocity_[cell], packet.energy - emitted.energy,
@@ -316,7 +326,7 @@ void Radiation::diffuseSubcell(Grid& grid, Time dt, std::vector<double> const& f
                     diagnostics);
                 packet.energy = emitted.energy;
                 packet.direction = emitted.direction;
-                packet.remaining = dt * uniform(packet.randomState);
+                packet.remaining = dt * angular.remaining(uniform(packet.randomState));
                 packets_.push_back(packet);
             }
         }
@@ -325,9 +335,10 @@ void Radiation::diffuseSubcell(Grid& grid, Time dt, std::vector<double> const& f
 
 void Radiation::diffuse(Grid& grid, Time dt, std::vector<double> const& fleck,
     std::vector<EnergyDensity> const& emission, std::vector<EnergyDensity> const& incomingMoment,
-    Diagnostics& diagnostics, double implicitness, RadiationClock clock) {
+    Diagnostics& diagnostics, double implicitness, RadiationClock clock, P1Currents* currents) {
     if (config_.subcellInterface) {
-        diffuseSubcell(grid, dt, fleck, emission, incomingMoment, diagnostics, implicitness, clock);
+        diffuseSubcell(grid, dt, fleck, emission, incomingMoment, diagnostics, implicitness, clock,
+            currents);
         return;
     }
     diagnostics.linearIterations = 0;
@@ -502,13 +513,16 @@ void Radiation::diffuse(Grid& grid, Time dt, std::vector<double> const& fleck,
                     if (other < 0 && config_.boundary != Boundary::outflow) {
                         continue;
                     }
-                    Energy const energy = dt * grid.cellVolume(cell) / grid.spacing(cell)[axis] /
-                        double(neighbors.size()) *
-                        moving_interface::coefficients(frameVelocity_[cell], config_.lightSpeed,
-                            halfCellSigma(grid, config_, cell, axis, side),
-                            grid.spacing(cell)[axis], axis, side)
-                            .leakage *
-                        x[cell];
+                    auto const coefficients = moving_interface::coefficients(frameVelocity_[cell],
+                        config_.lightSpeed, halfCellSigma(grid, config_, cell, axis, side),
+                        grid.spacing(cell)[axis], axis, side);
+                    Energy const leakage = dt * grid.cellVolume(cell) / grid.spacing(cell)[axis] /
+                        double(neighbors.size()) * coefficients.leakage * x[cell];
+                    Energy incident{};
+                    double arrival = 0.;
+                    Energy const energy = currents && other >= 0 ?
+                        currents->outgoing(P1Currents::face(cell, axis, side, other), leakage,
+                            coefficients.acceptance, incident, arrival) : leakage;
                     if (other < 0) {
                         // Lorentz boosts are linear in photon four-momentum, so
                         // boosting the mean direction yields the exact mean recoil.
@@ -527,6 +541,11 @@ void Radiation::diffuse(Grid& grid, Time dt, std::vector<double> const& fleck,
                     if (energy <= Energy{}) {
                         continue;
                     }
+                    auto const normal = moving_interface::axisNormal(axis, side);
+                    P1Emission const angular = currents ?
+                        P1Emission(cell, energy, incident, leakage, arrival, frameVelocity_[cell],
+                            config_.lightSpeed, normal) :
+                        P1Emission{};
                     checkBatch(packets_);
                     diagnostics.diffusionToMc += energy;
                     auto const ijk = grid.coordinates(cell);
@@ -563,8 +582,8 @@ void Radiation::diffuse(Grid& grid, Time dt, std::vector<double> const& fleck,
                         auto const emitted = radiation_frame::toLab(packet.energy *
                                 radiation_frame::lorentzFactor(
                                     frameVelocity_[cell], config_.lightSpeed),
-                            sampleInterfaceDirection(frameVelocity_[cell], config_.lightSpeed, axis,
-                                side, packet.randomState),
+                            angular.sample(frameVelocity_[cell], config_.lightSpeed, normal,
+                                packet.randomState),
                             frameVelocity_[cell], config_.lightSpeed);
                         exchange(grid, config_, cell, frameVelocity_[cell],
                             packet.energy - emitted.energy,
@@ -572,7 +591,7 @@ void Radiation::diffuse(Grid& grid, Time dt, std::vector<double> const& fleck,
                             diagnostics);
                         packet.energy = emitted.energy;
                         packet.direction = emitted.direction;
-                        packet.remaining = dt * uniform(packet.randomState);
+                        packet.remaining = dt * angular.remaining(uniform(packet.randomState));
                         packets_.push_back(packet);
                     }
                 }

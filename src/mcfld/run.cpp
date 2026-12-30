@@ -58,6 +58,7 @@ namespace {
         c.seed = mc.seed;
         c.diffusionThreshold = mc.diffusionThreshold;
         c.subcellInterface = mc.subcellInterface;
+        c.p1Interface = mc.p1Interface;
         c.hydro = mc.hydro;
         c.initialVelocity[0] = make<Velocity>(mc.velocityX);
         if (mc.transport == "imc") {
@@ -127,10 +128,12 @@ void runMcfld(Run const& run) {
         throw std::invalid_argument("Invalid MCFLD duration");
     }
     bool const uniformHpx = options.amr.distributed && !c.amrLevels;
-    if (uniformHpx || c.subcellInterface) {
+    if (uniformHpx || c.subcellInterface || c.p1Interface) {
         // Enforce explicit device requests even in builds without CUDA.
         auto const *value = std::getenv("OCTOII_CUDA");
         std::string_view const request = value ? value : "";
+        if (c.p1Interface && (c.cuda || request == "1" || options.amr.distributed))
+            throw std::invalid_argument("MCFLD P1 packet conversion requires local CPU transport");
         if (c.subcellInterface && !c.amrLevels && (c.cuda || request == "1"))
             throw std::invalid_argument("MCFLD cut-cell reconstruction requires CPU transport");
         if (uniformHpx && (c.cuda || request == "1"))
@@ -147,7 +150,7 @@ void runMcfld(Run const& run) {
 #ifdef OCTOII_CUDA
     // Honor OctoII's common selection once per run. A regrid must
     // not change arithmetic backends partway through the trajectory.
-    if (!uniformHpx && !c.cuda && (!c.subcellInterface || c.amrLevels)) {
+    if (!uniformHpx && !c.p1Interface && !c.cuda && (!c.subcellInterface || c.amrLevels)) {
         c.cuda = astro_cuda::enabled(grid.size());
     }
 #endif

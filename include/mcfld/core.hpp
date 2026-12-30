@@ -23,6 +23,7 @@ enum class RadiationMode { hybrid, imc, diffusion };
 
 class Distribution;
 struct RadiationClock;
+struct P1Currents;
 
 struct Config {
     int nx = 16, ny = 8, nz = 8;
@@ -56,6 +57,7 @@ struct Config {
     std::shared_ptr<Distribution> distribution;
     double amrThreshold = 0.08;
     size_t maxCells = 524288;
+    bool p1Interface = false;    // Convert whole packets and emit the combined P1 half current.
     bool subcellInterface = false;    // Reconstruct planar diffusion/MC regions inside cells.
     double subcellMinStreamingFraction =
         0.0;    // Explicit geometric regularization; zero retains exact cuts.
@@ -227,26 +229,28 @@ private:
     void updateSource(Grid const& grid);
     void checkGrid(Grid const& grid) const;
     void checkBatch(std::vector<Packet> const& packets) const;
-    void classify(Grid& grid, Diagnostics* diagnostics = nullptr);
-    void classifySubcell(Grid& grid, Diagnostics* diagnostics, Grid const* oldMesh = nullptr);
+    void classify(Grid& grid, Diagnostics* diagnostics = nullptr,
+        std::span<size_t const> kinetic = {});
+    void classifySubcell(Grid& grid, Diagnostics* diagnostics, Grid const* oldMesh = nullptr,
+        std::span<size_t const> kinetic = {});
     void populateRegion(std::vector<Packet>& destination, Grid const& grid, size_t cell,
         cut_cell::Polyhedron const& region, Energy energy, Time duration, bool volumeSource,
         uint64_t salt) const;
     void diffuseSubcell(Grid& grid, Time dt, std::vector<double> const& fleck,
         std::vector<EnergyDensity> const& emission,
         std::vector<EnergyDensity> const& incomingMoment, Diagnostics& diagnostics,
-        double implicitness, RadiationClock clock);
+        double implicitness, RadiationClock clock, P1Currents* currents);
     void populateCell(std::vector<Packet>& destination, Grid const& grid, size_t cell,
         Energy energy, Time duration, bool volumeSource, uint64_t salt) const;
     void transport(Grid& grid, std::vector<Packet>& packets, Time dt,
         std::vector<double> const& fleck, std::vector<EnergyDensity>& incoming,
-        std::vector<EnergyDensity>& incomingMoment, Diagnostics& diagnostics);
+        std::vector<EnergyDensity>& incomingMoment, Diagnostics& diagnostics, P1Currents* currents);
     void diffuse(Grid& grid, Time dt, std::vector<double> const& fleck,
         std::vector<EnergyDensity> const& emission,
         std::vector<EnergyDensity> const& incomingMoment, Diagnostics& diagnostics,
-        double implicitness, RadiationClock clock);
+        double implicitness, RadiationClock clock, P1Currents* currents);
     void attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, double implicitness,
-        RadiationClock clock);
+        RadiationClock clock, std::span<size_t const> kinetic);
 };
 
 // Symmetric composition of SSP RK2 hydro and centered, coupled radiation.

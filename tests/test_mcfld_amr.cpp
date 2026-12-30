@@ -209,8 +209,10 @@ TEST(McfldAmr, VacuumRaysWrapBetweenLevelsInBothDirections) {
     EXPECT_NEAR(totalEnergy(grid).value(), 16., 2.e-12);
 }
 
-TEST(McfldAmr, CoarseLeakagePopulatesAllFineFaceQuadrants) {
-    auto const config = leafConfig(Boundary::reflecting);
+void checkCoarseLeakage(bool p1) {
+    auto config = leafConfig(Boundary::reflecting);
+    config.p1Interface = p1;
+    config.subcellInterface = p1;
     auto grid = refinedCorner(config);
     auto const source = grid.index(1, 0, 0);
     grid.radiation[source] = make<EnergyDensity>(1.);
@@ -244,9 +246,18 @@ TEST(McfldAmr, CoarseLeakagePopulatesAllFineFaceQuadrants) {
     EXPECT_NEAR(totalEnergy(grid).value(), 9., 2.e-12);
 }
 
-TEST(McfldAmr, CoarseRayDepositsOnceIntoSelectedFineLeaf) {
+TEST(McfldAmr, CoarseLeakagePopulatesAllFineFaceQuadrants) {
+    checkCoarseLeakage(false);
+}
+
+TEST(McfldAmr, P1SubcellLeakagePopulatesAllFineFaceQuadrants) {
+    checkCoarseLeakage(true);
+}
+
+void checkFineEndpoint(bool p1) {
     auto config = leafConfig(Boundary::reflecting);
     config.packetsPerCell = 1;
+    config.p1Interface = p1;
     config.seed = 137;    // First ray hits x=1 at (y,z) approximately (.721,.233).
     auto grid = refinedCorner(config);
     grid.radiation[grid.index(1, 0, 0)] = make<EnergyDensity>(1.);
@@ -266,13 +277,22 @@ TEST(McfldAmr, CoarseRayDepositsOnceIntoSelectedFineLeaf) {
     // Fine optical depth is six. An endpoint arrival has no time to
     // diffuse or leak, so only the selected fine cell can gain energy.
     double const accepted = 8. / (3. * 6. + 4.);
-    EXPECT_NEAR(diagnostics.mcToDiffusion.value(), accepted, 2.e-12);
-    EXPECT_NEAR(diagnostics.diffusionToMc.value(), 0., 2.e-12);
+    double const returned = p1 ? 1. - accepted : 0.;
+    EXPECT_NEAR(diagnostics.mcToDiffusion.value(), accepted + returned, 2.e-12);
+    EXPECT_NEAR(diagnostics.diffusionToMc.value(), returned, 2.e-12);
     auto const target = grid.mesh->locate({1, 1, 0}, 1);
     EXPECT_NEAR(.125 * grid.radiation[target].value(), accepted, 2.e-12);
     ASSERT_EQ(radiation.packets().size(), 1u);
     EXPECT_NEAR(radiation.packets().front().energy.value(), 1. - accepted, 2.e-12);
     EXPECT_NEAR(totalEnergy(grid).value(), 9., 2.e-12);
+}
+
+TEST(McfldAmr, CoarseRayDepositsOnceIntoSelectedFineLeaf) {
+    checkFineEndpoint(false);
+}
+
+TEST(McfldAmr, P1ReturnsThroughTheSelectedFineAperture) {
+    checkFineEndpoint(true);
 }
 
 }    // namespace

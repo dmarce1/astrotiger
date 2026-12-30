@@ -1,9 +1,11 @@
+#include <algorithm>
 #include <limits>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
 
+#include "p1_interface.hpp"
 #include "radiation_detail.hpp"
 #include "step_checks.hpp"
 
@@ -12,7 +14,7 @@ using namespace radiation_detail;
 constexpr int radiationSubdivisionLimit = 12;
 
 void Radiation::attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, double implicitness,
-    RadiationClock clock) {
+    RadiationClock clock, std::span<size_t const> kinetic) {
     updateMaterialOpacity(grid, config_);
     ++step_;
     frameVelocity_.resize(grid.size());
@@ -23,7 +25,7 @@ void Radiation::attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, doubl
     // Keep the representation fixed until all pending coarse operators
     // have integrated their share of the synchronization interval.
     if (clock.tick == 1) {
-        classify(grid, &diagnostics);
+        classify(grid, &diagnostics, kinetic);
     } else if (config_.subcellInterface) {
         // The planes are frozen for the cycle, but the previous tick
         // released its faces and the material extinction may have changed.
@@ -73,6 +75,9 @@ void Radiation::attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, doubl
     // Only gas and the intrinsic radiation field change within a failed
     // replay. All opacity, geometry and census storage can be reused.
     Grid trial = initial;
+    std::optional<P1Currents> p1;
+    if (config_.p1Interface && hasDiffusion) p1.emplace().backward = implicitness == 1.;
+    auto* currents = p1 ? &*p1 : nullptr;
     int linearWork = 0;
     for (int iteration = 0; iteration < config_.couplingIterations; ++iteration) {
         trial.gas = sourceGas;
@@ -131,15 +136,17 @@ void Radiation::attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, doubl
             }
         }
         if (hasDiffusion) {
-            diffuse(trial, dt, fleck, emission, moment, pass, implicitness, clock);
+            diffuse(trial, dt, fleck, emission, moment, pass, implicitness, clock, currents);
         }
         linearWork += pass.linearIterations;
         std::fill(incoming.begin(), incoming.end(), EnergyDensity{});
         std::fill(nextMoment.begin(), nextMoment.end(), EnergyDensity{});
-        transport(trial, packets_, dt, fleck, incoming, nextMoment, pass);
+        transport(trial, packets_, dt, fleck, incoming, nextMoment, pass, currents);
+        bool const facesConverged =
+            !p1 || p1->finish(trial, incoming, config_.couplingTolerance);
         // Backward Euler treats all accepted energy as an endpoint source.
         // Centered steps retain the actual arrival-time moment instead.
-        if (implicitness == 1.0) {
+        if (!p1 && implicitness == 1.0) {
             nextMoment = incoming;
         }
         decltype(EnergyDensity{} * EnergyDensity{}) change2{}, scale2{};
@@ -194,7 +201,7 @@ void Radiation::attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, doubl
                 for (int axis = 0; axis < 3; ++axis) {
                     nextFrame[cell][axis] += damping * correction[axis];
                 }
-                if (initial.diffusion[cell] && config_.subcellInterface) {
+                if (!p1 && initial.diffusion[cell] && config_.subcellInterface) {
                     for (auto const& face : faces_[cell]) {
                         if (face.coupled ||
                             (face.other < 0 && config_.boundary != Boundary::outflow)) {
@@ -209,7 +216,7 @@ void Radiation::attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, doubl
                                 "midpoint cut-cell interface is not admissible");
                         }
                     }
-                } else if (initial.diffusion[cell]) {
+                } else if (!p1 && initial.diffusion[cell]) {
                     for (int axis = 0; axis < 3; ++axis) {
                         for (int side : {-1, 1}) {
                             if (!bordersTransport(initial, cell, axis, side)) {
@@ -232,7 +239,7 @@ void Radiation::attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, doubl
         bool const momentConverged = !hasDiffusion ||
             sqrt(change2) <= config_.couplingTolerance *
                     std::max(sqrt(scale2), units::make<EnergyDensity>(1e-99));
-        if (momentConverged && frameConverged) {
+        if (facesConverged && momentConverged && frameConverged) {
             for (size_t cell = 0; cell < grid.size(); ++cell) {
                 if (trial.diffusion[cell]) {
                     // Use the moment actually used in the stage solve. This
@@ -436,23 +443,34 @@ void Radiation::step(Grid& grid, Time dt, Diagnostics& diagnostics) {
             };
             // Retry the entire synchronized interval. Splitting one tick in
             // isolation would double count or omit a pending coarse update.
+            std::vector<size_t> kinetic;
             auto cycle = [&](double alpha) {
                 int const ticks = 1 << finest;
                 Time const flight = duration / double(ticks);
                 if (!(flight > Time{}))
                     throw std::runtime_error("MCFLD flight interval underflow");
                 for (int tick = 1; tick <= ticks; ++tick)
-                    attemptStep(grid, flight, diagnostics, alpha, {tick, finest});
+                    attemptStep(grid, flight, diagnostics, alpha, {tick, finest}, kinetic);
             };
             try {
-                try {
-                    cycle(0.5);
-                } catch (StiffRadiationStep const&) {
-                    // An unresolved stiff relaxation can reverse under centering.
-                    restore();
-                    cycle(1.0);
+                double alpha = .5;
+                for (;;) {
+                    try {
+                        cycle(alpha);
+                        return;
+                    } catch (KineticFace const& bad) {
+                        // Classify again from the original state so the existing
+                        // conservative remap also handles the rejected fragment.
+                        restore();
+                        if (std::find(kinetic.begin(), kinetic.end(), bad.cell) != kinetic.end())
+                            throw std::logic_error("repeated P1 fallback on a packet cell");
+                        kinetic.push_back(bad.cell);
+                    } catch (StiffRadiationStep const&) {
+                        if (alpha == 1.) throw;
+                        restore();
+                        alpha = 1.;
+                    }
                 }
-                return;
             } catch (RetryRadiationStep const& error) {
                 restore();
                 if (depth >= radiationSubdivisionLimit || duration * 0.5 == Time{}) {
