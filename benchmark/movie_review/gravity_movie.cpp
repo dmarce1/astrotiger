@@ -49,7 +49,7 @@ void gravityFrame(auto const &sim, auto const &start, auto const &q, int step, d
     static std::ofstream table, radial;
     static std::vector<float> fields(3 * plane);
     static int split = 0;
-    static double transferred = 0, lost = 0;
+    static double transferred = 0, lost = 0, initialRight = 0;
     if (!step) {
         table.exceptions(std::ios::failbit | std::ios::badbit);
         table.open(name + ".csv");
@@ -73,7 +73,15 @@ void gravityFrame(auto const &sim, auto const &start, auto const &q, int step, d
           << ',' << q.mass << ',' << defect << ',' << budget.mass << ',' << budget.repair;
     if (sim.binary) {
         // The final midpoint sweep retains dt/dx times the signed numerical flux.
-        // Sum the faces separating the same two half-spaces as Evolution::measure.
+        // The movie measures a fixed face flux. Its control volumes must
+        // remain fixed even as the inferred stellar surfaces move.
+        double left = 0, right = 0;
+        for (std::size_t p = 0; p < split * plane; ++p)
+            left += sim.dv * sim.u[p][3];
+        for (std::size_t p = split * plane; p < sim.u.size(); ++p)
+            right += sim.dv * sim.u[p][3];
+        if (!step)
+            initialRight = right;
         if (step) {
             for (std::size_t p = (split - 1) * plane; p < split * plane; ++p)
                 transferred -= sim.dv * sim.transport[p][0];
@@ -81,13 +89,13 @@ void gravityFrame(auto const &sim, auto const &start, auto const &q, int step, d
                 if (item.p >= split * plane)
                     lost += item.mass;
         }
-        double const residual = q.starMass[1] - start.starMass[1] + lost + transferred;
+        double const residual = right - initialRight + lost + transferred;
         if (!(std::abs(residual) < 1.e-8))
             throw std::runtime_error("Donor half-space mass budget failed");
         double const angularError = q.angular() + budget.angular - start.angular() - budget.torque;
         table << ',' << frame.axis << ',' << frame.omega << ',' << frame.l1
-              << ',' << (split - n / 2) * sim.h << ',' << q.separation << ',' << q.starMass[0]
-              << ',' << q.starMass[1] << ',' << q.angular() << ',' << budget.torque
+              << ',' << (split - n / 2) * sim.h << ',' << q.separation << ',' << left
+              << ',' << right << ',' << q.angular() << ',' << budget.torque
               << ',' << angularError << ',' << transferred << ',' << lost << ',' << budget.angular
               << ',' << budget.work;
     } else {
