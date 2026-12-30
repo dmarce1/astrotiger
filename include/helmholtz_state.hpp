@@ -42,6 +42,7 @@ struct Thermal {
     double h2doPlusFraction, hd2oPlusFraction, d3oPlusFraction;
     double hcoPlusFraction, dcoPlusFraction, hocPlusFraction, docPlusFraction;    // Per oxygen nucleus
     double chFraction, cdFraction, chPlusFraction, cdPlusFraction;    // Per carbon nucleus
+    double ch2Fraction, chdFraction, cd2Fraction, ch2PlusFraction, chdPlusFraction, cd2PlusFraction;
 };
 
 // A zero result marks an inadmissible trial state for the RK retry and limiter.
@@ -110,6 +111,8 @@ struct HelmholtzState : std::array<T, dimensions + 2> {
             chargeTag -= 256;    // Formyl ions must also be enabled.
         if (h.sahaCarbonHydrides)
             chargeTag -= 512;    // Independent of the oxygen channels.
+        if (h.sahaMethylene)
+            chargeTag -= 1024;
         require("helmholtz_zbar", chargeTag);
         if (!h.sahaMixture.empty()) {
             require("helmholtz_saha_count", int(h.sahaMixture.size()));

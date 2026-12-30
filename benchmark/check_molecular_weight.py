@@ -27,6 +27,8 @@ OXYGEN_IONS = tuple(f"equilibrium_{label}_plus_fraction" for label in ("co", "oh
 D_OXYGEN_IONS = tuple(f"equilibrium_{label}_plus_fraction" for label in
                       ("od", "hdo", "d2o", "h2do", "hd2o", "d3o"))
 FORMYL = ("equilibrium_hco_plus_fraction", "equilibrium_dco_plus_fraction")
+METHYLENE = ("equilibrium_ch2_fraction", "equilibrium_chd_fraction", "equilibrium_cd2_fraction",
+             "equilibrium_ch2_plus_fraction", "equilibrium_chd_plus_fraction", "equilibrium_cd2_plus_fraction")
 CARBON = ("equilibrium_ch_fraction", "equilibrium_cd_fraction",
           "equilibrium_ch_plus_fraction", "equilibrium_cd_plus_fraction")
 ISOFORMYL = ("equilibrium_hoc_plus_fraction", "equilibrium_doc_plus_fraction")
@@ -337,7 +339,7 @@ def check_deuterium_ions(driver, root):
             np.testing.assert_array_equal(bound[total == 0], 0.)
 
 
-def check_hydrides(driver, root, partner):
+def check_hydrides(driver, root, partner, methylene=False):
     if partner == "He":
         flag, mass, charge, fields, tag = "sahaHeliumHydrides", 4.0026, 2, HYDRIDES, -10
     elif partner == "C":
@@ -349,6 +351,13 @@ def check_hydrides(driver, root, partner):
             "--hydro.densityUnit=1e-4", "--hydro.velocityUnit=7e5", "--hydro.sahaH2=true",
             "--hydro.sahaDeuterium=true", f"--hydro.{flag}=true",
             "--output.interval=0", "--checkpoint.interval=1"]
+    if methylene:
+        assert partner == "C"
+        base.append("--hydro.sahaMethylene=true")
+        labels = "H,C,CHD+,CD2+"
+        tag -= 1024
+        root = root / "methylene"
+        root.mkdir()
     start = [*base, "--run.finalTime=.00001"]
     h, d = 1.008, 2.01410177812
     x, y = 0.5 * h / (h + mass), 0.5 * d / (d + mass)
@@ -358,7 +367,7 @@ def check_hydrides(driver, root, partner):
                 "--hydro.composition={{0.5,%sH+},{0.5,%sD+}}" % (partner, partner))[-1]
     with h5py.File(fixed.with_suffix("").with_suffix(".silo"), "r") as a, \
             h5py.File(local.with_suffix("").with_suffix(".silo"), "r") as b:
-        for name in (*fields, FIELD, H2, HD, D2):
+        for name in (*fields, *(METHYLENE if methylene else ()), FIELD, H2, HD, D2):
             values = quadvar(a, name)
             np.testing.assert_allclose(quadvar(b, name), values, rtol=1.e-8, equal_nan=False)
             if not (np.all(values > 0) and np.ptp(values) > 0):
@@ -381,9 +390,14 @@ def check_hydrides(driver, root, partner):
             return np.concatenate([quadvar(silo[f"patch{i}"], name) for i in range(len(state["patches"]))])
 
         s = state["species"][:]
-        nh = s[0] / h + s[2] / (mass + h)
-        nd = s[3] / (mass + d)
-        available = s[1] / mass + s[2] / (mass + h) + nd
+        if methylene:
+            mixed, heavy = s[2] / (mass + h + d), s[3] / (mass + 2*d)
+            nh, nd = s[0] / h + mixed, mixed + 2*heavy
+            available = s[1] / mass + mixed + heavy
+        else:
+            nh = s[0] / h + s[2] / (mass + h)
+            nd = s[3] / (mass + d)
+            available = s[1] / mass + s[2] / (mass + h) + nd
         used_h, used_d = np.zeros_like(nh), np.zeros_like(nd)
         for name, isotope, used in zip(fields, (nh, nd) * 2, (used_h, used_d) * 2):
             values = field(name)
@@ -391,9 +405,21 @@ def check_hydrides(driver, root, partner):
                 raise AssertionError(f"Missing {name} on restart")
             np.testing.assert_array_equal(values[(isotope == 0) | (available == 0)], 0.)
             used += values * (available if partner == "C" else nh + nd)
+        used_partner = used_h + used_d
+        if methylene:
+            for name, (p, q) in zip(METHYLENE, ((2, 0), (1, 1), (0, 2)) * 2):
+                values = field(name)
+                if not (np.all(values >= 0) and np.any(values > 0)):
+                    raise AssertionError(f"Missing {name} on restart")
+                mask = (available == 0) | ((p > 0) & (nh == 0)) | ((q > 0) & (nd == 0))
+                np.testing.assert_array_equal(values[mask], 0.)
+                number = values * available
+                used_partner += number
+                used_h += p * number
+                used_d += q * number
         if np.any(used_h > nh + 1.e-12) or np.any(used_d > nd + 1.e-12):
             raise AssertionError("Hydrides exceed local isotope inventory")
-        if np.any(used_h + used_d > available + 1.e-12):
+        if np.any(used_partner > available + 1.e-12):
             raise AssertionError(f"Hydrides exceed local {partner} inventory")
 
 
@@ -625,6 +651,8 @@ def check_distributed(args, root, mode):
     if mode == "hydrides":
         # Two hydride stripes around pure helium, each occupying a third of the box.
         cases = (("HeH+,He,HeD+", [25 / 96, 1 / 24, 25 / 96]),)
+    if mode == "methylene":
+        cases = (("CH2,CHD+,CD2+", [25 / 96, 1 / 24, 25 / 96]),)
     if mode == "carbon":
         cases = (("CH,CO,CD+", [25 / 96, 1 / 24, 25 / 96]),)
     if mode == "lithium":
@@ -647,8 +675,10 @@ def check_distributed(args, root, mode):
                    "--amr.layout=octree", "--amr.levels=1", "--amr.subcycle=true",
                    "--output.interval=0", "--checkpoint.interval=1"]
         restart = mode == "saha" and len(masses) > 1
-        if mode in ("oxygen", "hdo", "oxygen_ions", "heavy_ions", "formyl", "isoformyl", "carbon"):
-            if mode == "carbon":
+        if mode in ("oxygen", "hdo", "oxygen_ions", "heavy_ions", "formyl", "isoformyl", "carbon", "methylene"):
+            if mode == "methylene":
+                options.append("--hydro.sahaMethylene=true")
+            if mode in ("carbon", "methylene"):
                 options.append("--hydro.sahaCarbonHydrides=true")
             if mode == "isoformyl":
                 options.append("--hydro.sahaIsoformylIons=true")
@@ -722,6 +752,7 @@ if __name__ == "__main__":
         check_deuterium_ions(args.driver, root)
         for partner in ("He", "Li", "C"):
             check_hydrides(args.driver, root, partner)
+        check_hydrides(args.driver, root, "C", methylene=True)
         check_oxygen(args.driver, root)
         check_deuterated_oxygen(args.driver, root)
         check_deuterated_oxygen(args.driver, root, ions=True)
@@ -730,5 +761,5 @@ if __name__ == "__main__":
         check_formyl(args.driver, root, iso=True)
         if args.launcher:
             for mode in ("full", "saha", "h2", "hd", "ions", "dions", "hydrides", "lithium",
-                         "oxygen", "hdo", "oxygen_ions", "heavy_ions", "formyl", "isoformyl", "carbon"):
+                         "oxygen", "hdo", "oxygen_ions", "heavy_ions", "formyl", "isoformyl", "carbon", "methylene"):
                 check_distributed(args, root, mode)

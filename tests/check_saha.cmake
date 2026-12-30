@@ -171,3 +171,10 @@ check_run("Incompatible helmholtz_zbar" ${carbon} ${formyl} ${isoformyl} ${ch} $
 check_run(1 ${molecular} ${resolved} ${ch} --checkpoint.interval=1)
 check_run(2 ${molecular} ${resolved} ${ch} ${resume})
 check_run("Incompatible helmholtz_zbar" ${molecular} ${resolved} ${resume})
+
+set(methylene --hydro.sahaMethylene=true)
+check_run("sahaMethylene requires" ${molecular} ${resolved} ${methylene})
+check_run("Incompatible helmholtz_zbar" ${molecular} ${resolved} ${ch} ${methylene} ${resume})
+check_run(1 ${molecular} ${resolved} ${ch} ${methylene} --checkpoint.interval=1)
+check_run(2 ${molecular} ${resolved} ${ch} ${methylene} ${resume})
+check_run("Incompatible helmholtz_zbar" ${molecular} ${resolved} ${ch} ${resume})

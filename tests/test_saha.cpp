@@ -991,5 +991,6 @@ TEST_F(HelmholtzLocalSaha, MolecularHydrogenDependsOnNucleiAndThermalState) {
 
 #include "saha_oxygen.ipp"
 #include "saha_carbon.ipp"
+#include "saha_methylene.ipp"
 
 }    // namespace

@@ -52,6 +52,14 @@ namespace {
                 correct(gas.cd, eq.cd);
                 correct(gas.chPlus, eq.chPlus);
                 correct(gas.cdPlus, eq.cdPlus);
+                if (gas.methylene()) {
+                    correct(gas.ch2, eq.ch2, 2);
+                    correct(gas.chd, eq.chd, 2);
+                    correct(gas.cd2, eq.cd2, 2);
+                    correct(gas.ch2Plus, eq.ch2Plus, 2);
+                    correct(gas.chdPlus, eq.chdPlus, 2);
+                    correct(gas.cd2Plus, eq.cd2Plus, 2);
+                }
             }
             correct(gas.co, eq.co);
             if (gas.hcoPlus.association > 0 || gas.dcoPlus.association > 0) {
