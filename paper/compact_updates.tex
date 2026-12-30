@@ -1,0 +1,177 @@
+\newcommand{\surveycode}[2]{\href{https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/#1}{#2}}
+\subsection{Composite Gravity and High-order Distributed Tests}\label{sec:compositetest}
+\runin{One equation per active cell}
+The static gravity tests of Section~\ref{sec:fixedcases} retain the auxiliary mesh as the default.
+The \surveycode{src/amr_static_gravity.ipp}{composite option} instead solves $\nabla^2\phi=4\pi G\rho$ on the leaves using a seven-point stencil and an isolated multipole boundary.
+At base width $N$ the central refined cube contains $N^3$ fine cells and leaves $7N^3/8$ coarse cells exposed.
+The auxiliary mesh has $8N^3$ cells. These counts omit halos and correction storage.
+With refinement disabled the composite option uses the base mesh alone.
+
+Flux matching and coarse correction follow the principles of \citet{martincart}, with a different interpolation for cell averages.
+For coarse spacing $H=2h$, let $C_a$ be the tangential reconstruction of the coarse potential $C$ at subface $a$, so that $\langle C_a\rangle_4=C$.
+Let $F_{0a},F_{1a}$ be the first two fine potentials inward from the interface.
+The ghost value $G_a$ and mean inward gradient satisfy
+\begin{equation}\label{eq:leafmatch}
+ G_a=\tfrac14(3F_{0a}-F_{1a}+2C_a),\qquad
+ \left\langle\frac{F_{0a}-G_a}{h}\right\rangle_4
+ =\frac{\langle F\rangle_8-C}{H}.
+\end{equation}
+Here $\langle F\rangle_8$ averages both fine layers.
+The right side is the gradient across the coarse face, so the two contributions cancel when weighted by area and oriented outward.
+The stencil stores the defect multiplied by the square of the local spacing.
+Restriction therefore gives half the sum of the eight scaled fine defects. In the squared norm each scaled fine defect receives twice the coarse weight.
+An initial red--black sweep precedes base V-cycles with trilinear correction and two fine sweeps per cycle.
+The solver allows 50 cycles to reach a relative defect of $10^{-11}$.
+The \surveycode{tests/check_amr_static_gravity.py}{interface test} reconstructs missing potential samples from the centered accelerations. Decreasing force errors alone do not establish second-order convergence.
+
+\runin{Order across periodic and interior interfaces}
+For the three manufactured solutions in Section~\ref{sec:fixedcases}, the higher-order solver refines the low octant.
+The three periodic cuts and three interior cuts use the same subface projection.
+Orders $q=2,3,4$ retain all modes through total degree $q-1$, giving 4, 10 and 20 coefficients per field.
+Initialization uses $q^3$ Gauss nodes and the volume update uses $(q+1)^3$ Lobatto nodes.
+Each coarse face receives four mass-adjoint flux projections with area weights $1/4$.
+A peer requesting one side receives a trace. A peer requesting several sides of the same donor receives its volume polynomial once.
+
+The explicit schemes use 2, 3 and 10 stages. The coupled implicit--explicit schemes use 3, 4 and 6 stages with nodal material exchange.
+All leaves advance together at the smaller applicable subsystem step, with a collective retry at half the step on failure.
+The aggregate relative $L^2$ error uses independent $5^3$ Gauss samples per leaf and excludes the auxiliary entropy variable.
+The \surveycode{tests/check_amr_mms_dg.py}{distributed tests} at \texttt{e5da37bd} used widths 8, 16 and 32 at $t=0.0015$ and unit light-speed ratio.
+Across the three systems and both refinement intervals the observed orders ranged from 1.966 to 1.987, 2.973 to 2.977 and 3.946 to 3.967, respectively.
+The factor-of-two light-speed tests check separate configurations at later times.
+
+\runin{Periodic boundaries}
+The short-range particle force uses a strict squared-distance cutoff. Across a periodic face, translating the higher coordinate down by one period in either ordering gives the same distance at the cutoff.
+The sky projection computes longitude from the original horizontal direction even near a pole.
+At a quadrant boundary it distinguishes a direction just to the west from an exact axis when rounding would otherwise put both in the same HEALPix pixel.
+
+
+\subsection{Synchronized Refinement in Relativistic Flows}\label{sec:gramr}
+The \surveycode{docs/relativistic_amr.md}{standalone relativistic driver} couples the first-order conformal Z4 system to Valencia hydrodynamics or magnetohydrodynamics.
+It also evolves a vacuum gauge wave. The executable uses a three-dimensional octree. The same finite-volume operator supports two-dimensional tests with three-component tensors.
+All leaves take a single forward Euler step. For Courant number $C$, leaf width $h_i$ and coordinate speed bounds $a_{id}$ from the spacetime system, the step and update are
+\begin{equation}\label{eq:gramrstep}
+ \Delta t=C\left[\max_i\frac{\sum_d a_{id}}{h_i}\right]^{-1},\qquad
+ U_i^{n+1}=\mathcal P_i\left[U_i^n+\Delta t
+ \left(\mathcal L_i(U^n)-\mathcal L_i^{\rm ref}\right)\right].
+\end{equation}
+Here $\mathcal L_i$ includes volume sources and oriented face contributions.
+For stars the solver caches the discrete residual of the unmagnetized equilibrium and recomputes it after a mesh change.
+Only the evolved state receives magnetic stress or the initial pressure perturbation. Runs without a reference set $\mathcal L_i^{\rm ref}=0$.
+
+\runin{Fluxes and constraints}
+The first eleven geometric fields receive volume terms alone.
+The remaining fields use distinct left and right HLLEM fluctuations on each subface \citep{foccz}.
+A single HLL matter flux on subface $f$ of area $A_f$ contributes $-A_f F_f/V_L$ and $+A_f F_f/V_R$ to the left and right cells of volumes $V_L$ and $V_R$.
+The coarse cell thus receives the sum of the fine contributions directly.
+The projection $\mathcal P_i$ restores the conformal determinant and trace constraints and applies the matter recovery and atmosphere treatment.
+Atmosphere corrections can change the baryon mass even with conservative interface fluxes \citep{dietrichmesh}. The driver records this signed change separately.
+
+Adjacent blocks differ by at most one level. A child inherits the parent average, and restriction uses coordinate volume for both state and reference.
+The algorithm transfers all nine densitized magnetic fluid variables, including the cleaning field. This operation can change the discrete magnetic divergence.
+Descendants retain the owner of the root slab. HPX exchanges boundary states and packs two-bit mesh decisions for regridding.
+Boundary data are periodic for the wave and extrapolated with zero normal gradient for the stars.
+The driver lacks subcycling, checkpoint restart and coupling to radiation or a force-free exterior.
+
+\runin{Checks on fixed and changing meshes}
+For a two-dimensional gauge wave with half the domain refined, the rms log-lapse error at $t=0.125$ decreased from $2.874\times10^{-4}$ to $4.079\times10^{-5}$ between base widths 8 and 64.
+The Hamiltonian norm initially rose from $1.402\times10^{-4}$ to $1.457\times10^{-4}$ at width 16 before falling to $5.930\times10^{-5}$ at 64.
+In a separate moving three-dimensional wave the active count grew from 2304 to 3200 cells.
+For a magnetized TOV star, the rms divergence rose from $1.564\times10^{-7}$ to $1.949\times10^{-7}$ across forced coarsening, a further step and renewed refinement.
+This short test cannot establish stability over a stellar dynamical time.
+
+\runin{Sampling binary punctures}
+The separate \surveycode{benchmark/movie_review/mergers/README.md}{QC-0 analysis} extends the comparison in Section~\ref{sec:newchecks} to $N=112$ and 128.
+The reader checks the initial central crop against the full fields, which also supply the initial ADM estimate.
+The frame schedule augments 53 shared epochs with the native samples in $19.035\le0.98\,j/N\le19.42$, for step index $j$.
+It specifies 90 and 96 frames, respectively. The viewer matches integer time ticks of $10^{-8}$ without interpolating the dynamics.
+The degree-12 common-horizon search can remain unresolved at a time when a higher angular degree finds a surface. The absence of a fitted contour alone gives no bound on the formation time.
+
+\subsection{Cold Fuel and White Dwarf Merger Diagnostics}\label{sec:coldmerger}
+\runin{A rate test before integration}
+Helium ignition depends on both the admixture of carbon and oxygen and the network used to follow the burn \citep{shenfuel}.
+A small net heat source can conceal compensating nuclear heating and neutrino cooling.
+The CPU hydro solver therefore evaluates the screened \code{aprox13} rates before deciding whether it can omit an integration.
+It applies this test only to the first attempt at a quadrature point, after composition checks and Helmholtz inversion.
+With the molar abundances of Equation~\eqref{eq:tracernet}, write $\mathcal R=\sum_i A_i|\dot Y_i|$. Let $\dot q$ be the net specific power, including neutrino losses.
+The \surveycode{src/nuclear/cold_burn.hpp}{acceptance test} in cgs numerical values is
+\begin{equation}\label{eq:coldbudget}
+ \max(\Delta t_s,0.01)
+ \left(|\dot q|+2\times10^{21}\mathcal R\right)
+ \le 10^{-15}\min(e,10^6 T).
+\end{equation}
+The time floor limits accumulation over many small steps. The temperature term prevents a large degeneracy energy from masking a thermal change.
+If the magnitude of the nuclear power is bounded by $10^{21}\mathcal R$, the triangle inequality bounds the sum of the absolute heating and cooling rates by the parenthesis on the left.
+This estimate uses the initial rates and gives no bound on a nonlinear trajectory.
+
+The test requires $10^{-6}\le\rho\le5\times10^7$~g~cm$^{-3}$, $5\times10^4\le T\le8\times10^7$~K and $0<\Delta t_s\le1$~s.
+The total mass fraction outside $^4$He, $^{12}$C and $^{16}$O must be at most $10^{-24}$, and the tighter active fractional limit must be at least $10^{-10}$.
+A skipped integration retains the normalized partial densities and returns zero heat. Shortened retries and one-zone runs use the full network.
+Among 120 \surveycode{docs/cold_burn.md}{parcel tests} per composition, the solver skipped 82 pure helium, 99 equal C/O and 74 mixed He/C/O integrations.
+The largest absolute difference in mass fraction was at most $9.70\times10^{-25}$. The full solver also returned zero heat at skipped points, although subtraction of two rounded energies can hide finite heating.
+
+\runin{Conservation and drift}
+\citet{katzorbit} compared separation and angular momentum in orbiting white dwarf calculations.
+The \surveycode{tools/supernova/merger_stability.py}{OctoII diagnostics} reconstruct the driving work and torque from the relative position $\vect r$ and velocity $\vect v$ measured \emph{after} each impulse.
+For separation $a=|\vect r|$, reduced mass $\mu$, imposed shrink rate $u>0$ and step $\Delta t$, define $q=-u\Delta t/a$ and $s=\sqrt{1+q}$.
+The tangential speed after the impulse is $s$ times the original speed. With $\vect v_\perp$ perpendicular to $\vect r$, the increments are
+\begin{equation}\label{eq:drivenstep}
+ \Delta W=\frac{\mu|\vect v_\perp|^2 q}{2s^2},\qquad
+ \Delta J_z=\mu(\vect r\times\vect v)_z\frac{q}{s(1+s)} .
+\end{equation}
+The default diagnostic expects $u=100$~km~s$^{-1}$ until the first accepted sample with density at the inner Lagrange point of at least $10^4$~g~cm$^{-3}$.
+The impulse vanishes at that sample and thereafter.
+With outward boundary integrals positive, the mass, energy and angular momentum residuals are
+\begin{equation}\label{eq:drivenbalance}
+ \vect R=\vect U-\vect U_0+\vect U_{\rm out}-\vect A
+ - (0, Q_{\rm nuc}+\textstyle\sum\Delta W,\textstyle\sum\Delta J_z),\qquad
+ \vect U=(M,E,J_z).
+\end{equation}
+Here $\vect A$ counts signed atmospheric additions after initialization and $Q_{\rm nuc}$ is accumulated nuclear heat.
+The initial atmosphere enters both totals. The transfer estimate uses the first crossings of donor tracers through the moving plane at the inner Lagrange point. Motion of the plane alone can change the count.
+
+\begin{table}[!ht]
+\centering
+\caption{Sensitivity of the Primary Helium Layer to Radial Sampling}\label{tab:hemapping}
+\begin{tabular}{@{}rrrrr@{}}
+\toprule
+Spacing (km) & Direct (\%) & Shifted (\%) & Subdivided (\%) & Gravity error\\
+\midrule
+1250    & 41.8 & 0    & 41.8 & 0.01695\\
+625     & 41.8 & 100  & 41.8 & 0.005591\\
+312.5   & 41.8 & 89.5 & 41.8 & 0.001467\\
+156.25  & 89.5 & 100  & 41.8 & 0.000310\\
+78.125  & 89.5 & 100  & 89.5 & 0.000113\\
+\bottomrule
+\end{tabular}
+\par\raggedright\tablecomments{The three percentages give the fraction of primary helium mass in bins with $X_{\rm He}>0.5$ and $\rho\ge1$~g~cm$^{-3}$. The \surveycode{docs/merger_stability.md}{radial study} compares direct mapping, a half-cell shift and subdivision of a parent twice as wide. The last column gives the maximum relative error in spherical gravity at the original inner helium faces in a separate radial calculation.}
+\end{table}
+
+\runin{What the short tests establish}
+The \surveycode{docs/merger_stability.md}{reduced study} used the binary reconstruction at \texttt{a4a85ef4}, with masses of 1.0 and $0.6\,M_\odot$ including $0.01\,M_\odot$ of helium per star.
+The primary helium layer spanned only 1.06 cells at 625~km. A half-cell shift raised the basal bin density from 37,432 to 162,121~g~cm$^{-3}$.
+Every radial projection conserved total helium to a relative tolerance of $10^{-12}$ despite the large differences in Table~\ref{tab:hemapping}.
+
+A separate three-dimensional test used 1184 leaves, minimum spacing 5000~km and a $16^3$ Poisson grid.
+Restarting at 10~ns reproduced the continuous 20~ns profiles, histories and checkpoint values exactly. The test did not exercise a verified layout change or a transition to free motion.
+At $20\,\mu$s the ratio of peak absolute angular momentum residual to imposed angular momentum change was 8.046, 8.045 and 8.045 for steps of 10, 5 and $2.5\,\mu$s, respectively.
+A tracer warmed by about 35~MK despite zero nuclear heat.
+These runs resolve neither the driving signal above the drift nor the onset of nuclear ignition.
+
+\runin{Dense fuel in postprocessing}
+The fixed-$Y_e$ calculation of Section~\ref{sec:tracers} rejects the high densities that compressed fuel can reach.
+A separate \surveycode{tools/supernova/dense.py}{160-isotope replay} integrates kinetics through heating and cooling with a backward differentiation formula without replacing the composition by nuclear statistical equilibrium (NSE).
+For a forward stoichiometric column $\vect S$ (products minus reactants), let $W_i$ be the ideal NSE molar weight of nucleus $i$ without the nucleon chemical potentials.
+Charge and baryon conservation cancel those potentials from the ratio of strong rates.
+Before screening, the inverse coefficient is $C_-=C_+\exp(-\vect S^{\mathsf T}\ln\vect W)$, with density and reactant symmetry factors included in $C_\pm$.
+Each direction receives its own screening factor from the Coulomb free energies of its reactants and their combined charge \citep{kushstructure}.
+
+Density and temperature vary linearly between tracer records. The solver interpolates 168 tabulated weak rates and neutrino losses logarithmically in $\rho Y_e$ and $T$.
+For each parent $p$ and daughter $d$, the independent charge integral accumulates $(Z_d-Z_p)\lambda_{pd}Y_p$ per unit time.
+It must agree with the change in $Y_e=\sum_i Z_iY_i$ to $10^{-9}$.
+Net heating subtracts the escaping weak neutrino energy from the atomic mass defect. The replay omits 16 weak channels without tabulated losses and supplies no feedback to the flow.
+
+A \surveycode{docs/high_density_nucleosynthesis.md}{prescribed bath} held equal initial masses of carbon and oxygen at $1.1\times10^8$~g~cm$^{-3}$ and 5.5~GK for 50~ms.
+The final $Y_e$ was 0.499890 and the $^{56}$Ni mass fraction was 0.429044, compared with 0.499887 and 0.429105 in a screened 227-nucleus NSE calculation.
+Omitting weak reactions raised the kinetic nickel fraction to 0.431798. Omitting screening alone lowered it to 0.387757.
+The calculations share nuclear data and the Coulomb model. These hot compositions give no estimate of the duration or yields of a binary explosion.
+\FloatBarrier
