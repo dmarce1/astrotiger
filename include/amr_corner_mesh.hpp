@@ -87,7 +87,7 @@ void interfaceFlux(Mesh &mesh, int axis, auto const &trace, auto const &accept,
     double const fraction = 1. / refinementRatio();
     for (auto const& [a, b, d, half] : mesh.plan.interfaces) {
         if (d != axis) continue;
-        auto const flux = solveRiemannProblem(load(a, 1, half), load(b, -1, half), d, shocks.face(a, b, d));
+        auto const flux = solveFVRiemannProblem(load(a, 1, half), load(b, -1, half), d, shocks.face(a, b, d));
         int const dl = mesh.layout[a.patch].level - mesh.layout[b.patch].level;
         if (mesh.part.owns(a.patch)) accept(a, 1, half, flux, dl < 0 ? fraction : 1.);
         if (mesh.part.owns(b.patch)) accept(b, -1, half, flux, dl > 0 ? fraction : 1.);
