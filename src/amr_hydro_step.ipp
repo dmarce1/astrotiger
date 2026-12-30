@@ -425,6 +425,7 @@ void HydroImpl<I, D, Model>::attempt(
             if (weno && tick)
                 exchangeTraces(start, Trace::state);
             checkedPhase([&] {
+                OCTOII_APEX_PHASE(predictTime, "hydro.ader.predict");
                 if (weno && tick)
                     limit(0, initial);
 #ifdef OCTOII_CUDA
@@ -477,6 +478,7 @@ void HydroImpl<I, D, Model>::attempt(
                     return;
                 }
 #endif
+                OCTOII_APEX_PHASE(fluxTime, "hydro.ader.faces");
                 faces_.forFaces(layout_, exchange_.interfaces, [&](Interface const &face, size_t) {
                     int const left = initial.level(layout_, face.left.patch);
                     int const right = initial.level(layout_, face.right.patch);
@@ -529,6 +531,7 @@ void HydroImpl<I, D, Model>::attempt(
             }
 #endif
             for (int s = 0; !endpointLimited && s < RK::stageCount(); ++s) {
+                OCTOII_APEX_PHASE(stageTime, "hydro.rk.stage");
                 Stage const stage{s, start, initial.waitingStep};
                 std::array<Options::Grid::Omega, steps.size()> rates;
                 if (varying) {
@@ -611,6 +614,7 @@ void HydroImpl<I, D, Model>::attempt(
 #endif
                     if (reconstruct)
                         limit(s, stage, s != 0);
+                    OCTOII_APEX_PHASE(derivativeTime, "hydro.rk.derivative");
 #ifdef OCTOII_CUDA
                     if (batch) {
                         if constexpr (supportsBatch) {
@@ -702,6 +706,7 @@ void HydroImpl<I, D, Model>::attempt(
                         return;
                     }
 #endif
+                    OCTOII_APEX_PHASE(fluxTime, "hydro.rk.faces");
                     faces_.forFaces(layout_, exchange_.interfaces, [&](Interface const &face, size_t mixed) {
                         int const level =
                             std::max(region(face.left.patch).level, region(face.right.patch).level);
@@ -721,6 +726,7 @@ void HydroImpl<I, D, Model>::attempt(
                     });
                 });
             }
+            OCTOII_APEX_PHASE(combineTime, "hydro.rk.combine");
             onOwners([&](size_t p) {
 #ifdef OCTOII_CUDA
                 if (combined) return;
@@ -734,6 +740,7 @@ void HydroImpl<I, D, Model>::attempt(
                 if (!distributedGpu) finishLimiter(batch);
 #endif
         }
+        OCTOII_APEX_PHASE(endpointTime, "hydro.endpoint");
         exchangeTraces(finish, Trace::endpoint);
         constexpr int scratch = RK::stageCount() - 1;
         bool const synchronized = !weno && hasTracer && tick + 1 == fineSteps;

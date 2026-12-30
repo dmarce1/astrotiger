@@ -151,6 +151,7 @@ auto& HydroImpl<I, D, Model>::limiterStorage(int p, int stage) {
 template <typename I, int D, template <typename, int> class Model>
 void HydroImpl<I, D, Model>::limit(int scratch, Stage stage, bool check,
     std::span<Moments> budget, bool synchronized) {
+    OCTOII_APEX_PHASE(limitTime, "hydro.limit");
     if (getOptions().hydro.weno()) {
         auto const block = [&](size_t p) -> species::Block & { return grids_[p].species_; };
         auto const reconstruct = [&](int level) {

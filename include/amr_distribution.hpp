@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "amr_apex.hpp"
 #include "amr_collectives.hpp"
 #include "amr_exchange.hpp"
 #include "amr_profile.hpp"
@@ -223,6 +224,7 @@ public:
     // peer only supplies the energy at a diagonal cell.
     void selectedHalos(auto const &length, auto const &visit, InteriorWork const *during,
         size_t uniform = 0) {
+        OCTOII_APEX_PHASE(haloTime, "halo.pack");
         std::vector<std::vector<double>> data(exports_.size());
         for (size_t peer = 0; peer < data.size(); ++peer) {
             auto &out = data[peer];
@@ -239,7 +241,9 @@ public:
             packets += !out.empty();
             bytes += out.size() * sizeof(double);
         }
+        OCTOII_APEX_NEXT(haloTime, "halo.transfer");
         auto const incoming = during ? exchangeDuring(std::move(data), *during) : exchange(std::move(data));
+        OCTOII_APEX_NEXT(haloTime, "halo.unpack");
         for (size_t peer = 0; peer < incoming.size(); ++peer) {
             size_t pos = 0;
             for (auto const &[c, use] : imports_[peer]) {
