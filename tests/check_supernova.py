@@ -1,0 +1,145 @@
+"""End-to-end transfer checks. Pass the native tracer test executable."""
+
+import csv
+import json
+import math
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools.supernova.ejecta import History, Trace, remap, replay
+from tools.supernova.example import SUN, fixture, write
+
+
+class Pipeline(unittest.TestCase):
+    def test_native(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            subprocess.run([str(binary), scratch], check=True)
+            path = Path(scratch)
+            direct = path/"direct.bin"
+            self.assertEqual(direct.read_bytes(), (path/"resumed.bin").read_bytes())
+            with self.assertRaises(ValueError):
+                History(path/"partial.bin")
+            sample = History(direct)
+            self.assertEqual(sample.units, (2.e7, 2.e8, 1.e-6))
+            np.testing.assert_allclose(sample.times, [0., 1.e-8, 2.e-8], rtol=1.e-15)
+            self.assertEqual(sample.rows.shape, (3, 8, 10))
+            for i, particle in enumerate(sample):
+                self.assertEqual(i, particle.id)
+                self.assertEqual(particle.mass, 1.e13)
+                self.assertAlmostEqual(particle.initial["he4"], .98)
+                self.assertAlmostEqual(particle.initial["c12"], .02)
+                r = particle.rows
+                np.testing.assert_allclose(r[:, 0], (50 if i >= 4 else -50) + np.arange(3))
+                np.testing.assert_allclose(r[:, 3], 1.e8)
+                np.testing.assert_allclose(r[:, 6], 1.e7)
+                self.assertAlmostEqual(r[0, 7] / 1.e9, 1., places=10)
+                # NUCLEAR.md reference, first 10 ns of actual aprox13 burn.
+                self.assertAlmostEqual(r[1, 7] - r[0, 7], 105339., delta=3.)
+                self.assertAlmostEqual((r[1, 8]-r[0, 8])/7.77745e12, 1., delta=2.e-5)
+                self.assertAlmostEqual(r[2, 9]/4.e16, -.25-i/128)
+            # After refinement the first tracer is in fine cell (1,1,1).
+            self.assertAlmostEqual(sample.rows[1, 0, 9]/4.e16, -.25-21/128)
+            y = replay(sample.times, next(iter(sample)))
+            self.assertLess(y["he4"], .98)
+            self.assertAlmostEqual(math.fsum(y.values()), 1.)
+            print("OctoII aprox13 to sn160 X(He4)", y["he4"])
+            expansion = History(path/"expansion.bin")
+            for k, tracer in enumerate(expansion, 1):
+                self.assertAlmostEqual(tracer.mass/5.e31, k)
+                self.assertAlmostEqual(tracer.initial["ni56"], k/10)
+            model = remap(expansion.times, expansion, [0., 1.e9])
+            self.assertAlmostEqual(model.masses[0]/1.e33, 1.8)
+            self.assertAlmostEqual(model.yields_g["ni56"]/1.e33, 1.02)
+            self.assertAlmostEqual(model.diagnostics["kinetic_erg"]/1.e51, .675)
+            self.assertGreater(write(path/"native", model).luminosity, 0.)
+
+    def test_example(self):
+        times, traces, edges = fixture()
+        model = remap(times, traces, edges)
+        d = model.diagnostics
+        self.assertAlmostEqual(d["bound_g"]/SUN, .05)
+        self.assertAlmostEqual(d["unbound_g"]/SUN, 1.35)
+        self.assertAlmostEqual(d["kinetic_erg"]/d["binned_kinetic_erg"], 1.)
+        self.assertAlmostEqual(d["rms_velocity_residual"], 0.)
+        self.assertAlmostEqual(d["density_scaling_error"], 0.)
+        self.assertAlmostEqual(sum(model.bound_g.values())/SUN, .05)
+        self.assertAlmostEqual(sum(model.yields_g.values())/SUN, 1.35)
+        self.assertGreater(model.yields_g["ni56"]/SUN, .05)
+        self.assertGreater(model.isotopes[0]["ni56"], model.isotopes[2]["ni56"])
+        for name, x in model.yields_g.items():
+            self.assertTrue(math.isclose(sum(s[name] for s in model.isotopes), x, rel_tol=1.e-13))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"example"
+            peak = write(path, model, artis=True)
+            self.assertGreater(peak.luminosity, 0.)
+            self.assertGreater(peak.day, 1.)
+            with (path/"continuum.csv").open() as f:
+                self.assertGreater(float(next(csv.DictReader(f))["erg_s_angstrom"]), 0.)
+            with (path/"co56.csv").open() as f:
+                self.assertGreater(sum(float(r["photons_s"]) for r in csv.DictReader(f)), 0.)
+            self.assertTrue((path/"artis/model.txt").is_file())
+            self.assertEqual(json.loads((path/"ejecta.json").read_text())["edges"], edges)
+            print(f"Ejecta {d['unbound_g']/SUN:.6g} Msun, Ni56 {model.yields_g['ni56']/SUN:.8g}, "
+                  f"K {d['kinetic_erg']:.8g} erg, peak {peak.day:g} d {peak.luminosity:.8g} erg/s")
+
+    def test_homology_and_frame(self):
+        times = np.array([80., 100.])
+        bulk, origin = np.array([1.e6, 0., 2.e7]), np.array([3.e8, 4.e7, 5.e6])
+        rows = np.zeros((2, 10))
+        rows[:, 3:6] = bulk + [0., 1.e9, 0.]
+        rows[:, :3] = origin + times[:, None]*rows[:, 3:6]
+        rows[:, 6] = (100./times)**3
+        rows[:, 7] = 1.e7
+        rows[:, 8:] = 1.e14, -1.e13
+
+        def check(r, **kwargs):
+            tr = Trace(0, SUN, {"o16": 1.}, r)
+            return remap(times, [tr], [0., 1.e9], origin=origin, bulk=bulk, **kwargs)
+
+        self.assertEqual(check(rows).masses, [SUN])
+        for index, value in [((1, 1), -1.e11), ((1, 0), 1.e11), ((1, 4), 2.e9),
+                             ((0, 4), 1.e8), ((1, 8), 1.e17), ((1, 9), 1.e14),
+                             ((1, 9), -1.e19), ((1, 9), -1.e17), ((1, 6), 5.)]:
+            bad = rows.copy()
+            bad[index] = value
+            with self.subTest(index=index, value=value), self.assertRaises(ValueError):
+                check(bad)
+        with self.assertRaises(ValueError):
+            check(rows, explosion_s=80.)
+
+    def test_tracer_convergence(self):
+        # Uniform density with X(Ni56)=(v/vmax)^2. Compare the total
+        # and inner shell with the integrals of 3 x^4 over x in (0,1).
+        times = np.array([80., 100.])
+        errors = []
+        for n in (4, 8, 16):
+            traces = []
+            for i in range(n):
+                a, b = i/n, (i+1)/n
+                mid = (a+b)/2
+                rows = np.zeros((2, 10))
+                rows[:, 0] = times*mid*1.e9
+                rows[:, 3] = mid*1.e9
+                rows[:, 6] = (100./times)**3
+                rows[:, 7] = 1.e7
+                rows[:, 8:] = 1.e12, -1.e10
+                x = {"ni56": mid**2, "o16": 1.-mid**2}
+                traces.append(Trace(i, (b**3-a**3)*SUN, x, rows))
+            model = remap(times, traces, [0., 5.e8, 1.e9])
+            errors.append((abs(model.yields_g["ni56"]/SUN-.6),
+                           abs(model.isotopes[0]["ni56"]/SUN-.6/32)))
+        for series in zip(*errors):
+            self.assertLess(series[1], series[0]/3.5)
+            self.assertLess(series[2], series[1]/3.5)
+        print("Integrated and inner Ni56 errors (Msun)", errors)
+
+
+if __name__ == "__main__":
+    binary = Path(sys.argv.pop(1)).resolve()
+    unittest.main()
