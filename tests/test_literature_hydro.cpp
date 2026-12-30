@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <string>
 
@@ -31,6 +32,66 @@ TEST(LiteratureHydro, PublishedGasAndPeriodicTranslations) {
         }
         EXPECT_NEAR(mass, 1.75, 1e-13);
     }
+}
+
+TEST(LiteratureHydro, FVShockFlagsResetAndRespectPhysicalEnds) {
+    auto const downstream = gas<Air>(1, 0, 0, 1.7);
+    auto const upstream = gas<Air>(1, .7, 0, 1);
+    std::array const line{downstream, downstream, upstream, upstream};
+    FVShocks shocks;
+    for (bool periodic : {true, false}) {
+        shocks.reset(line.size());
+        shocks.scan(0, line.size(), 0, line.size(), 1, periodic,
+            [&](std::size_t i) -> Air const & { return line[i]; });
+        EXPECT_EQ(shocks.normals(0), unsigned(periodic));
+        EXPECT_EQ(shocks.normals(3), unsigned(periodic));
+        EXPECT_EQ(shocks.normals(1) | shocks.normals(2), 0u);
+    }
+}
+
+TEST(LiteratureHydro, RectangularFVUsesTransverseControlOnlyBesideCompression) {
+    Domain const d("double_mach", 6);
+    Grid<Air> mesh(d);
+    int const x = d.nx / 2 - 1, y = 2;
+    // A pressure ratio of 1.7 activates the transverse detector but
+    // leaves the normal flux in the unmodified part of its transition.
+    for (int j = 0; j < d.ny; ++j)
+        for (int i = 0; i < d.nx; ++i)
+            mesh.cells[d.index(i, j)] = gas<Air>(j <= y ? 1 : 2, i <= x ? .7 : 0, 0, i <= x ? 1 : 1.7);
+    auto const p = d.index(x, y);
+    auto const &a = mesh.cells[p];
+    auto const normal = solveRiemannProblem(a, mesh.cells[p + 1], 0, false);
+    auto const contact = solveRiemannProblem(a, mesh.cells[p + d.nx], 1, true);
+    ASSERT_LT(contact.getDensity(), 0);
+    double const dt = .001;
+    double const afterX = std::fma(dt / d.dx, a[0] - normal.getDensity(), a.getDensity());
+    double const expected = std::fma(dt / d.dx, -contact.getDensity(), afterX);
+    ASSERT_EQ(mesh.advance(0, dt, 1), dt);
+    EXPECT_NEAR(mesh.cells[p].getDensity(), expected, 2.e-15);
+    EXPECT_NEAR(mesh.cells[p - 1].getDensity(), 1., 2.e-15);
+}
+
+TEST(LiteratureHydro, VolumeFVWrapsBothTheShockAndTheContact) {
+    Domain const d("advected_square_3d", 6);
+    Grid<VolumeAir> mesh(d);
+    for (int k = 0; k < d.nz; ++k)
+        for (int j = 0; j < d.ny; ++j)
+            for (int i = 0; i < d.nx; ++i) {
+                bool const inflow = k == d.nz - 1;
+                mesh.cells[d.index(i, j, k)] =
+                    gas<VolumeAir>(i < 3 ? 1 : 2, 0, 0, inflow ? 1 : 1.7, inflow ? .7 : 0);
+            }
+    auto const p = d.index(0, 2, 0);
+    auto const &a = mesh.cells[p];
+    auto const contact = solveRiemannProblem(mesh.cells[d.index(d.nx - 1, 2, 0)], a, 0, true);
+    auto const normal = solveRiemannProblem(mesh.cells[d.index(0, 2, d.nz - 1)], a, 2, false);
+    ASSERT_GT(contact.getDensity(), 0);
+    double const dt = .001;
+    double const afterX = std::fma(dt / d.dx, contact.getDensity(), a.getDensity());
+    double const expected = std::fma(dt / d.dz, normal.getDensity(), afterX);
+    ASSERT_EQ(mesh.advance(0, dt, 1), dt);
+    EXPECT_NEAR(mesh.cells[p].getDensity(), expected, 2.e-15);
+    EXPECT_NEAR(mesh.cells[d.index(0, 2, 1)].getDensity(), 1., 2.e-15);
 }
 
 TEST(LiteratureHydro, AcousticPropagationAndStandingMode) {

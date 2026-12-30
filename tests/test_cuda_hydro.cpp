@@ -289,6 +289,41 @@ TEST(CudaHydro, SubcyclingRetainsBothCoarseFineOrientations) {
     EXPECT_EQ(mesh.lastFineSteps(), 2);
 }
 
+template <typename Mesh>
+void checkMortarShock() {
+    typename Mesh::Layout const layout{{0, {{0, 0}, {4, 8}}},
+        {1, {{8, 0}, {16, 8}}}, {1, {{8, 8}, {16, 16}}}};
+    for (int axis : {0, 1}) {
+        // Rotate the compression and pressure-balanced density jump.
+        // The x mortars must both trigger and receive transverse control.
+        auto const initial = [axis](auto const &x) {
+            bool const high = x[axis] >= .5;
+            double const v = high ? -.25 : .25;
+            return problems::hydroState(x[1 - axis] < .5 ? 1. : .7,
+                axis == 0 ? v : 0., axis == 1 ? v : 0., high ? 1.6 : 1.);
+        };
+        for (auto mode : {amr::TimeStepping::synchronized, amr::TimeStepping::subcycle}) {
+            int const ticks = mode == amr::TimeStepping::subcycle ? 2 : 1;
+            SCOPED_TRACE(testing::Message() << "axis " << axis << ", ticks " << ticks);
+            Mesh mesh(8, 1);
+            mesh.reset(layout);
+            mesh.initialize(initial);
+            checkStep(mesh, mode, 2 * 16 * ticks);
+            // A single-owner partition exercises host flag upload as well
+            // as the resident detector above, without requiring a launcher.
+            Mesh partition(8, 1, layout, std::vector<std::size_t>(layout.size(), 0));
+            partition.initialize(initial);
+            checkStep(partition, mode, 2 * 16 * ticks);
+        }
+    }
+}
+
+TEST(CudaHydro, TransverseShockAcrossMortarsAndPatchSeams) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    checkMortarShock<amr::Hydro>();
+    checkMortarShock<amr::AderHydro>();
+}
+
 TEST(CudaHydro, InadmissibleMortarPredictionRequestsHierarchyRetry) {
     if (!astro_cuda::available()) GTEST_SKIP();
     ScopedMode const device(Mode::gpu);

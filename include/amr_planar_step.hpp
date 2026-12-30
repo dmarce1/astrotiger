@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "amr_distribution.hpp"
+#include "amr_fv_shocks.hpp"
 #include "amr_partition.hpp"
 #include "amr_planar_disk.hpp"
 #include "literature_hydro_fv.hpp"
@@ -197,6 +198,7 @@ class Stepper {
     int const n, area;
     bool const gravity, disk;
     Field next;
+    FieldShocks<D> shocks;
     std::vector<int> slot, owned;
     std::vector<State> edges;
     std::vector<double> energy, radial;
@@ -246,10 +248,11 @@ class Stepper {
             if (d != axis) continue;
             auto const& left = mesh.cells[a.patch][a.index];
             auto const& right = mesh.cells[b.patch][b.index];
+            bool const transverse = shocks.face(a, b, axis);
             auto const flux = gravity && axis == 1 ?
                 solveRiemannProblem(shifted(left, heat(left, mesh.layout[a.patch].level)),
-                    shifted(right, -heat(right, mesh.layout[b.patch].level)), axis) :
-                solveRiemannProblem(left, right, axis);
+                    shifted(right, -heat(right, mesh.layout[b.patch].level)), axis, transverse) :
+                solveRiemannProblem(left, right, axis, transverse);
             add(a, b, 1, flux);
             add(b, a, 0, flux);
         }
@@ -292,10 +295,11 @@ class Stepper {
                 for (int k = 0; k < n; ++k, i += step) {
                     State const right = [&] {
                         if (k + 1 == n) return edges[offset + area + line];
-                        if (!vertical) return solveRiemannProblem(from[i], from[i + step], axis);
+                        bool const transverse = shocks.face({p, i}, {p, i + step}, axis);
+                        if (!vertical) return solveRiemannProblem(from[i], from[i + step], axis, transverse);
                         auto const hi = shifted(from[i], dh);
                         dh = heat(from[i + step], level);
-                        return solveRiemannProblem(hi, shifted(from[i + step], -dh), axis);
+                        return solveRiemannProblem(hi, shifted(from[i + step], -dh), axis, transverse);
                     }();
                     for (int f = 0; f < State::fieldCount(); ++f)
                         to[i][f] = std::fma(delta, left[f] - right[f], axis ? to[i][f] : from[i][f]);
@@ -455,6 +459,7 @@ public:
     // solution, per-cell maxima and face buffers before gathering output.
     void releaseScratch() {
         Field{}.swap(next);
+        shocks = {};
         std::vector<State>{}.swap(edges);
         std::vector<double>{}.swap(energy);
         std::vector<double>{}.swap(radial);
@@ -479,6 +484,7 @@ public:
         rate = distributed::maximum({rate, 0, 0, 0})[0];
         double dt = std::min(remaining, 0.4 * domains[0].dx / rate);
         mesh.exchange();
+        shocks.detect(mesh, mesh.cells);
         for (int trial = 0; trial < 20 && time + dt > time; ++trial, dt *= 0.5) {
             for (int axis = 0; axis < D; ++axis) sweep(axis, time, dt);
             if (gravity) accelerate(dt);

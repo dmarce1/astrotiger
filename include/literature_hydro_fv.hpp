@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "fv_shocks.hpp"
 #include "literature_hydro.hpp"
 #include "volume_hydro.hpp"
 
@@ -94,6 +95,7 @@ private:
     static constexpr int dimensions = State::kFields - 3;
     bool const periodic[3];
     Field stage, next;
+    FVShocks shocks;
     std::vector<Faces> faces;
     std::vector<State> primitive;
     std::vector<double> gravity;
@@ -187,12 +189,15 @@ private:
                             primitive[k == n - 1 ? 0 : k + 1], halfGdx);
                     }
                 }
-                State const first = wrap ? solveRiemannProblem(faces[n - 1].hi, faces[0].lo, axis) :
+                auto const flux = [&](int l, int r) {
+                    return solveRiemannProblem(faces[l].hi, faces[r].lo, axis,
+                        shocks.face(base + l * stride, base + r * stride, axis));
+                };
+                State const first = wrap ? flux(n - 1, 0) :
                     boundaryFlux(d, faces[0].lo, axis, -1, line, t, plane);
                 State left = first;
                 for (int k = 0; k < n; ++k) {
-                    State const right = k + 1 < n ?
-                        solveRiemannProblem(faces[k].hi, faces[k + 1].lo, axis) :
+                    State const right = k + 1 < n ? flux(k, k + 1) :
                         (wrap ? first : boundaryFlux(d, faces[k].hi, axis, 1, line, t, plane));
                     auto& state = to[base + k * stride];
                     for (int f = 0; f < State::fieldCount(); ++f) {
@@ -230,6 +235,14 @@ private:
     bool advanceStage(Field const& from, Field& to, double t, double dt, double weight,
         bool linear, bool finish, Balance& budget) {
         to = from;
+        if (d.ny > 1) {
+            shocks.reset(from.size());
+            auto const at = [&](std::size_t i) -> State const & { return from[i]; };
+            shocks.scan(0, from.size(), 0, d.nx, 1, periodic[0], at);
+            shocks.scan(0, from.size(), 1, d.ny, d.nx, periodic[1], at);
+            if constexpr (dimensions == 3)
+                shocks.scan(0, from.size(), 2, d.nz, std::size_t(d.nx) * d.ny, periodic[2], at);
+        }
         sweep(from, to, 0, t, dt / d.dx, weight, linear, budget);
         if (d.ny > 1) {
             sweep(from, to, 1, t, dt / d.dx, weight, linear, budget);

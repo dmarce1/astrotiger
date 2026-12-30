@@ -5046,11 +5046,20 @@ uses each Riemann pair separately. When the SIMD nodal solver uses HLLC
 inside an element, the low-order predictor and flux correction both use
 that element's transverse flags for internal faces.
 
-The runtime-width AMR solver and adaptive nodal solver still apply only
-the normal test. Transverse flags are not exchanged across patch
-interfaces. This includes single-level runs routed through the patch
-solver, such as [3D Sod and Sedov](src/hydro_run.cpp). Standalone
-finite-volume calls without a mask also use only the normal test.
+On runtime-width AMR grids, the Newtonian modal and WENO solvers
+compare means across each touching subface, including periodic seams.
+A patch edge never wraps to the other side of the same patch unless the
+mesh actually connects them. Owners send directional flags with the
+limited RK traces or ADER predictors. A waiting level retains its flags
+while the active child compares against the coarse predictor. Both
+sides of a mortar use the same union of transverse directions.
+
+Adaptive nodal HLLC uses element means, including for its internal HLLC
+subcell fluxes. Cartesian finite-volume solvers use the cell means before
+reconstruction. Only neighbors connected by the mesh participate in the
+sensor. A standalone two-state Riemann call has no transverse stencil
+and still requires the caller to supply the flag.
+
 The 1D solver is unchanged. Away from shocks HLLC still resolves
 stationary contacts and shear.
 
