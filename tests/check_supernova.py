@@ -133,6 +133,23 @@ class Pipeline(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "positive expansion ages"):
                         remap(*args, explosion_s=epoch, freeze_cold=True)
 
+    def test_fixed_width_tracer_mass(self):
+        speed = 2.**29
+        rows = np.zeros((2, 10))
+        rows[:, 0], rows[:, 3] = [speed, 2*speed], speed
+        rows[:, 6], rows[:, 7] = [8., 1.], 1.e6
+        trace = Trace(0, np.float32(2.**72), {"o16": 1.}, rows)
+        args = ([1., 2.], [trace], [0., speed])
+        with self.subTest(case="homologous"):
+            model = remap(*args, freeze_cold=True)
+            self.assertEqual(float(model.diagnostics["kinetic_erg"]), 2.**129)
+            self.assertEqual(model.diagnostics["rms_speed_cm_s"], speed)
+
+        # A finite position error divided by infinite kinetic energy looked like zero.
+        rows[:, 0] -= speed/4
+        with self.assertRaisesRegex(ValueError, "free expansion"):
+            remap(*args, freeze_cold=True)
+
     def test_thin_shell_energy(self):
         rows = np.zeros((2, 10))
         rows[:, 0], rows[:, 3] = [1.e9, 2.e9], 1.e9
