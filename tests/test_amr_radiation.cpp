@@ -13,6 +13,7 @@
 #include "amr_radiation_launch.hpp"
 #include "m2_transport.hpp"
 #include "m3_transport.hpp"
+#include "m4_transport.hpp"
 #include "radiation_problems.hpp"
 
 namespace {
@@ -115,22 +116,32 @@ TEST(AmrRadiation, ConservesAtMovingAndPeriodicInterfaces) {
     }
 }
 
-template <typename State>
+template <typename State, int n = 4>
 void checkScattering() {
     constexpr double dt = 0.05, ratio = 2., chi = 1.3;
-    amr::Radiation<State> mesh(4, 0, LayoutMode::octree, 2);
+    amr::Radiation<State> mesh(n, 0, LayoutMode::octree, n / 2);
     auto const value = [](auto const& x) {
         double const e = 1 + 0.001 * (x[0] + 2 * x[1] + x[2]);
-        return State{e, 0, 0, 0, e / 3, 0, 0, e / 3, 0};
+        State u{e, 0, 0, 0, e / 3, 0, 0, e / 3, 0};
+        if constexpr (std::is_same_v<State, radiation::M4>) radiation::setIsotropicFourth(u);
+        // Exercise a nontrivial inversion on each kind of patch boundary.
+        if constexpr (n == 8) {
+            if (x[0] == 0 && x[1] == 0 && x[2] == 0) u[1] = .001;
+            if (x[0] == 1 && x[1] == 3 && x[2] == 2) u[2] = -.001;
+            if (x[0] == 2 && x[1] == 1 && x[2] == 7) u[3] = .001;
+        }
+        return u;
     };
     mesh.initialize(value);
-    std::vector<State> before(64), after(64);
-    auto const index = [](auto const& x) { return x[0] + 4 * x[1] + 16 * x[2]; };
-    forEach(amr::Region<3>(4), [&](auto const& x) { before[index(x)] = value(x); });
+    std::vector<State> before(n * n * n), after(n * n * n);
+    auto const index = [](auto const& x) { return x[0] + n * (x[1] + n * x[2]); };
+    forEach(amr::Region<3>(n), [&](auto const& x) { before[index(x)] = value(x); });
     if constexpr (std::is_same_v<State, radiation::M2>) {
-        radiation::transportM2(before, after, {4, 4, 4}, 0.5, dt, chi, ratio);
+        radiation::transportM2(before, after, {n, n, n}, 2. / n, dt, chi, ratio);
+    } else if constexpr (std::is_same_v<State, radiation::M3>) {
+        radiation::transportM3(before, after, {n, n, n}, 2. / n, dt, chi, ratio);
     } else {
-        radiation::transportM3(before, after, {4, 4, 4}, 0.5, dt, chi, ratio);
+        radiation::transportM4(before, after, {n, n, n}, 2. / n, dt, chi, ratio);
     }
     EXPECT_EQ(mesh.advance(dt, TimeStepping::subcycle, chi, ratio, false,
                   [](auto const&) {}), dt);
@@ -165,6 +176,59 @@ TEST(AmrRadiation, ThinScatteringPreservesTransversePressure) {
 TEST(AmrRadiation, ScatteringMatchesUniformAllMoments) {
     checkScattering<radiation::M2>();
     checkScattering<radiation::M3>();
+    checkScattering<radiation::M2, 8>();
+    checkScattering<radiation::M3, 8>();
+    checkScattering<radiation::M4, 8>();
+}
+
+TEST(AmrRadiation, HigherMomentSubcycleRetryAndRegrid) {
+    using U = radiation::M2;
+    amr::Radiation<U> mesh(12, 1, LayoutMode::octree, 4);
+    mesh.initialize([](auto const& x) {
+        double const e = x == amr::PointD<3>{5, 5, 5} ? 2. : 1.;
+        return U{e, e, 0, 0, e};
+    });
+    ASSERT_TRUE(mesh.adapt(.2));
+    size_t coarse = 0, fine = 0;
+    for (size_t p = 0; p < mesh.size(); ++p)
+        (mesh.region(p).level ? fine : coarse) += mesh.state(p).size();
+    ASSERT_GT(coarse, 0u);
+    ASSERT_GT(fine, 0u);
+    auto reference = mesh;
+    auto const step = [](auto& grid, auto const& check) {
+        return grid.advance(.025, TimeStepping::subcycle, 0., 1., false, check);
+    };
+    // Reject after one fine tick has committed. The next attempt must see
+    // the replacement states, including the previously frozen coarse layer.
+    size_t left = coarse + 2 * fine;
+    EXPECT_THROW(step(mesh, [&](U const&) {
+        if (!--left) throw std::runtime_error("late rejection");
+    }), std::runtime_error);
+    ASSERT_EQ(left, 0u);
+    ASSERT_EQ(mesh.lastCellUpdates(), 0u);
+    for (size_t p = 0; p < mesh.size(); ++p) {
+        ASSERT_EQ(mesh.state(p), reference.state(p));
+        for (auto *grid : {&mesh, &reference}) {
+            for (auto& u : grid->state(p)) u[1] = -u[0];
+        }
+    }
+    auto const accept = [](U const&) {};
+    ASSERT_EQ(step(mesh, accept), step(reference, accept));
+    EXPECT_EQ(mesh.lastCellUpdates(), coarse + 2 * fine);
+    ASSERT_TRUE(mesh.adapt(4.));
+    ASSERT_TRUE(reference.adapt(4.));
+    ASSERT_EQ(step(mesh, accept), step(reference, accept));
+    long double total = 0;
+    for (size_t p = 0; p < mesh.size(); ++p) {
+        ASSERT_EQ(mesh.region(p).level, 0);
+        ASSERT_EQ(mesh.state(p), reference.state(p));
+        for (auto const& u : mesh.state(p)) {
+            total += u[0];
+            EXPECT_EQ(u[1], -u[0]);
+            EXPECT_EQ(u[4], u[0]);
+        }
+    }
+    EXPECT_NEAR(total, 1729., 2.e-12);
 }
 
 TEST(AmrRadiation, VacuumNeighborsDoNotDivideByZero) {
