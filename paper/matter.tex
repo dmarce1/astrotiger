@@ -46,7 +46,7 @@ The ROS2-W abundance update reuses one pivoted factorization for both stages. An
 The rates and heating depend on the stage state. The Jacobian holds the rate coefficients fixed while differentiating the abundance factors.
 Negative trial populations trigger shorter substeps.
 The thermal terms include molecular cooling and prescribed radiation. The modern network includes shielding.
-This ideal-gas coupling uses stationary, non-self-gravitating grids. A prescribed photon spectrum does not evolve in response to absorption.
+The original ideal-gas tests use stationary grids without self-gravity. Section~\ref{sec:abelgravity} extends the coupling to expanding, self-gravitating gas. A prescribed photon spectrum does not evolve in response to absorption.
 
 \runin{Nuclear energy release}
 The \sourceguide{NUCLEAR.md}{burning module} selects one network at build time for either a single zone or reacting flow.
