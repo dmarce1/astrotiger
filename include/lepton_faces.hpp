@@ -28,16 +28,26 @@ inline double weightedPair(double a, double b, double left, double right) {
     return a == b ? a * (left + right) : a * left + b * right;
 }
 
-// Higher ranks accumulate one face at a time. Halve large operands
-// before addition, retaining the ordinary path for small components.
+// The two higher-rank faces share a scale. Halve large operands before
+// forming either sum, retaining the ordinary path for small components.
+#ifdef __CUDACC__
+__host__ __device__
+#endif
+inline double prepareMoment(double &u, double &flux, double courant) {
+    if (std::abs(u) >= 0x1p1022 || std::abs(flux) >= 0x1p1022) {
+        u *= .5;
+        flux *= .5;
+        return courant;
+    }
+    return .5 * courant;
+}
+
 #ifdef __CUDACC__
 __host__ __device__
 #endif
 inline double weightedFace(double u, double flux, double courant) {
-    if (std::abs(u) >= 0x1p1022 || std::abs(flux) >= 0x1p1022) {
-        return courant * (.5 * u + .5 * flux);
-    }
-    return (.5 * courant) * (u + flux);
+    double const weight = prepareMoment(u, flux, courant);
+    return weight * (u + flux);
 }
 
 } // namespace radiation::leptons

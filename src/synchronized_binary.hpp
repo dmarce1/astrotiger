@@ -51,7 +51,11 @@ inline Binary equilibrium(Mesh3 const& mesh, gravity::Solver& solver, std::vecto
     });
 
     std::vector<double> potential(mesh.size());
-    auto const power = [](double u) { return u > 0 ? u * std::sqrt(u) : 0.; };
+    auto const power = [](double u) {
+        // The density vanishes outside the star. Only take roots of bound enthalpy.
+        double const enthalpy = std::max(0., u);
+        return enthalpy * std::sqrt(enthalpy);
+    };
     std::vector<std::size_t> accretor;
     for (int iter = 1; iter <= 300; ++iter) {
         center = {};
