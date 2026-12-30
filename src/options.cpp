@@ -390,6 +390,8 @@ bool processOptions(int argc, char* argv[]) {
         ("mcfld.seed", withDefault(mc.seed), "packet random seed")
         ("mcfld.diffusionThreshold", withDefault(mc.diffusionThreshold),
             "minimum cell optical depth for hybrid diffusion (>=3)")
+        ("mcfld.p1Interface", withDefault(mc.p1Interface),
+            "convert entire packets and sample the outgoing P1 half current (local CPU)")
         ("mcfld.subcellInterface", withDefault(mc.subcellInterface), "reconstruct planar cut cells")
         ("mcfld.hydro", po::value(&mc.hydro), "evolve gas (default off for interface and sphere)")
         ("mcfld.velocityX", withDefault(mc.velocityX), "initial gas velocity along x in cm/s")
