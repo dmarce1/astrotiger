@@ -309,6 +309,10 @@ add_library(fo_ccz4 STATIC src/fo_ccz4.cpp src/fo_ccz4_run.cpp
   src/valencia_atmosphere.cpp src/bsk24.cpp src/tov.cpp src/rotating_star.cpp src/tov_run.cpp
   src/grmhd.cpp src/grmhd_coupled.cpp)
 target_link_libraries(fo_ccz4 PUBLIC dg_transforms)
+
+add_executable(ffe_pulsar benchmark/ffe/main.cpp)
+target_link_libraries(ffe_pulsar PRIVATE dg_transforms)
+
 include(src/grrad.cmake)
 
 add_library(linear_gr_valencia STATIC src/linear_gr_valencia.cpp src/linear_gr_valencia_run.cpp
@@ -1044,6 +1048,15 @@ if(BUILD_TESTING)
     tests/test_rotating_star.cpp tests/test_grmhd.cpp tests/test_grmhd_wave.cpp tests/test_grmhd_coupled.cpp)
   target_link_libraries(fo_ccz4_tests PRIVATE fo_ccz4 GTest::gtest_main)
   gtest_discover_tests(fo_ccz4_tests)
+
+  add_executable(ffe_tests tests/test_ffe.cpp)
+  target_link_libraries(ffe_tests PRIVATE dg_transforms GTest::gtest_main)
+  gtest_discover_tests(ffe_tests)
+  add_test(NAME FfePulsar.Wind COMMAND ffe_pulsar monopole 33 12 3 4 0.4 1 1 1)
+  set_tests_properties(FfePulsar.Wind PROPERTIES PASS_REGULAR_EXPRESSION "michel_outer")
+  add_test(NAME FfePulsar.InvalidSpin COMMAND ffe_pulsar dipole 33 12 3 4 1 1 1 1)
+  set_tests_properties(FfePulsar.InvalidSpin PROPERTIES WILL_FAIL TRUE)
+
   # Uniform Cartesian cases and oblique periodic MHD waves. Advance all
   # three moment hierarchies through physical faces and material updates.
   foreach(case noh gresho kelvin_helmholtz rayleigh_taylor isentropic_vortex
