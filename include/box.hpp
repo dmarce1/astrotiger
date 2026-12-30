@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <compare>
 #include <concepts>
 #include <cstddef>
@@ -49,17 +50,24 @@ struct Box {
         return upper_[d];
     }
 
-    constexpr Offset span(int d) const {
+    // A difference of two ordered signed bounds fits the corresponding
+    // unsigned type, even if the public linear offset cannot hold it.
+    constexpr auto axisLength(int d) const {
         if constexpr (std::signed_integral<T> && sizeof(T) == sizeof(Offset)) {
-            Offset length{};
-            if (lower_[d] < upper_[d] &&
-                __builtin_sub_overflow(upper_[d], lower_[d], &length)) {
-                throw std::overflow_error("Box span exceeds the offset type");
-            }
-            return length;
+            using U = std::make_unsigned_t<Offset>;
+            return lower_[d] < upper_[d] ? U(upper_[d]) - U(lower_[d]) : U{};
         } else {
             return lower_[d] < upper_[d] ? Offset(upper_[d]) - lower_[d] : Offset{};
         }
+    }
+
+    constexpr Offset span(int d) const {
+        auto const width = axisLength(d);
+        if constexpr (std::signed_integral<T> && sizeof(T) == sizeof(Offset)) {
+            if (width > std::numeric_limits<Offset>::max())
+                throw std::overflow_error("Box span exceeds the offset type");
+        }
+        return static_cast<Offset>(width);
     }
     constexpr Extents span() const {
         Extents result;
@@ -153,7 +161,7 @@ struct Box {
     template <typename U = T>
     constexpr bool contains(std::array<U, D> const& point) const {
         for (int d = 0; d < D; ++d) {
-            if (less(point[d], lower_[d]) || !less(point[d], upper_[d])) {
+            if (!atMost(lower_[d], point[d]) || !less(point[d], upper_[d])) {
                 return false;
             }
         }
@@ -162,7 +170,7 @@ struct Box {
     template <typename U>
     constexpr bool contains(Box<D, U> const& other) const {
         for (int d = 0; d < D; ++d) {
-            if (less(other.lower_[d], lower_[d]) || less(upper_[d], other.upper_[d])) {
+            if (!atMost(lower_[d], other.lower_[d]) || !atMost(other.upper_[d], upper_[d])) {
                 return false;
             }
         }
@@ -203,7 +211,7 @@ struct Box {
     {
         int longest = 0;
         for (int d = 1; d < D; ++d) {
-            if (span(d) > span(longest)) {
+            if (axisLength(d) > axisLength(longest)) {
                 longest = d;
             }
         }
@@ -344,7 +352,8 @@ struct Box {
         static_assert(width > 0);
         Box result = *this;
         result.lower_[d] = 0;
-        auto const packs = span(d) / width + (span(d) % width != 0);
+        auto const length = axisLength(d);
+        auto const packs = length / width + (length % width != 0);
         if (packs > std::numeric_limits<T>::max()) {
             throw std::overflow_error("Packed extent exceeds the coordinate type");
         }
@@ -373,7 +382,7 @@ struct Box {
                     auto const capacity = [n](Box const& part) {
                         size_t cells = 1;
                         for (int d = 0; d < D; ++d) {
-                            size_t const width = part.span(d);
+                            auto const width = part.axisLength(d);
                             cells = width && cells > n / width ? n : cells * width;
                         }
                         return cells;
@@ -443,9 +452,10 @@ private:
     constexpr void shrinkAxis(int d, std::pair<T, T> amount) {
         if constexpr (std::integral<T>) {
             // A halo consuming the whole axis leaves an empty range.
-            auto const width = span(d);
+            auto const width = axisLength(d);
             if (amount.first >= 0 && amount.second >= 0 &&
-                (amount.first >= width || amount.second >= width)) {
+                (std::cmp_greater_equal(+amount.first, width) ||
+                    std::cmp_greater_equal(+amount.second, width))) {
                 lower_[d] = upper_[d];
                 return;
             }
@@ -454,12 +464,48 @@ private:
         upper_[d] = adjust(upper_[d], amount.second, true);
     }
 
+    // Compare the whole parts first if rounding the integer to F could
+    // move a half-open face. Check the range before converting back.
+    template <std::integral I, std::floating_point F>
+    static constexpr std::partial_ordering compareCoordinate(I i, F f) {
+        if (std::isnan(f))
+            return std::partial_ordering::unordered;
+        if constexpr (std::numeric_limits<I>::digits > std::numeric_limits<F>::digits) {
+            constexpr F limit = F(__uint128_t(1) << std::numeric_limits<I>::digits);
+            if (f >= limit)
+                return std::partial_ordering::less;
+            if (f < F(std::numeric_limits<I>::lowest()))
+                return std::partial_ordering::greater;
+            I const whole = static_cast<I>(f);
+            if (i != whole)
+                return i <=> whole;
+        }
+        return F(i) <=> f;
+    }
+
     template <typename A, typename B>
     static constexpr bool less(A a, B b) {
         if constexpr (std::integral<A> && std::integral<B>) {
             return std::cmp_less(+a, +b);
+        } else if constexpr (std::integral<A> && std::floating_point<B>) {
+            return compareCoordinate(a, b) < 0;
+        } else if constexpr (std::floating_point<A> && std::integral<B>) {
+            return compareCoordinate(b, a) > 0;
         } else {
             return a < b;
+        }
+    }
+
+    template <typename A, typename B>
+    static constexpr bool atMost(A a, B b) {
+        if constexpr (std::integral<A> && std::floating_point<B>) {
+            return compareCoordinate(a, b) <= 0;
+        } else if constexpr (std::floating_point<A> && std::integral<B>) {
+            return compareCoordinate(b, a) >= 0;
+        } else if constexpr (std::floating_point<A> && std::floating_point<B>) {
+            return a <= b;
+        } else {
+            return !less(b, a);
         }
     }
 
@@ -509,7 +555,7 @@ constexpr void visitPacks(Box<D, T> const& box, F&& body) {
     if constexpr (D == 0) {
         body.template operator()<1>(typename Box<D, T>::Point{});
     } else if (!box.empty()) {
-        auto const remainder = box.span(D - 1) % maxWidth;
+        int const remainder = int(box.axisLength(D - 1) % maxWidth);
         auto const stop = box.upperBound(D - 1) - remainder;
         auto const row = [&](auto& index) {
             auto& i = index.back();
@@ -549,14 +595,17 @@ constexpr void revForEach(Box<D, T> const& box, F&& body) {
 
 template <int D, std::integral T, typename F>
 constexpr void forEach(Box<D, T> const& a, Box<D, T> const& b, F&& body) {
-    if (a.span() != b.span()) {
-        throw std::invalid_argument("forEach requires matching box shapes");
+    for (int d = 0; d < D; ++d) {
+        if (a.axisLength(d) != b.axisLength(d))
+            throw std::invalid_argument("forEach requires matching box shapes");
     }
     forEach(a, [&](auto const& index) {
-        using Offset = typename Box<D, T>::Offset;
+        // The paired coordinate fits T, but the distance from its origin
+        // can exceed the signed offset range.
+        using U = std::make_unsigned_t<typename Box<D, T>::Offset>;
         typename Box<D, T>::Point other;
         for (int d = 0; d < D; ++d) {
-            other[d] = b.lowerBound(d) + (Offset(index[d]) - a.lowerBound(d));
+            other[d] = T(U(b.lowerBound(d)) + (U(index[d]) - U(a.lowerBound(d))));
         }
         body(index, other);
     });
