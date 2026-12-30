@@ -29,6 +29,7 @@
 
 #include "amr_apex.hpp"
 #include "amr_collectives.hpp"
+#include "amr_composite_poisson.hpp"
 #include "amr_launch.hpp"
 #include "amr_parallel.hpp"
 #include "amr_poisson.hpp"
@@ -44,7 +45,7 @@
 
 namespace amr::distributed {
 namespace c = hpx::collectives;
-namespace {
+namespace slab_poisson {
 
 using Buffers = std::vector<std::vector<double>>;
 using Read = std::span<double const>;
@@ -124,9 +125,7 @@ int coarseWidth(int fallback) {
     return result;
 }
 
-}    // namespace
-
-struct PeriodicPoisson::Impl {
+struct PoissonHierarchy {
     int const n, fixed;
     bool const gpu;
     std::exception_ptr deviceFailure;
@@ -154,10 +153,10 @@ struct PeriodicPoisson::Impl {
     std::vector<double> scratch;
     size_t bytes = 0, packets = 0;
 
-    Impl(int width, double length, double gravitationalConstant, int cycles, bool useDevice,
+    PoissonHierarchy(int width, double length, double gravitationalConstant, int cycles, bool useDevice,
         gravity::Method method, bool p3mClouds = false)
       : n(width), fixed(cycles), gpu(useDevice), h(length / width), constant(gravitationalConstant) {
-        checkMethod(method);
+        PeriodicPoisson::checkMethod(method);
         if (p3mClouds && method != gravity::Method::p3m)
             throw std::invalid_argument("Cloud filtering requires distributed P3M gravity");
 #ifndef OCTOII_CUDA
@@ -890,6 +889,21 @@ struct PeriodicPoisson::Impl {
     }
 };
 
+}    // namespace slab_poisson
+
+using slab_poisson::Level;
+using slab_poisson::PoissonHierarchy;
+using slab_poisson::Range;
+using slab_poisson::Read;
+using slab_poisson::Write;
+
+struct PeriodicPoisson::Impl : PoissonHierarchy {
+    using PoissonHierarchy::PoissonHierarchy;
+};
+
 #include "amr_poisson_access.ipp"
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+#include "amr_composite_poisson.ipp"
+#endif
 
 }    // namespace amr::distributed

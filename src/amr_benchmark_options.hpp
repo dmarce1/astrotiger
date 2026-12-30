@@ -123,8 +123,8 @@ inline void checkBenchmark(std::string const &name, Options const &options) {
             !(options.initial.totalMass > 0 && std::isfinite(options.initial.totalMass)))
             throw std::invalid_argument("dark_matter AMR requires positive bounded particleCount and totalMass");
     } else if (isolated) {
-        if ((!mode.empty() && mode != "multipole") || options.run.finalTime != 0)
-            throw std::invalid_argument(name + " AMR requires multipole mode and no final time");
+        if ((!mode.empty() && mode != "multipole" && mode != "composite") || options.run.finalTime != 0)
+            throw std::invalid_argument(name + " AMR requires multipole mode (or composite) and no final time");
         if (!std::has_single_bit(unsigned(width)) || width < 16 || width > 128)
             throw std::invalid_argument(name + " AMR requires a power-of-two width in [16,128]");
         if (name == "gravity" && !(options.initial.totalMass > 0 && std::isfinite(options.initial.totalMass)))
