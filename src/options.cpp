@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
-#include <fstream>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -25,6 +24,7 @@
 #include "mhd_options.hpp"
 #include "problem_catalog.hpp"
 #include "problems.hpp"
+#include "run_option_validation.hpp"
 #include "saha_options.hpp"
 #include "scf_options.hpp"
 #include "star_formation_options.hpp"
@@ -441,17 +441,8 @@ bool processOptions(int argc, char* argv[]) {
         problems::printCatalog();
         return false;
     }
-    if (values.count("run.configFile")) {
-        auto const& path = values["run.configFile"].as<std::string>();
-        std::ifstream file{path};
-        if (!file) {
-            throw std::invalid_argument("Cannot open configuration file " + path);
-        }
-        po::store(po::parse_config_file(file, settings), values);
-        if (file.bad()) {
-            throw std::invalid_argument("Cannot read configuration file " + path);
-        }
-    }
+    readRunConfig(settings, values);
+    checkFiniteOptions(values);
     po::notify(values);
     dwd::checkOptions(values, opts.run.problem);
     checkScfOptions(values, opts.run.problem, opts.run.mode, opts.scf.contact);
