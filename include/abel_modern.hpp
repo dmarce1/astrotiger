@@ -52,6 +52,8 @@ public:
     Densities densities(std::span<double const> species, std::size_t cell) const;
     double react(std::span<double, massive> partial, double internal, double gamma, double seconds,
         Environment const& field, double tolerance) const;
+    double react(std::span<double, massive> partial, double internal,
+        detail::ThermalStep const& step) const;
 
 private:
     std::array<unsigned char, massive> index_{};

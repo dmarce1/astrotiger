@@ -189,6 +189,11 @@ Rates rates(double kelvin, Densities const& n, PhotoRates const& photo) {
             throw std::invalid_argument("Abel number densities must be finite and nonnegative");
         }
     }
+    detail::checkPhoto(photo);
+    return ratesForStage(kelvin, n, photo);
+}
+
+Rates ratesForStage(double kelvin, Densities const& n, PhotoRates const& photo) {
     Rates result;
     detail::RateTemperature const temperature(kelvin);
     result.base = detail::baseRates(temperature, photo, false);

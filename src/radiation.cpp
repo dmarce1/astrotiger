@@ -12,6 +12,7 @@
 #include "constants.hpp"
 #include "container_arithmetic.hpp"
 #include "cuda_radiation_exchange_detail.hpp"
+#include "gray_exchange_step.hpp"
 #include "radiation_node.hpp"
 #include "radiation_exchange.hpp"
 #include "radiation_state.hpp"
@@ -35,12 +36,22 @@ int solveImplicitRadiation(std::array<T, kDimensions + 1>& uR, std::array<T, kDi
         clight_rsla);
 }
 
+static void checkOpacity(Opacities opacity) {
+    if (!(opacity.kappa >= 0 && opacity.chi >= opacity.scattering && opacity.scattering >= 0 &&
+            std::isfinite(opacity.kappa) && std::isfinite(opacity.chi))) {
+        THROW("Invalid implicit radiation parameters");
+    }
+}
+
 static void checkExchangeParameters(T mu, Opacities opacity, T gamma, T dt, T clight_rsla) {
-    if (!(mu > 0 && gamma > 1 && dt >= 0 && opacity.kappa >= 0 &&
-            opacity.chi >= opacity.scattering && opacity.scattering >= 0 &&
-            clight_rsla >= 1 && std::isfinite(clight_rsla) && std::isfinite(mu) &&
-            std::isfinite(gamma) && std::isfinite(dt) && std::isfinite(opacity.kappa) &&
-            std::isfinite(opacity.chi))) {
+    if (!radiation::detail::GrayStage::valid(mu, gamma, dt, clight_rsla)) {
+        THROW("Invalid implicit radiation parameters");
+    }
+    checkOpacity(opacity);
+}
+
+static void checkDensity(T rho) {
+    if (!(rho > 0 && std::isfinite(rho))) {
         THROW("Invalid implicit radiation parameters");
     }
 }
@@ -48,9 +59,9 @@ static void checkExchangeParameters(T mu, Opacities opacity, T gamma, T dt, T cl
 static int implicitStage(std::array<T, 4>& uR, std::array<T, 4>& uG, T const rho,
     T const mu, Opacities const opacity, T const gamma, T const dt, T const* tau, T& thermal,
     T const clight_rsla) {
-    if (!(rho > 0 && std::isfinite(rho))) {
-        THROW("Invalid implicit radiation parameters");
-    }
+#ifndef NDEBUG
+    checkDensity(rho);
+#endif
     auto const cons = getCodeConstants();
     T const rhoC2 = rho * sqr(cons.c);
     T const cdt = cons.c * dt / clight_rsla;
@@ -172,12 +183,12 @@ int solveImplicitRadiationStage(std::array<T, 4>& uR, std::array<T, 4>& uG, T co
     T const mu, Opacities const opacity, T const gamma, T const dt, T const* tau, T& thermal,
     T const clight_rsla) {
     checkExchangeParameters(mu, opacity, gamma, dt, clight_rsla);
+    checkDensity(rho);
     return implicitStage(uR, uG, rho, mu, opacity, gamma, dt, tau, thermal, clight_rsla);
 }
 
-int radiation::detail::solveImplicitNode(std::array<T, 4>& uR, std::array<T, 4>& uG,
-    T const rho, T const mu, Opacities const opacity, T const gamma, T const dt, T* tau,
-    T const clight_rsla) {
+static int updateNode(std::array<T, 4>& uR, std::array<T, 4>& uG, T rho, T mu,
+    Opacities opacity, T gamma, T dt, T* tau, T clight_rsla) {
 #ifndef NDEBUG
     checkExchangeParameters(mu, opacity, gamma, dt, clight_rsla);
 #endif
@@ -190,13 +201,35 @@ int radiation::detail::solveImplicitNode(std::array<T, 4>& uR, std::array<T, 4>&
     return n;
 }
 
+int radiation::detail::solveImplicitNode(std::array<T, 4>& uR, std::array<T, 4>& uG,
+    T const rho, T const mu, Opacities const opacity, T const gamma, T const dt, T* tau,
+    T const clight_rsla) {
+    checkDensity(rho);
+    return updateNode(uR, uG, rho, mu, opacity, gamma, dt, tau, clight_rsla);
+}
+
+radiation::detail::M1Step::M1Step(double density, double weight, Opacities coefficients,
+    double index, double step, double ratio)
+  : rho(density), mu(weight), opacity(coefficients), gamma(index), dt(step), clight_rsla(ratio) {
+    checkExchangeParameters(mu, opacity, gamma, dt, clight_rsla);
+    checkDensity(rho);
+}
+
+radiation::detail::M1Step::M1Step(double density, Opacities coefficients, GrayStage const& stage)
+  : rho(density), mu(stage.mu), opacity(coefficients), gamma(stage.gamma),
+    dt(stage.dt), clight_rsla(stage.ratio) {
+    checkOpacity(opacity);
+    checkDensity(rho);
+}
+
+int radiation::detail::M1Step::solve(std::array<T, 4>& uR, std::array<T, 4>& uG, T* tau) const {
+    return updateNode(uR, uG, rho, mu, opacity, gamma, dt, tau, clight_rsla);
+}
+
 int solveImplicitRadiation(std::array<T, kDimensions + 1>& uR, std::array<T, kDimensions + 1>& uG,
     T const rho, T const mu, Opacities const opacity, T const gamma, T const dt, T* tau,
     T const clight_rsla) {
-#ifdef NDEBUG
-    checkExchangeParameters(mu, opacity, gamma, dt, clight_rsla);
-#endif
-    return radiation::detail::solveImplicitNode(uR, uG, rho, mu, opacity, gamma, dt, tau, clight_rsla);
+    return radiation::detail::M1Step(rho, mu, opacity, gamma, dt, clight_rsla).solve(uR, uG, tau);
 }
 
 void testRadiation() {

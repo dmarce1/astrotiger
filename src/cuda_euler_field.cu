@@ -507,7 +507,15 @@ struct EulerField::Impl {
         auto const size = blocks(cells);
         deposit<<<size, threads>>>(grid, sources.boxes.data(), sources.lists.data(), view.state, rhs);
         check(cudaGetLastError(), "CUDA Euler density projection");
-        if (particles) particles->deposit(rhs);
+        if (particles) {
+            // Kicks, drifts and rollback preserve the uploaded masses.
+#ifdef NDEBUG
+            if (initialized)
+                particles->deposit<false>(rhs);
+            else
+#endif
+                particles->deposit<true>(rhs);
+        }
         reduceField<Pass::mean>(rhs);
         reduceField<Pass::correct>(rhs);
         reduceField<Pass::peak>(rhs);

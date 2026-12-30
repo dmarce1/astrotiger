@@ -123,16 +123,23 @@ struct Bounds {
 // Only nonnegative maxima use atomics. A nonfinite trial cannot silently
 // disappear from a maximum reduction.
 __device__ void maximum(Key *dest, double value) {
+    // Callers supply a nonnegative maximum or the explicit failure sentinel.
+#ifndef NDEBUG
+    if (!isfinite(value)) value = INFINITY;
+#endif
     if (value != 0.)
-        atomicMax(dest, static_cast<Key>(__double_as_longlong(isfinite(value) ? value : INFINITY)));
+        atomicMax(dest, static_cast<Key>(__double_as_longlong(value)));
 }
 
+template <bool checkMass = true>
 __global__ void cloudKeys(Geometry g, EulerParticle const *bodies, int count, Key *keys,
     Bounds *bounds) {
     int const p = int(index());
     if (p >= count) return;
     auto const &body = bodies[p];
-    bool valid = body.mass > 0 && isfinite(body.mass);
+    bool valid = true;
+    if constexpr (checkMass)
+        valid = body.mass > 0 && isfinite(body.mass);
     for (int d = 0; d < 3; ++d)
         valid &= body.position[d] >= 0 && body.position[d] < g.length && isfinite(body.momentum[d]);
     if (!valid) {
@@ -163,11 +170,12 @@ __global__ void depositClouds(Geometry g, EulerParticle const *bodies, int count
     for (int j = p; j < count && (keys[j] >> idBits) == cell; ++j) {
         auto const &body = bodies[keys[j] & idMask];
         double const density = body.mass * inverseVolume;
+        bool const representable = isfinite(density);
         Cloud(g, body).visit(g, [&](int i, int l, int k, double w) {
             auto &v = rho[g.flatten(i, l, k)];
             // A corner can remain representable even if the full particle
             // mass divided by one field cell volume overflows.
-            v += isfinite(density) ? w * density : (w * body.mass) * inverseVolume;
+            v += representable ? w * density : (w * body.mass) * inverseVolume;
             peak = fmax(peak, v);
         });
     }
@@ -376,9 +384,10 @@ struct System {
         return order.Current();
     }
 
+    template <bool checkMass = true>
     void deposit(double *rho) {
         check(cudaMemsetAsync(bounds.data(), 0, sizeof(Bounds)), "CUDA Euler particle bounds");
-        cloudKeys<<<blocks(count), threads>>>(layout.g, storage->state.data(), count,
+        cloudKeys<checkMass><<<blocks(count), threads>>>(layout.g, storage->state.data(), count,
             storage->keys.data(), bounds.data());
         auto const *order = ordered();
         for (int c = 0; c < 8; ++c)

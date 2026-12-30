@@ -361,6 +361,7 @@ private:
             grids[g].stageDerivative(dt * c / ratio, 0, dx * exchange.transportExtinction(g));
             state[g] = &grids[g].template endStep<false>();
         }
+        radiation::MultigroupStep const step(rho, mu, gamma, dt, ratio);
         for (std::size_t i = 0; i < gas[0][0].size(); ++i) {
             std::array<double, 4> material;
             for (int f = 0; f < 4; ++f) {
@@ -372,7 +373,7 @@ private:
                 }
             }
             auto z = pairMeans(i);
-            exchange.solve(nodes, material, rho, mu, gamma, dt, ratio, dimensions == 1, z);
+            exchange.solve(nodes, material, step, dimensions == 1, z);
             for (std::size_t k = 0; k < pairs.size(); ++k) {
                 pairs[k][1][0][i] = z[k];
             }
@@ -484,6 +485,7 @@ private:
             }
             // The final stage may overwrite row zero after reading each cell's predictor.
             auto& current = source[last ? 0 : s];
+            radiation::MultigroupStep const step(rho, mu, gamma, dt * diagonal, ratio);
             for (std::size_t i = 0; i < gas[0][0].size(); ++i) {
                 std::array<Nodes, 4> gasNodes;
                 for (int f = 0; f < 4; ++f) {
@@ -534,8 +536,7 @@ private:
                         checkMaterial(gasNodes, q);
                     }
                     exchange.stageRate(std::span(nodes).subspan(q * grids.size(), grids.size()),
-                        material, rho, mu, gamma, dt * diagonal, ratio, dimensions == 1,
-                        pairNode(q));
+                        material, step, dimensions == 1, pairNode(q));
                 }
                 for (std::size_t k = 0; k < pairs.size(); ++k) {
                     Nodes z;

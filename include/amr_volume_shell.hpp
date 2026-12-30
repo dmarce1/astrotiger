@@ -429,6 +429,7 @@ public:
                 }
             }
 
+            auto const stage = physics_.stage(dt);
             for (int p = 0; p < patches(); ++p) {
                 if (!owns(p)) continue;
                 auto const &[level, box] = layout_[p];
@@ -436,7 +437,7 @@ public:
                 int const end = offsets_[p] + box.volume();
                 for (int i = offsets_[p]; i < end; ++i) {
                     auto &[u, g] = trial_[i];
-                    auto const added = physics_.apply(u, g, job_.dust ? power_[i] : 0., time_, dt);
+                    auto const added = physics_.apply(u, g, job_.dust ? power_[i] : 0., time_, stage);
                     for (int k = 0; k < 3; ++k) delta[emission + k] += weight * added[k];
                     if (!(g[3] > 0 && g[5] > 0 && g.energyResidual(1 / g[3]) > 0 && admissible(u, false)))
                         throw std::runtime_error("Nonphysical Cartesian shell trial");

@@ -55,6 +55,17 @@ double react(auto& gas, species::Block& species, double dt, bool before) {
 #else
     constexpr bool device = false;
 #endif
+    if (!species.cells) return 0;
+    HydroBurnStep const step = [&] {
+        try {
+            return HydroBurnStep(dt);
+        } catch (std::out_of_range const& error) {
+            if (before) throw;
+            throw Reject(error.what());
+        } catch (std::domain_error const& error) {
+            throw Reject(error.what());
+        }
+    }();
     std::vector<double> buffer((n + 2) * Q * capacity);
     double heat = 0;
     for (std::size_t start = 0; start < species.cells; start += capacity) {
@@ -96,14 +107,14 @@ double react(auto& gas, species::Block& species, double dt, bool before) {
 #ifdef OCTOII_NUCLEAR_CUDA
             if (device) {
                 auto const& h = getOptions().hydro;
-                gpu::solve(std::span(buffer).first((n + 2) * points), points, dt * b.timeUnit,
+                gpu::solve(std::span(buffer).first((n + 2) * points), points, step.seconds,
                     gpu::Input::conserved, {h.densityUnit, h.velocityUnit * h.velocityUnit,
                         0.5 * b.maxEnergyFraction});
             } else
 #endif
             {
                 for (std::size_t q = 0; q < points; ++q) {
-                    double const delta = burnNode(field(0, q), field(1, q), dt, {&field(2, q), n});
+                    double const delta = step.burn(field(0, q), field(1, q), {&field(2, q), n});
                     if (std::abs(delta) > 0.5 * b.maxEnergyFraction * field(1, q))
                         throw Reject("Nuclear heat exceeds burn.maxEnergyFraction");
                     field(1, q) = delta;
