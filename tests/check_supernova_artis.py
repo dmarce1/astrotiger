@@ -83,6 +83,22 @@ class Artis(unittest.TestCase):
         self.assertEqual(outer[2][32], .5)
         self.assertEqual(outer[2][2], .5)
 
+    def test_thin_shell_mass(self):
+        inner = 1.e9
+        masses = [0., 1.]
+        composition = [{}, {"ni56": 1.}]
+        # The first width doubles on conversion to km/s and back. For the
+        # second the edges survive, but ARTIS's cube subtraction loses mass.
+        for n in (1, 2):
+            path = self.directory.with_name(f"thin-{n}")
+            outer = inner + n*math.ulp(inner)
+            with self.subTest(n=n), self.assertRaisesRegex(ValueError, "shell mass"):
+                export(path, [0., inner, outer], masses, composition, 1.)
+            self.assertFalse(path.exists())
+
+        export(self.directory, [0., inner, inner+1000.], masses, composition, 1.)
+        self.assertAlmostEqual(list(self.read())[1][0], 1., delta=1.e-9)
+
     def test_input_limits(self):
         for mix, day in [({"ni56": 1.}, 0), ({"fe56": 1.}, math.inf), ({"fe56": 1.}, 1.e40),
                          ({"ni56": .7}, 1.), ({"n": 1.}, 1.), ({"ni65": 1.}, 1.)]:

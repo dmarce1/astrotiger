@@ -1,6 +1,6 @@
 """Write spherical, homologous ejecta for ARTIS v2026.11.9. See ARTIS.md."""
 
-from math import fsum, isfinite, log10
+from math import fsum, isclose, isfinite, log10, pi
 from pathlib import Path
 from warnings import warn
 
@@ -30,6 +30,12 @@ def export(directory, edges, masses, isotopes, day=0.001):
         outer = (float(edges[i+1]) / 1.e5) * 1.e5
         if outer <= inner:
             raise ValueError("Unresolvable ARTIS velocity boundaries")
+        # ARTIS v2026.11.9 grid.cc get_inputcellvolume subtracts the
+        # rounded velocity cubes. Even increasing edges can corrupt mass.
+        if mass:
+            volume = (4*pi/3) * (outer*outer*outer - inner*inner*inner)
+            if not isclose(density[i] * volume, mass, rel_tol=1.e-9):
+                raise ValueError(f"Unresolvable ARTIS shell mass at index {i}")
         inner = outer
         for name, value in shell.items():
             if name not in charge:
