@@ -117,8 +117,10 @@ private:
     static constexpr bool kSource = requires(Domain d) { d.work; };
     static constexpr bool kPhysical = !std::is_same_v<Domain, PeriodicDomain>;
     static constexpr bool kM1 = requires { requires State<Type>::kM1; };
-    // The AMR limiter reads transferred polynomials and does not exchange shock flags.
-    static constexpr bool kShockControl = !patchFlux && kDimensionCount > 1 &&
+    // Uniform ADER uses the patch predictor, but owns both ends of every face.
+    // Runtime AMR patches do not exchange shock flags.
+    static constexpr bool kShockControl = (kAder ? interiorWidth > 0 : !patchFlux) &&
+        kDimensionCount > 1 &&
         std::is_same_v<State<Type>, EulerStateHLLC<Type, kDimensionCount>>;
     static constexpr Type kZero = Type(0);
     static constexpr Type kOne = Type(1);

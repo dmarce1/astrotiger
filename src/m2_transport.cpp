@@ -16,6 +16,7 @@
 #include "cuda_radiation.hpp"
 #include "dg/dg_matrices.hpp"
 #endif
+#include "gray_exchange_step.hpp"
 #include "gray_scattering.hpp"
 #include "m2_transport.hpp"
 #include "m3_transport.hpp"
@@ -195,13 +196,9 @@ static int exchangeMoments(Moments const& u, std::array<double, 4> const& gas, d
     double const mu, Opacities const opacity, double const gamma, double const dt, double* tau,
     double const clight_rsla, bool const slab, Moments& result, std::array<double, 4>* updatedGas) {
     using namespace moment_detail;
-    if (!(rho > 0 && mu > 0 && gamma > 1 && dt >= 0 && opacity.kappa >= 0 &&
-            opacity.chi >= opacity.scattering && opacity.scattering >= 0 && !opacity.marshak &&
-            clight_rsla >= 1 && std::isfinite(clight_rsla) && std::isfinite(rho) &&
-            std::isfinite(mu) && std::isfinite(gamma) && std::isfinite(dt) &&
-            std::isfinite(opacity.kappa) && std::isfinite(opacity.chi))) {
-        throw std::invalid_argument("Invalid radiation material parameters");
-    }
+#ifndef NDEBUG
+    detail::MomentStep(rho, mu, opacity, gamma, dt, clight_rsla);
+#endif
     if ((dt == 0 && updatedGas) || (opacity.kappa == 0 && opacity.chi == 0)) {
         return 0;
     }
@@ -390,49 +387,73 @@ static int exchangeMoments(Moments const& u, std::array<double, 4> const& gas, d
     throw std::runtime_error("Implicit radiation exchange failed to converge");
 }
 
+detail::MomentStep::MomentStep(double density, double weight, Opacities coefficients,
+    double index, double step, double ratio)
+  : MomentStep(density, coefficients, GrayStage(weight, index, step, ratio)) {}
+
+detail::MomentStep::MomentStep(double density, Opacities coefficients, GrayStage const& stage)
+  : rho(density), mu(stage.mu), opacity(coefficients), gamma(stage.gamma),
+    dt(stage.dt), clight_rsla(stage.ratio) {
+    if (!(rho > 0 && opacity.kappa >= 0 && opacity.chi >= opacity.scattering &&
+            opacity.scattering >= 0 && !opacity.marshak && std::isfinite(rho) &&
+            std::isfinite(opacity.kappa) && std::isfinite(opacity.chi))) {
+        throw std::invalid_argument("Invalid radiation material parameters");
+    }
+}
+
+template <class Moments>
+int detail::MomentStep::solve(Moments& u, std::array<double, 4>& gas, double* tau, bool slab) const {
+    return exchangeMoments(u, gas, rho, mu, opacity, gamma, dt, tau, clight_rsla, slab, u, &gas);
+}
+
+template <class Moments>
+Moments detail::MomentStep::rate(Moments const& u, std::array<double, 4> const& gas, bool slab) const {
+    Moments rate{};
+    exchangeMoments(u, gas, rho, mu, opacity, gamma, dt, nullptr, clight_rsla, slab, rate, nullptr);
+    return rate;
+}
+
+template int detail::MomentStep::solve(M2&, std::array<double, 4>&, double*, bool) const;
+template M2 detail::MomentStep::rate(M2 const&, std::array<double, 4> const&, bool) const;
+template int detail::MomentStep::solve(M3&, std::array<double, 4>&, double*, bool) const;
+template M3 detail::MomentStep::rate(M3 const&, std::array<double, 4> const&, bool) const;
+template int detail::MomentStep::solve(M4&, std::array<double, 4>&, double*, bool) const;
+template M4 detail::MomentStep::rate(M4 const&, std::array<double, 4> const&, bool) const;
+
 int solveImplicitM2(M2& u, std::array<double, 4>& gas, double const rho, double const mu,
     Opacities const opacity, double const gamma, double const dt, double* tau,
     double const clight_rsla, bool const slab) {
-    return exchangeMoments(u, gas, rho, mu, opacity, gamma, dt, tau, clight_rsla, slab, u, &gas);
+    return detail::MomentStep(rho, mu, opacity, gamma, dt, clight_rsla).solve(u, gas, tau, slab);
 }
 
 M2 m2StageRate(M2 const& u, std::array<double, 4> const& gas, double const rho, double const mu,
     Opacities const opacity, double const gamma, double const diagonalDt, double const clight_rsla,
     bool const slab) {
-    M2 rate{};
-    exchangeMoments(
-        u, gas, rho, mu, opacity, gamma, diagonalDt, nullptr, clight_rsla, slab, rate, nullptr);
-    return rate;
+    return detail::MomentStep(rho, mu, opacity, gamma, diagonalDt, clight_rsla).rate(u, gas, slab);
 }
 
 int solveImplicitM3(M3& u, std::array<double, 4>& gas, double const rho, double const mu,
     Opacities const opacity, double const gamma, double const dt, double* tau,
     double const clight_rsla, bool const slab) {
-    return exchangeMoments(u, gas, rho, mu, opacity, gamma, dt, tau, clight_rsla, slab, u, &gas);
+    return detail::MomentStep(rho, mu, opacity, gamma, dt, clight_rsla).solve(u, gas, tau, slab);
 }
 
 M3 m3StageRate(M3 const& u, std::array<double, 4> const& gas, double const rho, double const mu,
     Opacities const opacity, double const gamma, double const diagonalDt, double const clight_rsla,
     bool const slab) {
-    M3 rate{};
-    exchangeMoments(
-        u, gas, rho, mu, opacity, gamma, diagonalDt, nullptr, clight_rsla, slab, rate, nullptr);
-    return rate;
+    return detail::MomentStep(rho, mu, opacity, gamma, diagonalDt, clight_rsla).rate(u, gas, slab);
 }
 
 int solveImplicitM4(M4& u, std::array<double, 4>& gas, double const rho, double const mu,
     Opacities const opacity, double const gamma, double const dt, double* tau,
     double const clight_rsla, bool const slab) {
-    return exchangeMoments(u, gas, rho, mu, opacity, gamma, dt, tau, clight_rsla, slab, u, &gas);
+    return detail::MomentStep(rho, mu, opacity, gamma, dt, clight_rsla).solve(u, gas, tau, slab);
 }
 
 M4 m4StageRate(M4 const& u, std::array<double, 4> const& gas, double const rho, double const mu,
     Opacities const opacity, double const gamma, double const diagonalDt, double const clight_rsla,
     bool const slab) {
-    M4 rate{};
-    exchangeMoments(
-        u, gas, rho, mu, opacity, gamma, diagonalDt, nullptr, clight_rsla, slab, rate, nullptr);
-    return rate;
+    return detail::MomentStep(rho, mu, opacity, gamma, diagonalDt, clight_rsla).rate(u, gas, slab);
 }
 
 }    // namespace radiation

@@ -12,6 +12,7 @@
 #include <gtest/gtest.h>
 
 #include "constants.hpp"
+#include "gray_exchange_step.hpp"
 #include "m2_transport.hpp"
 #include "m3_transport.hpp"
 #include "multigroup.hpp"
@@ -1227,6 +1228,43 @@ TYPED_TEST(Multigroup, UnresolvedEquilibriumTransferCannotEraseColdGas) {
     exchange.solve(u, gas, 1, mu, gammaGas, 1, 1, true);
     EXPECT_DOUBLE_EQ(gas[3], cold);
     EXPECT_DOUBLE_EQ(u[0][0], 1);
+}
+
+TEST(ExchangeSweep, RejectInvalidFixedInputsEvenForZeroDuration) {
+    using radiation::detail::M1Step;
+    using radiation::detail::MomentStep;
+    Opacities const vacuum{0, 0, 0};
+    EXPECT_ANY_THROW((void) M1Step(infinity, 1, vacuum, gammaGas, 0, 1));
+    EXPECT_ANY_THROW((void) M1Step(rho, infinity, vacuum, gammaGas, 0, 1));
+    EXPECT_THROW((void) MomentStep(rho, 1, vacuum, infinity, 0, 1), std::invalid_argument);
+    EXPECT_THROW((void) MomentStep(rho, 1, vacuum, gammaGas, 0, infinity), std::invalid_argument);
+    EXPECT_THROW((void) radiation::MultigroupStep(rho, 1, gammaGas, infinity, 1),
+        std::invalid_argument);
+    Gas gas{0, 0, 0, heat};
+    radiation::M2 u{};
+    EXPECT_THROW(radiation::solveImplicitM2(u, gas, rho, infinity, vacuum, gammaGas, 0, nullptr, 1),
+        std::invalid_argument);
+    Gas rad{0, 0, 0, blackbody};
+    EXPECT_ANY_THROW(solveImplicitRadiation(rad, gas, rho, 1, vacuum, gammaGas, 0, nullptr, infinity));
+}
+
+TYPED_TEST(Multigroup, SweepChecksEachCellAndMatchesScalarExchange) {
+    std::array<FrequencyGroup, 1> const bands{{{infinity, 1, 0}}};
+    TypeParam solver(bands);
+    radiation::MultigroupStep const step(rho, this->mu, gammaGas, .5, 1);
+    for (double energy : {.002, .001, .0002}) {
+        std::array<typename TypeParam::Moments, 1> u{this->isotropic(energy)};
+        Gas gas{0, 0, 0, heat};
+        auto reference = u;
+        auto material = gas;
+        solver.solve(reference, material, rho, this->mu, gammaGas, .5, 1, true);
+        solver.solve(u, gas, step, true);
+        EXPECT_EQ(u, reference);
+        EXPECT_EQ(gas, material);
+        gas[3] = -heat;
+        EXPECT_THROW(solver.solve(u, gas, step, true), std::domain_error);
+        EXPECT_EQ(u, reference);
+    }
 }
 
 TEST(FrequencyGroup, RejectInvalidPartitions) {

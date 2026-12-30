@@ -8,6 +8,7 @@
 #include "grrad_parallel.hpp"
 #include "grrad_spectrum.hpp"
 #include "grrad_stencil.hpp"
+#include "grrad_validated.hpp"
 #include "valencia_coupled.hpp"
 #ifdef GRRAD_CUDA
 #include "grrad_cuda_exchange.hpp"
@@ -76,21 +77,19 @@ struct Evaluation {
     }
 };
 
-void evaluateCPU(Transport &tr, Grid const &g, std::span<fo_ccz4::State const> geometry,
+void evaluateCPU(auto const &evaluate, Grid const &g, std::span<fo_ccz4::State const> geometry,
     std::span<Material const> matter, std::span<double const> u, Evaluation &e,
     std::span<State> gain, std::span<Moments> stress) {
     std::ranges::fill(gain, State{});
     std::ranges::fill(stress, Moments{});
-    for (std::size_t i = 0; i < g.points; ++i) {
-        Frame const f(geometry[geometry.size() == 1 ? 0 : i]);
-        Material const mat = matter.empty() ? Material{} : matter[matter.size() == 1 ? 0 : i];
+    detail::forEachPoint(g.points, geometry, matter, [&](std::size_t i, Frame const &f, Material const &mat) {
         for (std::size_t b = 0; b < g.bands; ++b) {
             auto const o = i * g.width() + b * g.fields;
             auto const part = [&](auto &a) {
                 return a.empty() ? std::span<double>{} : std::span(a).subspan(o, g.fields);
             };
             State exchange{};
-            auto const m = tr.evaluate(f, u.subspan(o, g.fields), part(e.source),
+            auto const m = evaluate(f, u.subspan(o, g.fields), part(e.source),
                 std::span(e.flux).subspan(o * 3, 3 * g.fields), mat, &exchange, part(e.blue), part(e.red));
             if (!gain.empty()) {
                 for (int k = 0; k < 4; ++k) gain[i][k] += exchange[k];
@@ -104,7 +103,7 @@ void evaluateCPU(Transport &tr, Grid const &g, std::span<fo_ccz4::State const> g
                 }
             }
         }
-    }
+    });
 }
 
 } // namespace
@@ -183,8 +182,7 @@ double Parallel::stage(Transport &tr, Shape orders, Vec const &dx, double dt, bo
                 e.edge[b] = {x / (x - (b ? groups[b - 1].upper : 0)),
                     b + 2 == g.bands ? 1 : x / (groups[b + 1].upper - x)};
             }
-            for (std::size_t i = 0; i < n; ++i) {
-                Frame const frame(geometry[geometry.size() == 1 ? 0 : i]);
+            detail::forEachFrame(n, geometry, [&](std::size_t i, Frame const &frame) {
                 e.projection[i].volume = frame.volume;
                 for (int j = 0; j < 3; ++j) {
                     Vec unit{};
@@ -192,7 +190,7 @@ double Parallel::stage(Transport &tr, Shape orders, Vec const &dx, double dt, bo
                     auto const column = frame.lower(unit);
                     for (int k = 0; k < 3; ++k) e.projection[i].lower[k][j] = column[k];
                 }
-            }
+            });
         }
 #ifdef GRRAD_CUDA
         if (device()) {
@@ -205,7 +203,8 @@ double Parallel::stage(Transport &tr, Shape orders, Vec const &dx, double dt, bo
             return;
         }
 #endif
-        evaluateCPU(tr, g, geometry, matter, u, e, gain, stress);
+        auto const evaluate = [&tr](auto &&...args) { return tr.evaluateValidated(args...); };
+        evaluateCPU(evaluate, g, geometry, matter, u, e, gain, stress);
     }, v);
     double inv = 0;
     for (int d = 0; d < 3; ++d) {
@@ -265,6 +264,9 @@ void Parallel::advanceCoupled(Transport &tr, Vec const &dx, double dt, std::span
             throw std::invalid_argument("Invalid coupled GR radiation mesh or closure");
         }
         if (!fixed) gravity.validate();
+        if (implicit && exchangeActive) {
+            detail::validateOpacity(opacity.absorption, opacity.scattering);
+        }
         geometry.reserve(count);
         if (exchangeActive && !implicit) matter.reserve(count);
         g.fields = 5;
@@ -287,7 +289,8 @@ void Parallel::advanceCoupled(Transport &tr, Vec const &dx, double dt, std::span
             geometry.push_back(cell.geometry);
             valencia::Point const point(cell.geometry, cell.gas, opacity.gamma);
             if (exchangeActive && !implicit) {
-                matter.push_back(opacity.at(Frame(cell.geometry), point.primitive));
+                // stage validates each material before evaluating the CPU or GPU source.
+                matter.push_back(detail::thermalMaterial(opacity, Frame(cell.geometry), point.primitive));
             }
             auto const source = valencia::sources(cell.geometry, point);
             std::copy(source.begin(), source.end(), gas.source.begin() + 5 * i);
@@ -362,7 +365,7 @@ void Parallel::advanceCoupled(Transport &tr, Vec const &dx, double dt, std::span
                 for (std::size_t i = 0; i < count; ++i) {
                     State rad{};
                     std::copy_n(updated.data() + 4 * i, 4, rad.begin());
-                    exchange(next[i].geometry, rad, next[i].gas, opacity, dt);
+                    detail::exchangeValidated(next[i].geometry, rad, next[i].gas, opacity, dt);
                     std::copy_n(rad.begin(), 4, updated.data() + 4 * i);
                 }
             }

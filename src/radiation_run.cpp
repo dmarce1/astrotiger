@@ -23,6 +23,7 @@
 #include "constants.hpp"
 #include "gaussian_pulse.hpp"
 #include "gray_exchange.hpp"
+#include "gray_exchange_step.hpp"
 #include "hyper_subgrid.hpp"
 #include "imex_runge_kutta.hpp"
 #include "lepton_transport.hpp"
@@ -571,12 +572,14 @@ namespace {
                 auto const face = [&](int i, int j) {
                     return solveRiemannProblem(u[i], u[j], 0, opacity.chi * spacing);
                 };
+                radiation::detail::M1Step const exchange(rho, mu, opacity, gamma, dt,
+                    getOptions().radiation.clightRsla);
                 auto const periodic = face(n - 1, 0);
                 auto left = periodic;
                 for (int i = 0; i < n; ++i) {
                     auto const right = i + 1 == n ? periodic : face(i, i + 1);
                     v[i] = u[i] + (dt / (ratio * spacing)) * (left - right);
-                    solveImplicitRadiation(v[i], gas[i], rho, mu, opacity, gamma, dt);
+                    exchange.solve(v[i], gas[i], nullptr);
                     left = right;
                 }
                 std::swap(current, result);

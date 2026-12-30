@@ -61,14 +61,20 @@
     }
 
     void aderFaces(int dim, CellBox const& faces, std::ptrdiff_t leftOffset, Type scale,
-        amr::RotationSample<kModeCount> sample = {}) {
+        ShockControl const &shocks, amr::RotationSample<kModeCount> sample = {}) {
         using FaceBasis = ader::Basis<kDimensionCount - 1, kModeCount, degree>;
         forEachSimd<Type>(faces, [&]<typename V>(auto const& point) {
             auto const rightCell = interior.flatten(point);
             auto const leftCell = rightCell + leftOffset;
             auto left = aderTrace<V>(leftCell, dg::toFace(dim + 1, +1));
             auto const right = aderTrace<V>(rightCell, dg::toFace(dim + 1, -1));
-            projectEulerFlux<kDimensionCount>(left, right, dim, rightCell, sample);
+            if constexpr (kShockControl) {
+                // One flag per spatial face, shared by all space-time nodes.
+                projectFlux<kDimensionCount>(left, right, dim, leftCell,
+                    shocks.template face<V>(leftCell, dim));
+            } else {
+                projectEulerFlux<kDimensionCount>(left, right, dim, rightCell, sample);
+            }
             static_assert(FaceBasis::average[0] == 0);
             recordMass<true>(dim, leftCell, left, leftCell, rightCell, scale);
             for (int f = 0; f < kFieldCount; ++f) {
@@ -104,7 +110,7 @@
     using FaceValues = std::array<std::array<V, kNodeSurface>, kFaceFields>;
 
     // Use the unused stage mean row for pressure unless adding to a live residual.
-    void detectShocks(ShockControl &shocks, Subgrid &stage, bool accumulate) const {
+    void detectShocks(ShockControl &shocks, auto &stage, bool accumulate) const {
         std::valarray<Type> scratch(accumulate ? interior.volume() : 0);
         auto& pressure = accumulate ? scratch : stage[0][0];
         forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
@@ -146,11 +152,11 @@
     }
 
     // Replace the left state with the modal flux shared by both neighbors.
-    template <typename V>
-    void projectFlux(
-        FaceValues<V> &left, FaceValues<V> const &right, int dim, size_t leftCell,
-        auto const &...faceData) {
-        for (int node = 0; node < kNodeSurface; ++node) {
+    template <int dimensions = kDimensionCount - 1, typename V, size_t nodes>
+    void projectFlux(std::array<std::array<V, nodes>, kFaceFields> &left,
+        std::array<std::array<V, nodes>, kFaceFields> const &right, int dim,
+        size_t leftCell, auto const &...faceData) {
+        for (size_t node = 0; node < nodes; ++node) {
             if constexpr (kGray) {
                 // Each strip already holds its half of the numerical flux.
                 for (int f = 0; f < kFieldCount; ++f) {
@@ -189,8 +195,7 @@
                 if (ctField(f)) {
                     continue;
                 }
-                dgAnalyzeInPlace<V, kDimensionCount - 1, kModeCount, kSolverQuadrature, degree>(
-                    left[f]);
+                dgAnalyzeInPlace<V, dimensions, kModeCount, kSolverQuadrature, degree>(left[f]);
             }
         }
     }

@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "amr_apex.hpp"
 #include "amr_distribution.hpp"
 #include "amr_partition.hpp"
 #include "amr_volume_exchange.hpp"
@@ -487,6 +488,7 @@ public:
     }
 
     bool step(double dt, bool veto = false) {
+        OCTOII_APEX_PHASE(volumeTime, "radiation.volume");
         if (!accepted({double(!(dt > 0 && dt <= maxStep_ && dt / job_.ratio > 0 &&
                 time_ + dt > time_ && std::isfinite(time_ + dt)) ||
                 steps_ == std::numeric_limits<long long>::max()), dt, -dt, 0}))
@@ -500,6 +502,7 @@ public:
         double const h[] = {length_ / job_.width, 0.5 * length_ / job_.width};
         double const lambda[] = {dt / (job_.ratio * h[0]), dt / (job_.ratio * h[1])};
         auto const work = [&] {
+            OCTOII_APEX_PHASE(interiorTime, "radiation.volume_interior");
             for (int p = 0; p < patches(); ++p)
                 if (owns(p)) interior(p, lambda[layout_[p].level], dt);
         };
@@ -533,6 +536,7 @@ public:
         try {
             if (!part_) work();
             if (!veto) {
+                OCTOII_APEX_PHASE(facesTime, "radiation.volume_faces");
                 for (auto const& e : interfaces_) {
                     auto const [p, i] = e.left;
                     auto const [q, j] = e.right;
@@ -549,6 +553,9 @@ public:
                         job_.width * r + layout_[q].box.lowerBound(0));
                     stats_.corrected += applied && owns(p);
                 }
+                OCTOII_APEX_NEXT(facesTime, "radiation.volume_source");
+                std::optional<GrayStage> stage;
+                if (gas_) stage.emplace(gas_->setup.mu, gas_->setup.gamma, dt, job_.ratio);
                 for (int p = 0; p < patches(); ++p) {
                     if (!owns(p)) continue;
                     if constexpr (order == 1) {
@@ -572,7 +579,7 @@ public:
                         auto const i = box.flatten(x);
                         auto& u = trial_[p][i];
                         int const key = job_.width * level + x[0];
-                        if (gas_) gas_->apply(p, i, key, u, dt, job_.ratio);
+                        if (gas_) gas_->apply(p, i, key, u, *stage);
                         else if (wall_) veto |= !wall_->exchange(p, i, u, dt, job_.ratio);
                         else plane::scatter(u, dt * chi_ / job_.ratio);
                         veto |= !valid(u);

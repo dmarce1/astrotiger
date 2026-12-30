@@ -270,6 +270,7 @@ struct Options {
         std::uint64_t seed = 42;
         double diffusionThreshold = 3;
         bool subcellInterface = false;
+        bool p1Interface = false;
         bool hydro = false;
         double velocityX = 0;
         std::string transport = "hybrid";
@@ -381,7 +382,7 @@ struct Options {
             ar & lightcone.mapSize & lightcone.directory & lightcone.observerTime & lightcone.interval;
         ar & checkpoint.restart & checkpoint.interval;
         ar & mcfld.packetsPerCell & mcfld.maxPackets & mcfld.seed;
-        ar & mcfld.diffusionThreshold & mcfld.subcellInterface;
+        ar & mcfld.diffusionThreshold & mcfld.subcellInterface & mcfld.p1Interface;
         ar & mcfld.hydro & mcfld.velocityX & mcfld.transport & mcfld.boundary;
         ar & mcfld.cuda & mcfld.maxCells;
     }

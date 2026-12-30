@@ -235,6 +235,7 @@ struct Engine::Impl {
     std::exception_ptr failure;
     Buffer<double> values, spatial;
     Buffer<MaterialBand> bands;
+    double maxAbsorption = 0.;
     bool varying = false, material = false, interleaved = false;
     MaterialUnits units{};
     std::size_t groups = 0, size = 0;
@@ -539,7 +540,19 @@ void Engine::load(double const *values, std::size_t groups, bool interleaved, do
         d.size = d.n * (groups + interleaved);
         d.values.upload(values, d.size);
         if (spatial) d.spatial.upload(spatial, groups * d.n);
-        if (bands) d.bands.upload(bands, groups);
+        if (bands) {
+            d.maxAbsorption = 0.;
+            for (std::size_t g = 0; g < groups; ++g) {
+                double const absorption = bands[g].absorption;
+                if (!(absorption >= 0. && std::isfinite(absorption))) {
+                    // Reject at the existing step vote, including after a local load.
+                    d.maxAbsorption = std::numeric_limits<double>::infinity();
+                    break;
+                }
+                d.maxAbsorption = std::max(d.maxAbsorption, absorption);
+            }
+            d.bands.upload(bands, groups);
+        }
         check(cudaStreamSynchronize(nullptr), "FLD initial upload");
     });
     if (checkMode == LoadCheck::collective)
@@ -565,6 +578,9 @@ Stats Engine::step(double const *extinction, double travel) {
     }
     if (d.material) {
         d.local([&] {
+            // Positive travel makes the largest depth sufficient for every cell.
+            if (!std::isfinite(travel * d.maxAbsorption))
+                throw std::runtime_error("CUDA FLD material solve failed");
             check(cudaMemsetAsync(d.status.data(), 0, sizeof(int), d.stream), "FLD source flag");
             couple(d.values.data(), d.n, d.bands.data(), d.groups, d.units, travel, d.status.data(),
                 d.stream);

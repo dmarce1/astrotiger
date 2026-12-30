@@ -26,6 +26,7 @@
 #include <H5Cpp.h>
 #include <silo.h>
 
+#include "amr_apex.hpp"
 #include "amr_frame.hpp"
 #include "amr_layout.hpp"
 #include "amr_particle_io.hpp"
@@ -74,6 +75,7 @@ namespace detail {
 template <typename Hierarchy>
 void output(Hierarchy const &mesh, std::string const &base, int cycle, double time,
     bool restart = false, double boxLength = 1) {
+    OCTOII_APEX_SCOPE(siloTime, "io.amr.silo");
     constexpr int D = Hierarchy::dimensions;
     if (!(boxLength > 0 && std::isfinite(boxLength)))
         throw std::invalid_argument("Invalid AMR snapshot box length");
@@ -954,6 +956,7 @@ template <typename Hierarchy>
 void writeCheckpoint(Hierarchy const& mesh, std::string const& filename, int cycle, double time,
     std::optional<GravityCheckpoint> gravity = std::nullopt, int regridOffset = 0,
     std::optional<ProfileClock> profile = std::nullopt) {
+    OCTOII_APEX_SCOPE(writeTime, "io.amr.write");
     detail::checkpointTransfer<true>(mesh, filename, {cycle, time}, std::nullopt, gravity,
         std::nullopt, &regridOffset, nullptr, profile ? &*profile : nullptr);
 }
@@ -964,6 +967,7 @@ checkpoint::Step readCheckpoint(Hierarchy& mesh, std::string const& filename,
     std::optional<GravityCheckpoint> gravity = std::nullopt,
     std::optional<int> expectedSpecies = std::nullopt, int *regridOffset = nullptr,
     ProfileClock *profile = nullptr) {
+    OCTOII_APEX_SCOPE(readTime, "io.amr.read");
     // Streams load directly into fresh owner stores. Never tear down a live
     // session if a caller accidentally tries to restart on top of it.
     constexpr bool staged = requires { mesh.cancelGasRead(); };

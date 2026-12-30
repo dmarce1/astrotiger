@@ -20,6 +20,7 @@
 
 #include <H5Cpp.h>
 
+#include "amr_console.hpp"
 #include "amr_partition.hpp"
 #include "amr_regrid.hpp"
 #include "checkpoint_dataset.hpp"
@@ -64,15 +65,6 @@ void console(auto const &work) {
     collectively([&] {
         if (!d::rank()) work();
     });
-}
-
-Buffer share(Buffer data) {
-    if (d::sites() == 1) return data;
-    Packets packets(d::sites());
-    if (!d::rank())
-        for (std::size_t i = 1; i < packets.size(); ++i) packets[i] = data;
-    auto received = d::exchange(std::move(packets));
-    return d::rank() ? std::move(received[0]) : std::move(data);
 }
 
 struct Epoch {
@@ -152,7 +144,7 @@ void header(File &file, GraySetup const &setup, Epoch &epoch, double finalTime, 
         data.insert(data.end(), {double(epoch.steps >> 32), double(std::uint32_t(epoch.steps)),
             epoch.time, double(epoch.remaining), double(epoch.patches)});
     });
-    data = share(std::move(data));
+    data = d::broadcastRows(std::move(data));
     collectively([&] {
         std::size_t j = 0;
         for (auto const &[name, value] : settings) require(data.at(j++) == value, name);
@@ -246,7 +238,7 @@ void topology(File &file, auto &layout, std::size_t count) {
             wire.reserve(n * 7);
             for (auto const &row : rows) wire.insert(wire.end(), row.begin(), row.end());
         });
-        wire = share(std::move(wire));
+        wire = d::broadcastRows(std::move(wire));
         collectively([&] {
             require(wire.size() == n * 7, "truncated patch table");
             for (std::size_t i = 0; i < n; ++i) {
@@ -336,7 +328,8 @@ GrayStream fields(File &file, Layout const &layout, int width, auto &values, Pro
 
     GrayStream stats;
     std::size_t patch = 0, within = 0, cursor = 0;
-    std::vector<std::size_t> sizes(sites), offsets(sites);
+    std::vector<std::size_t> sizes(sites), offsets(me ? 0 : sites);
+    bool complete = true;
     for (std::size_t first = 0; first < cells; first += batch) {
         auto const count = std::min(batch, cells - first);
         ++stats.blocks;
@@ -378,21 +371,28 @@ GrayStream fields(File &file, Layout const &layout, int width, auto &values, Pro
                 if (profile) profile->write(layout, width, std::span(block).first(2 * count));
             }
         };
-        if constexpr (!Writing) console(disk);
-
         // In layout order each owner's part of a block is one contiguous
         // slice of its packed state, even across several disjoint patches.
-        Packets data(sites);
+        Packets data;
         if constexpr (Writing) {
-            if (me && sizes[me])
-                data[0].assign(values.begin() + cursor, values.begin() + cursor + sizes[me]);
-            if (remote) data = d::exchange(std::move(data));
+            if (remote) {
+                Buffer row;
+                if (me && sizes[me])
+                    row.assign(values.begin() + cursor, values.begin() + cursor + sizes[me]);
+                data = d::gatherRows(std::move(row));
+            }
         }
-        if (!me) {
+        console([&] {
+            if constexpr (!Writing) {
+                disk();
+                if (remote) {
+                    data.resize(sites);
+                    for (std::size_t i = 1; i < sites; ++i) data[i].resize(sizes[i]);
+                }
+            }
             std::ranges::fill(offsets, 0);
-            if constexpr (!Writing)
-                for (std::size_t i = 1; i < sites; ++i) data[i].resize(sizes[i]);
             visit([&](auto site, auto base, auto n) {
+                if (site) require(data[site].size() == sizes[site], "truncated checkpoint block");
                 auto *p = site ? data[site].data() : values.data() + cursor;
                 if constexpr (Writing)
                     std::copy_n(p + offsets[site], n, block.data() + base);
@@ -400,15 +400,22 @@ GrayStream fields(File &file, Layout const &layout, int width, auto &values, Pro
                     std::copy_n(block.data() + base, n, p + offsets[site]);
                 offsets[site] += n;
             });
-        }
-        if constexpr (Writing) console(disk);
-        else if (remote) {
-            data = d::exchange(std::move(data));
-            if (me && sizes[me]) std::copy_n(data[0].data(), sizes[me], values.data() + cursor);
+            if constexpr (Writing) disk();
+        });
+        if constexpr (!Writing) {
+            if (remote) {
+                auto const row = d::scatterRows(std::move(data));
+                if (me) {
+                    if (row.size() != sizes[me]) complete = false;
+                    else if (sizes[me]) std::copy_n(row.data(), sizes[me], values.data() + cursor);
+                }
+            }
         }
         cursor += sizes[me];
     }
-    console([&] {
+    collectively([&] {
+        require(complete && cursor == values.size(), "incomplete checkpoint stream");
+        if (me) return;
         if (table) table->close();
         if (file) file->close();
         if (profile) profile->out.close();

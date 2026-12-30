@@ -1,0 +1,346 @@
+id	path_05e27e4c	line	occurrence	argument	decision	reason
+1	include/abel_dg.hpp	195	1	thermal	keep	Reject the Abel reaction trial before invalid thermal energy reaches the network. Positive raw fields do not bound recovery.
+2	include/amr_corner_fv.hpp	283	1	heat	keep	Nonfinite heat vetoes the FV stage on all owners, even if entropy recovery masks the residual.
+3	include/amr_corner_fv.hpp	283	2	u.getTau()	keep	Nonfinite synchronized tracer vetoes the FV stage on all owners. It can retain the old value independently of residual heat.
+26	include/amr_gravity_work.hpp	79	1	next	keep	Set owner status 2 and prevent gravity work commit when energy plus work overflows.
+35	include/amr_mhd_tube_step.hpp	137	1	x	keep	Reject candidate MHD cell before speed evaluation. Positivity and fixed fields do not bound all components.
+36	include/amr_mhd_tube_step.hpp	143	1	v	keep	Reject invalid CFL speed before the owner maximum and step vote.
+48	include/amr_noh_fv.hpp	220	1	heat	keep	Nonfinite heat vetoes the FV stage on all owners, even if entropy recovery masks the residual.
+49	include/amr_noh_fv.hpp	220	2	u.getTau()	keep	Nonfinite synchronized tracer vetoes the FV stage on all owners. It can retain the old value independently of residual heat.
+50	include/amr_planar_step.hpp	395	1	pressure	keep	Veto planar synchronization if recovered pressure overflows, including entropy fallback.
+51	include/amr_planar_step.hpp	395	2	heat	keep	Veto planar synchronization on invalid residual heat even if pressure recovery falls back.
+52	include/amr_planar_step.hpp	396	1	u.getTau()	keep	Veto planar synchronization on invalid tracer even when total energy supplies pressure.
+60	include/amr_shadow.hpp	186	1	a	keep	Reject invalid shadow means before inf/inf can suppress discrepancy tagging.
+61	include/amr_shadow.hpp	186	2	b	keep	Reject invalid shadow means before inf/inf can suppress discrepancy tagging.
+67	include/amr_volume_exchange.hpp	96	1	g[5]	keep	Reject a fixed-density trial with a nonfinite tracer before exchange or publication.
+68	include/amr_volume_exchange.hpp	96	2	g[4]	keep	Reject infinite total energy that would otherwise satisfy positive residual and subluminal velocity.
+69	include/amr_volume_exchange.hpp	104	1	x	keep	Reject hydro trial or ghost state before the collective vote. Sign tests alone do not reject infinities.
+74	include/amr_volume_m1.hpp	139	1	a	keep	Reject ghost or trial moments before realizability and the owner vote. M1 through M4 need all components checked.
+81	include/amr_volume_marshak.hpp	144	1	value	keep	Reject nonfinite heat after Marshak exchange before the trial buffer is swapped in.
+87	include/amr_volume_sphere.hpp	358	1	v	keep	Refuse nonfinite input or fitted tensor before sphere closure flux evaluation and collective acceptance.
+115	include/dark_matter_detail.hpp	71	1	x	keep	Reject overflow only for escaped particle coordinates before fmod, avoiding invalid rewrapping.
+154	include/euler_state.hpp	424	1	pLR	keep	Select HLLE instead of the HLLC star on lanes with overflowing contact pressure.
+156	include/fo_ccz4_dg.hpp	532	1	local	keep	Reject unbounded local propagation speed before maximum reduction and CFL division.
+158	include/fo_ccz4_metric.hpp	29	1	det	keep	Require a finite positive determinant before metric inversion. A positive infinity would yield a zero reciprocal.
+165	include/helmholtz_state.hpp	298	1	pressure	keep	Disable the Helmholtz HLLC star correction on lanes with unrepresentable pressure.
+175	include/lepton_dg.hpp	118	1	u[0]	keep	Reject shell counts whose infinity would spuriously pass the flux-cone bound.
+176	include/lepton_transport.hpp	53	1	z	keep	Reject an inadmissible lepton predictor bin before pair or streaming updates.
+181	include/linear_gr_poisson.hpp	39	1	u.phi	keep	Reject out-of-domain lapse and spatial potentials before using the Poisson metric. One-sided positivity permits infinities.
+182	include/linear_gr_poisson.hpp	39	2	u.psi	keep	Reject out-of-domain lapse and spatial potentials before using the Poisson metric. One-sided positivity permits infinities.
+185	include/linear_gr_svt.hpp	76	1	a	keep	Reject invalid initial or FFT-reconstructed tensor velocities before marking the state ready. They enter the next extrinsic curvature independently of metric definiteness.
+186	include/literature_hydro_fv.hpp	271	1	heat	keep	Reject the hydro stage on invalid residual energy independently of the selected pressure source.
+187	include/literature_hydro_fv.hpp	271	2	u.getTau()	keep	Reject the stage if the synchronized tracer is nonfinite even when total energy supplies pressure.
+189	include/mcfld/moving_interface.hpp	25	1	norm	hoist	Cartesian axis and sign construct an exact unit vector. Validate its norm only in Debug and retain arbitrary normal validation before currents or tangent construction.
+190	include/mcfld/opacity_transport.hpp	39	1	opticalDepth	debug	Internal flight draws minus log of an open-interval variate, finite by construction. Preserve arbitrary public depth validation before deciding whether a collision occurs.
+191	include/mcfld/opacity_transport.hpp	40	1	maximumDistance	keep	Reject invalid segment lengths before distinguishing collision from the no-collision sentinel. Finite widths alone do not bound all flight arithmetic.
+192	include/mcfld/opacity_transport.hpp	53	1	scale	keep	Reject a nonfinite inverse scale before normalized depth and the quadratic denominator are computed.
+234	src/abel.cpp	21	1	value	keep	valid rejects negative or nonfinite predictor and corrected species in Kinetics::trial. Hoist its field and photorate calls out of these stages.
+236	src/abel.cpp	453	1	a[p][i]	keep	Singular or nonfinite chemical Jacobian pivot returns false and rejects the adaptive trial.
+237	src/abel.cpp	511	1	error	keep	stageRates intentionally returns infinite error for out-of-range predictor temperature. Reject before evaluating stage two.
+239	src/abel.cpp	783	1	internal	keep	Each node has a different internal energy. Conversion to CGS can overflow before the temperature evaluation.
+240	src/abel.cpp	783	2	gamma	hoist	Validate gamma with the time interval and radiation field once in ThermalStep per DG patch. Preserve checks for standalone callers.
+241	src/abel_modern.cpp	22	1	length	hoist	ThermalStep runs checkField once. Keep shielding-length validation for public shieldedRates and Debug stage calls.
+242	src/abel_modern.cpp	122	1	x	keep	Network::densities checks the reconstructed electron population and CGS species before any reactions. Reuse this result in ThermalStep.
+243	src/abel_rates.cpp	188	1	d	hoist	Public rates validates supplied densities. Internal stages use the already checked initial or trial densities and validated photorates.
+248	src/amr_corner_mesh.cpp	173	1	u.getPressure()	keep	Invalid pressure in a remapped corner cell vetoes migration on all owners before publication.
+252	src/amr_emitting_sphere.hpp	192	1	u[0]	keep	Reject emitting-sphere trial when updated energy cannot bound the radial flux.
+253	src/amr_ensman.hpp	276	1	a.gas[2]	keep	Return false for nonfinite gas energy after stationary exchange, rejecting the Ensman trial.
+254	src/amr_ensman.hpp	276	2	u.e	keep	Reject invalid radiation energy before the Ensman moment cone checks.
+256	src/amr_equilibrium_sphere.hpp	218	1	u[0]	keep	Reject equilibrium-sphere trial with invalid energy after damping before accepting flux bounds.
+258	src/amr_gray_slab.hpp	150	1	cell.gas	keep	Gray-slab exchange uses gas energy to accept or reject the updated cell. Infinite gas energy can pass the kinetic floor.
+270	src/amr_light_remap.ipp	13	1	u[3]	keep	Reject invalid resident light restriction leaves and received moments before remap publication.
+274	src/amr_magnetic_launch.cpp	70	1	common	keep	Empty electricWorker result signals an invalid edge average to the distributed caller.
+275	src/amr_magnetic_launch.cpp	98	1	x	keep	Empty electricWorker result rejects nonfinite split-edge combinations across owners.
+285	src/amr_noh_mesh.cpp	208	1	u.getPressure()	keep	Invalid remapped pressure fails the distributed Noh acceptance vote.
+289	src/amr_pn_cartesian.hpp	177	1	x	keep	P1 trial acceptance requires finite components. Squared norms can otherwise compare infinity to infinity.
+291	src/amr_pn_pulse.hpp	114	1	u[0]	keep	Post-damping P1 pulse energy controls collective trial acceptance.
+297	src/amr_poisson.cpp	622	1	rho	keep	Nonfinite centered RHS sets an infinity sentinel before the shared normalization peak. max can hide NaNs.
+299	src/amr_radiation_hydro.cpp	18	1	u[3]	keep	storeLight and the advance callback reject invalid M1 energy before publishing a candidate or accepting a substep.
+304	src/amr_radiation_hydro.cpp	179	1	value	keep	storeGas also accepts transferred owner modes. This rejects failed projection and prevents partial coupled publication before the owner vote.
+310	src/angular_compton.hpp	411	1	bb	keep	Reject invalid Compton equilibrium weights before the nonlinear material update. Temperature to the fourth can overflow.
+312	src/binary_puncture.cpp	51	1	u[q]	keep	Reject invalid lapse or conformal factor before unpack converts derivatives and logarithms at a grid point.
+334	src/cuda_euler_particles.cuh	127	1	value	debug	All maximum callers supply a nonnegative fmax result or explicit infinity sentinel. Preserve the conversion in Debug only.
+335	src/cuda_euler_particles.cuh	135	1	body.mass	hoist	Check immutable masses in initial cloudKeys per field. Drift, kick and rollback preserve mass. Recheck on every Debug deposit.
+336	src/cuda_euler_particles.cuh	137	1	body.momentum[d]	keep	Momentum changes on every kick. Invalid particles receive the skip key and peak infinity before stencil evaluation.
+337	src/cuda_euler_particles.cuh	170	1	density	hoist	Compute density representability once per particle before visiting eight CIC corners. Keep the alternative weighted multiplication.
+338	src/cuda_euler_particles.cuh	252	1	body.position[d]	keep	Drift overflow substitutes a safe coordinate and marks momentum infinite for synchronized rejection before stencil indexing.
+339	src/cuda_euler_particles.cuh	257	1	v	keep	Map invalid post-kick speeds to infinity so fmax cannot hide failure and stepLimit rejects the trial.
+340	src/cuda_euler_particles.cuh	258	1	a[d]	keep	Propagate nonfinite particle acceleration to the force bound and reject the next synchronized step.
+341	src/cuda_euler_work.cu	56	1	next	keep	Nonfinite cell work marks invalid, distinct from a repairable deficit during energy settlement.
+345	src/cuda_hydro.cu	52	1	speed	keep	Map invalid wave speeds to infinity before the GPU warp CFL reduction.
+346	src/cuda_hydro.cu	60	1	mean	keep	Invalid means set the entire cell CFL result infinite to force rejection.
+348	src/cuda_hydro_endpoint.cuh	69	1	modes[0]	keep	A bad entropy mean marks the GPU candidate invalid before applying its positivity limiter.
+349	src/cuda_hydro_endpoint.cuh	140	1	s.modes[0]	keep	Planar entropy mean failure sets the replay flag before the planar limiter.
+350	src/cuda_hydro_endpoint.cuh	169	1	v	keep	Map invalid planar wave speeds to infinity before reduction so invalid lanes cannot disappear.
+351	src/cuda_hydro_endpoint.cuh	177	1	mean	keep	Invalid planar means publish infinite rates for CFL rejection.
+352	src/cuda_hydro_endpoint.cuh	241	1	total	debug	Partial means are nonnegative. Infinite total makes the residual negative infinite or NaN and fails an existing ordered comparison.
+353	src/cuda_hydro_flux.cuh	244	1	p	keep	Finite positive star pressure selects HLLC instead of the safer flux fallback.
+354	src/cuda_hydro_limiter.cuh	191	1	magnitude	keep	Exclude infinity from the ilogb exponent path when scaling extreme relativistic inputs.
+355	src/cuda_hydro_limiter.cuh	381	1	value	keep	Invalid output modes set the device failure flag for host replay before the result is accepted.
+356	src/cuda_owner_gravity.cu	68	1	next	keep	Nonfinite owner work sets invalid instead of attempting to settle an ordinary heat deficit.
+357	src/cuda_radiation.cu	225	1	u.f[0]	keep	A NaN x-flux can be masked by fmax while computing magnitude. Mark the control net failed for host replay.
+358	src/cuda_radiation.cu	225	2	u.f[1]	keep	A NaN y-flux can be masked by the magnitude reduction. Preserve host replay.
+359	src/cuda_radiation.cu	225	3	u.f[2]	keep	Check the z-flux in 3D for host replay. The 2D control builder leaves this component constant zero.
+360	src/cuda_radiation.cu	225	4	u.f[3]	keep	A NaN energy can be hidden by the flux magnitude. Flag failure before cone intersection.
+367	src/cuda_slab_particles.cu	75	1	v	keep	Corrected slab particle speed must propagate as infinity on failure so the downloaded bounds reject the kick.
+368	src/cuda_slab_particles.cu	76	1	a	keep	Corrected slab acceleration must propagate as infinity on failure before accepting the distributed force bound.
+370	src/cuda_slab_particles.cu	255	1	rho	keep	Choose the weighted mass product when the full CIC density overflows. The corner contribution can still fit.
+408	src/fld.cpp	303	1	x	keep	Public Solver::advance validates caller energy and extinction arrays before committing any group solution.
+414	src/fld_amr.cpp	465	1	x	keep	Public Composite::advance shares advanceImpl. Invalid local arrays force a zero field-count vote before peers start solving.
+427	src/fld_gpu_reduce.cuh	53	1	e	keep	GPU range reduction maps invalid field entries to infinity so a failed input cannot be hidden by max.
+428	src/fld_gpu_reduce.cuh	60	1	x[i]	keep	Positive mass reduction flags invalid solution cells before fmax clips negative cells and renormalizes.
+429	src/fld_group_owner.cpp	80	1	x	keep	GroupOwner checks gas energy after every material solve before voting to commit. The helper also validates setup.
+430	src/fld_group_owner.cpp	81	1	x	keep	GroupOwner rejects a bad band before committing the trial on every owner. The helper also validates opacity.
+443	src/fld_material.cu	98	1	old	keep	Reject negative or unrepresentable scaled cell energies before subtracting absorbed radiation.
+444	src/fld_material.cu	98	2	k	hoist	Validate absorptions and cache their maximum at upload. Check travel times maximum once in the existing material vote. Debug checks each k.
+445	src/fld_material.cu	101	1	total	keep	Invalid absorbed total makes the common heat bracket unusable. Signal cell failure.
+446	src/fld_material.cu	113	1	blackbody	keep	Reject blackbody overflow before computing band emission and its derivative in a Newton trial.
+447	src/fld_material.cu	141	1	slope	keep	A nonfinite slope could turn the Newton correction into zero and falsely declare convergence.
+448	src/fld_material.cu	141	2	residual	keep	Reject invalid residual before the nonlinear step or bracket update.
+449	src/fld_material.cu	166	1	cell[g]	keep	Multiplication by radiation units can overflow. Reject the candidate band and quarantine the batch.
+450	src/fld_material.cu	175	1	cell[groups]	keep	Invalid final material energy fails the cell and prevents batch publication.
+455	src/fld_owners.cpp	49	1	x	keep	Positive checks medium inputs and every remapped thermal energy before constructing a new gray owner.
+458	src/fld_owners.cpp	85	1	values[i]	keep	Remapped gray radiation energies must be valid before the owner changes layouts. The same path accepts initial data.
+459	src/fld_owners.cpp	101	1	gas[3]	keep	Invalid gray gas energy blocks publication in the distributed material acceptance vote.
+460	src/fld_owners.cpp	101	2	energy	keep	Invalid gray radiation energy vetoes the same trial before another Krylov solve.
+465	src/fo_ccz4.cpp	387	1	data.lapse	keep	fromAdm validates caller lapse before reciprocal and log conversion, including Kerr exterior states.
+474	src/gravity_fft_distributed.cpp	391	1	v	keep	Report every invalid centered source through the shared FFT vote before peak normalization. max alone can mask a NaN.
+475	src/gravity_fft_distributed.cpp	537	1	dst[j]	keep	A representable unit multiplier can still overflow when applied to a Fourier result. Vote before gradient use.
+481	src/grmhd.cpp	29	1	s2	keep	Reject invalid normalized momentum before solving the magnetized primitive recovery equation.
+485	src/grmhd.cpp	189	1	volume	keep	Validate the spatial volume before undoing densitization. Cubing the conformal factor can underflow.
+486	src/grmhd.cpp	189	2	lapse	keep	Require a representable positive lapse in the magnetized point used for fluxes and characteristics.
+487	src/grmhd.cpp	196	1	energy	keep	Density plus excess energy can overflow even with positive inputs. Reject failed primitive recovery.
+489	src/grrad.cpp	110	1	adm.lapse	hoist	Reuse one frame per broadcast ADM state per sweep. Reject a bad lapse before transforming rays on varying metrics.
+490	src/grrad.cpp	122	1	entry	hoist	Factor a broadcast metric once per sweep. Keep pivot rejection before taking a square root on each distinct metric.
+491	src/grrad.cpp	163	1	volume	hoist	Reuse broadcast volume per sweep. Each distinct frame still rejects a bad determinant before division by volume.
+492	src/grrad.cpp	269	1	energy	keep	M0 rejects inadmissible energy before computing the isotropic-frame intensity, including public scalar calls.
+493	src/grrad.cpp	284	1	component	keep	Reject unordered flux components before hypot can mask a NaN and the M1 cone incorrectly accepts the state.
+494	src/grrad.cpp	289	1	energy	keep	Exclude infinite energy from the realizability cone before normalizing flux and accepting an exchange trial.
+495	src/grrad.cpp	289	2	norm	keep	Reject norm overflow even when the tolerance-inflated upper bound also overflows in the M1 cone test.
+496	src/grrad.cpp	312	1	absorption+scattering	hoist	Check opacity sums per distinct input material or once per implicit batch instead of repeating in interaction and each Newton trial.
+497	src/grrad.cpp	312	2	equilibrium	hoist	Validate equilibrium per material before the band loop and once per recovered trial. A failed trial still drives exchange backtracking.
+498	src/grrad_angles.cpp	148	1	u[0]	keep	Beam recognition rejects infinite energy before forming directional ratios that could otherwise mimic a diffuse state.
+499	src/grrad_angles.cpp	251	1	objective	keep	Entropy inversion abandons the Newton search when its objective ceases to be representable.
+500	src/grrad_angles.cpp	303	1	v	keep	Public angular reconstruction rejects invalid coefficients before the signed PN projection, which has no positivity test.
+501	src/grrad_cg.cu	29	1	r[i]	keep	Map a bad CUDA residual to infinity so the norm reduction cannot report false convergence.
+503	src/grrad_channels.cpp	153	1	x	keep	Exclude bad coordinates before the owner lookup and conversion to a packet destination index.
+526	src/grrad_cuda_entropy.cuh	129	1	objective	keep	Reject a CUDA entropy objective before accepting a Newton trial.
+527	src/grrad_cuda_entropy.cuh	138	1	pivot	keep	Stop the CUDA entropy solve on an invalid pivot before square root and substitution.
+528	src/grrad_cuda_entropy.cuh	166	1	step	keep	Warp agreement rejects a failed Newton direction before all lanes advance.
+529	src/grrad_cuda_entropy.cuh	173	1	component	keep	Warp agreement rejects an invalid moment component before classifying vacuum or beam states.
+535	src/grrad_cuda_exchange.cu	62	1	lapse	keep	CUDA Triad rejects the zone if its lapse cannot support the implicit exchange frame.
+536	src/grrad_cuda_exchange.cu	62	2	volume	keep	CUDA Triad rejects the zone if its volume cannot undensitize a physical state.
+537	src/grrad_cuda_exchange.cu	85	1	q[0]	keep	Four::valid rejects a bad energy component in the Newton residual or stencil before accepting the trial.
+538	src/grrad_cuda_exchange.cu	85	2	q[1]	keep	Four::valid rejects a bad first momentum component before accepting the Newton stencil or trial.
+539	src/grrad_cuda_exchange.cu	85	3	q[2]	keep	Four::valid rejects a bad second momentum component before accepting the Newton stencil or trial.
+540	src/grrad_cuda_exchange.cu	85	4	q[3]	keep	Four::valid rejects a bad third momentum component before accepting the Newton stencil or trial.
+541	src/grrad_cuda_exchange.cu	100	1	density+excess	keep	CUDA primitive recovery rejects overflow in the available energy and returns failure to the trial solver.
+542	src/grrad_cuda_exchange.cu	109	1	s2	keep	Reject an overflowed squared momentum before solving the trial primitive state.
+543	src/grrad_cuda_exchange.cu	126	1	fluid.temperature	keep	Reject a converged pressure if its temperature is invalid before using that state in radiation exchange.
+544	src/grrad_cuda_exchange.cu	189	1	thermal	keep	Reject trial thermal overflow even if the assembled residual components individually pass.
+545	src/grrad_cuda_exchange.cu	326	1	v	keep	Reject a bad final densitized radiation field before returning success and committing the GPU zone.
+559	src/grrad_cuda_moments.cpp	55	1	x[0]	keep	Host M0 and M1 input admissibility rejects invalid energy before CUDA closure evaluation.
+560	src/grrad_cuda_moments.cpp	60	1	f	keep	Reject overflowed M1 flux norm when the upper cone bound could also overflow.
+561	src/grrad_cuda_moments.cpp	60	2	x[1]	keep	Screen x flux before accepting the cone because three-component hypot can hide an unordered input.
+562	src/grrad_cuda_moments.cpp	60	3	x[2]	keep	Screen y flux before accepting the cone because three-component hypot can hide an unordered input.
+563	src/grrad_cuda_moments.cpp	61	1	x[3]	keep	Screen z flux before accepting the cone because three-component hypot can hide an unordered input.
+564	src/grrad_cuda_packets.cpp	33	1	x	debug	Keep CUDA sample validation for public batches and output rejection for device results. Hybrid depth from interior uniforms needs only Debug rechecking.
+565	src/grrad_cuda_packets.cpp	211	1	event.energyGain	keep	Interpret the nonfinite device energy-gain marker as a failed collision before committing momentum.
+566	src/grrad_cuda_packets.cu	71	1	energy	keep	Return the bad-segment sentinel for invalid photon energy before normalizing the CUDA trajectory.
+567	src/grrad_cuda_packets.cu	99	1	e	keep	Publish the failed-collision sentinel instead of normalizing an invalid photon momentum.
+602	src/grrad_diffusion.cpp	23	1	x	hoist	Validate stream opacities once per hybrid step. Recheck generated samples only in Debug and retain public input, reservoir and varying segment checks.
+606	src/grrad_diffusion.cpp	156	1	energy	keep	Reject invalid photon energy before computing directions, scattering rates and deposited momentum.
+607	src/grrad_diffusion.cpp	270	1	width	hoist	Validate fixed layer width once per hybrid step or direct face construction before computing optical depth.
+608	src/grrad_diffusion.cpp	271	1	area	hoist	Validate layer area once per hybrid step or direct face construction before computing reservoir capacity.
+609	src/grrad_diffusion.cpp	271	2	opacity	hoist	Validate layer extinction once per hybrid step or direct face construction. Frame-dependent interface admissibility stays per crossing.
+614	src/grrad_exchange.cpp	53	1	dt	hoist	Reuse the timestep accepted by Mesh or Parallel::stage. Both public exchange overloads still reject invalid durations.
+615	src/grrad_exchange.cpp	86	1	a	keep	Returning false for nonfinite trial residuals selects another Jacobian stencil or a shorter step.
+618	src/grrad_fld.cpp	103	1	energy[i]	keep	Reject invalid external cell energy before constructing the diffusion system.
+619	src/grrad_fld.cpp	156	1	value	keep	Reject invalid residual entries before a maximum can incorrectly accept the local diffusion iterate.
+621	src/grrad_fld.cpp	205	1	x[i]	keep	Reject an inadmissible converged diffusion cell before publishing the result.
+626	src/grrad_parallel_fld.cpp	104	1	energy[i]	keep	Reject invalid distributed input energy during local preparation before peers start the solve.
+627	src/grrad_parallel_fld.cpp	193	1	r[i]	keep	Reject an invalid local residual before the distributed convergence reduction can hide it.
+632	src/grrad_parallel_fld.cpp	264	1	x[i]	keep	Reject an invalid local solution in the distributed acceptance check before committing the update.
+635	src/grrad_spectrum.cpp	18	1	upper	hoist	FV, coupled FV and DG already check all edges with spectralFactor before sweeping. Public redshift still validates its grid and buffers.
+640	src/helmholtz_eos.cpp	105	1	gas.pressure	keep	An invalid EOS pressure selects the empty-state fallback after inversion and unit conversion.
+641	src/helmholtz_eos.cpp	106	1	gas.sound	keep	An invalid converted sound speed selects the empty-state EOS fallback.
+642	src/helmholtz_eos.cpp	106	2	gas.energy	keep	An invalid converted specific energy selects the empty-state EOS fallback.
+643	src/hybrid_recovery.hpp	29	1	pressure	keep	Reject pressure outside the BSk24 EOS domain before inferring the thermal component from the cold curve.
+644	src/hybrid_recovery.hpp	69	1	sb	keep	Reject an invalid magnetic momentum contraction before attempting hybrid primitive recovery.
+645	src/hybrid_recovery.hpp	116	1	pressure	keep	Reject an inadmissible recovered pressure before committing a hybrid solution.
+646	src/hybrid_recovery.hpp	116	2	correction	keep	Reject an overflowing cold-energy correction before modifying conserved energy.
+647	src/hybrid_recovery.hpp	159	1	hi	keep	The infinite upper-bracket sentinel switches the solver from bisection to continued bracket expansion.
+648	src/inverse_three.hpp	23	1	a+b+c	keep	Reject a photon triple whose summed energy overflows before deriving kinematic intervals and reaction bins.
+649	src/kerr_schild.cpp	17	1	sigma	keep	Reject a singular or unrepresentable Kerr radius before taking roots and constructing metric denominators.
+651	src/klein_nishina.hpp	30	1	a+b	keep	Guard the unchecked group index after upper_bound, which can return the end position for infinite scattered energy.
+652	src/klein_nishina.hpp	67	1	x	keep	Ensure each photon band has finite positive energy before computing logarithmic integration limits.
+653	src/klein_nishina.hpp	97	1	theta	keep	Reject invalid normalized temperature before the logarithmic electron quadrature table lookup.
+654	src/klein_nishina.hpp	142	1	blackbody	keep	Reject unrepresentable Planck energy before normalizing the local scattering distribution.
+655	src/klein_nishina.hpp	227	1	pivot	keep	Stop elimination on an invalid pivot before division and back substitution.
+656	src/kompaneets.hpp	73	1	multiplier	keep	Reject an overflowed band scattering coefficient before assembling the tridiagonal solve.
+657	src/kompaneets.hpp	113	1	pivot	keep	Stop the tridiagonal solve on an invalid pivot before normalizing the row.
+658	src/kompaneets.hpp	153	1	hi	keep	Reject an unusable heat budget before commencing the temperature bracket solve.
+659	src/kompaneets.hpp	166	1	residual	keep	Reject invalid trial residuals before updating the temperature bracket or declaring convergence.
+663	src/lightcone_map.cpp	49	1	size	keep	Prevent ilogb on zero or infinity before power-of-two rescaling of extreme sky directions.
+664	src/lightcone_map.cpp	103	1	weight	keep	Reject invalid public map weights before a sparse or dense pixel accumulates a permanent overflow.
+665	src/linear_gr_valencia.cpp	25	1	alpha2	keep	Reject a nonphysical lapse before converting it to logarithmic metric variables.
+676	src/m2_closure.cpp	194	1	energy	keep	M2 slab realizability excludes infinite energy before evaluating bounds scaled by the energy.
+677	src/m2_closure.cpp	400	1	energy	keep	M2 closure rejects an invalid denominator before normalized flux and pressure could falsely appear isotropic.
+682	src/m2_transport.cpp	200	1	clight_rsla	hoist	Validate the light ratio once per fixed gray stage or slab sweep. Keep scalar entry validation.
+683	src/m2_transport.cpp	200	2	rho	hoist	Check the constant grid or slab density once. Independently transported gas still needs its own density check.
+684	src/m2_transport.cpp	201	1	mu	hoist	Validate molecular weight once per gray stage. Scalar entry points still reject invalid material.
+685	src/m2_transport.cpp	201	2	gamma	hoist	Validate the heat capacity ratio per gray stage. Keep the public scalar check.
+686	src/m2_transport.cpp	201	3	dt	hoist	Validate each trial or diagonal duration once, including zero diagonal rate evaluations.
+687	src/m2_transport.cpp	202	1	opacity.kappa	hoist	Validate constant absorption once per gray sweep. Opacity computed from local density still varies.
+688	src/m2_transport.cpp	202	2	opacity.chi	hoist	Check the fixed extinction before the cell loop. Keep scalar extinction and scattering constraints.
+689	src/m3_closure.cpp	24	1	energy	keep	M3 angular fit rejects infinite energy before moment normalization could hide inadmissible data.
+690	src/m3_slab.cpp	227	1	e	keep	Axial M3 realizability rejects an invalid energy before energy-scaled bounds.
+691	src/m3_slab.cpp	274	1	u[0]	keep	M3 realizability rejects nonfinite energy before the normalized cone test.
+692	src/m3_slab.cpp	321	1	e	keep	Slab M3 closure rejects invalid energy before normalizing moments for the closure.
+693	src/m3_slab.cpp	368	1	energy	keep	Reject an invalid outward M3 boundary energy before constructing the normalized half-range flux.
+694	src/m4_closure.cpp	51	1	energy	keep	M4 angular fit rejects infinite energy before normalized moments could falsely appear isotropic.
+695	src/m4_slab.cpp	257	1	e	keep	Reject an invalid axial energy before testing boundedness and scaling the M4 moments.
+696	src/m4_slab.cpp	363	1	u[0]	keep	M4 realizability rejects infinite energy before deciding whether to accept the candidate state.
+697	src/m4_slab.cpp	410	1	e	keep	M4 slab closure rejects an invalid normalizer before evaluating the normalized shape.
+699	src/marshak.cpp	276	1	u[1]	keep	Return false on a bad Marshak flux so the step fails and the retry path can run.
+700	src/mcfld/census.cpp	157	1	converted[cell]	keep	Reject invalid post-work radiation before accepting the cut fragment. Demote to kinetic transport or fail forced diffusion.
+701	src/mcfld/census.cpp	171	1	coefficients.leakage	keep	Nonfinite leakage also demotes the cut fragment, independently of the acceptance probability.
+702	src/mcfld/census.cpp	238	1	removed	keep	Reject nonrepresentable overlap before subtracting volume and remapping the residual energy.
+703	src/mcfld/census.cpp	295	1	scale	keep	Reject an overflowing recoil scale before multiplying all remap packet energies.
+704	src/mcfld/census.cpp	365	1	projectedRadiation[cell]	keep	Reject invalid projected energy. Demote the cell to transport or fail forced diffusion.
+705	src/mcfld/census.cpp	463	1	scale	keep	Reject nonrepresentable recoil rescaling before changing census packet energies.
+735	src/mcfld/core.cpp	348	1	gas.density	keep	Reject invalid endpoint density on external and unscreened inputs. Already bypassed for checked hydro stages.
+736	src/mcfld/core.cpp	348	2	gas.energy	keep	Reject invalid total energy independently of auxiliary pressure. Already bypassed for checked hydro stages.
+737	src/mcfld/core.cpp	348	3	gas.thermalEnergy	keep	Reject invalid endpoint auxiliary energy even if the conservative thermal energy is usable.
+738	src/mcfld/core.cpp	351	1	value	keep	Reject nonfinite gas momentum before state acceptance. Stages that checked velocity or gas already skip this.
+739	src/mcfld/core.cpp	362	1	grid.radiationStreaming[cell]	keep	Reject invalid streaming and lab cut-cell energies after census updates, independently of diffusion energy.
+740	src/mcfld/core.cpp	364	1	grid.radiationLab[cell]	keep	Reject invalid streaming and lab cut-cell energies after census updates, independently of diffusion energy.
+741	src/mcfld/core.cpp	369	1	grid.radiation[cell]	keep	Reject invalid endpoint radiation energy after the census and for external input.
+742	src/mcfld/core.cpp	378	1	temp	keep	Require valid temperature for external or unscreened endpoints. Material and centered radiation updates already bypass it.
+743	src/mcfld/core.cpp	381	1	p	keep	Reject invalid pressure when no prior material update validated the endpoint.
+744	src/mcfld/core.cpp	382	1	grid.kappaAbsorption[cell]	keep	Reject independently supplied invalid mass opacities. Material-updated internal stages already bypass both.
+745	src/mcfld/core.cpp	383	1	grid.kappaScattering[cell]	keep	Reject independently supplied invalid mass opacities. Material-updated internal stages already bypass both.
+749	src/mcfld/cuda_transport.cpp	134	1	cell.absorption	keep	Reject invalid staged extinctions before CUDA launch. Density times opacity may overflow even for finite inputs.
+750	src/mcfld/cuda_transport.cpp	134	2	cell.scattering	keep	Reject invalid staged extinctions before CUDA launch. Density times opacity may overflow even for finite inputs.
+752	src/mcfld/cuda_transport.cpp	192	1	packet.energy	keep	Reject an unrepresentable packet weight at the CUDA upload boundary.
+753	src/mcfld/cuda_transport.cpp	200	1	ray.position[d]	keep	Reject nonfinite ray position or direction before GPU intersection and cell assignment.
+754	src/mcfld/cuda_transport.cpp	200	2	ray.direction[d]	keep	Reject nonfinite ray position or direction before GPU intersection and cell assignment.
+755	src/mcfld/cuda_transport.cpp	274	1	ray.energy	keep	Refuse invalid energy on incoming migrated rays before copying into CUDA buffers.
+756	src/mcfld/cuda_transport.cpp	353	1	cell.absorption	keep	Validate independently received leaf absorption and scattering before GPU staging.
+757	src/mcfld/cuda_transport.cpp	353	2	cell.scattering	keep	Validate independently received leaf absorption and scattering before GPU staging.
+758	src/mcfld/cuda_transport.cu	194	1	scale	keep	Return a NaN sentinel for invalid inverse normalization, independently of endpoint collision decisions.
+759	src/mcfld/cuda_transport.cu	576	1	ray.energy	keep	Return device status 4 for invalid outgoing energy or remaining flight time before accepting a packet.
+760	src/mcfld/cuda_transport.cu	576	2	ray.remaining	keep	Return device status 4 for invalid outgoing energy or remaining flight time before accepting a packet.
+761	src/mcfld/cut_cell.cpp	222	1	lower[axis]	hoist	Validate lower coordinates and representable positive widths once before six faces. Preserve public cartesianFace validation.
+762	src/mcfld/cut_cell.cpp	222	2	width[axis]	hoist	Validate lower coordinates and representable positive widths once before six faces. Preserve public cartesianFace validation.
+763	src/mcfld/cut_cell.cpp	223	1	lower[axis]+width[axis]	hoist	Validate lower coordinates and representable positive widths once before six faces. Preserve public cartesianFace validation.
+764	src/mcfld/cut_cell.cpp	247	1	magnitude	keep	Reject invalid cut-plane normal or offset before normalizing or clipping the cell.
+765	src/mcfld/cut_cell.cpp	247	2	planeOffset	keep	Reject invalid cut-plane normal or offset before normalizing or clipping the cell.
+767	src/mcfld/diffusion.cpp	25	1	a	keep	Reject nonfinite left or right extinction on extreme resistance fallback before exponent scaling.
+768	src/mcfld/diffusion.cpp	25	2	b	keep	Reject nonfinite left or right extinction on extreme resistance fallback before exponent scaling.
+769	src/mcfld/diffusion.cpp	25	3	travel	keep	Reject nonfinite travel or width on the rare extreme resistance path before exponent scaling.
+770	src/mcfld/diffusion.cpp	26	1	h	keep	Reject nonfinite travel or width on the rare extreme resistance path before exponent scaling.
+771	src/mcfld/diffusion.cpp	56	1	x[cell]	keep	Reject the diffusion solve and retry if the true residual pass finds an invalid cell energy.
+773	src/mcfld/diffusion.cpp	226	1	resistance	keep	Reject invalid paired cut-face resistance before dividing to form the conductance.
+774	src/mcfld/diffusion.cpp	388	1	tau	keep	Reject invalid nonuniform optical resistance before assembling a weighted diffusion row.
+775	src/mcfld/distributed_diffusion.cpp	260	1	diagonal[i]	keep	Refuse invalid diagonal or right-hand side before partitioning diffusion rows among owners.
+776	src/mcfld/distributed_diffusion.cpp	260	2	rhs[i]	keep	Refuse invalid diagonal or right-hand side before partitioning diffusion rows among owners.
+777	src/mcfld/distributed_diffusion.cpp	281	1	rows.weight[k]	keep	Reject invalid sparse weights before routing the diffusion matrix to distributed solvers.
+782	src/mcfld/hydro.cpp	32	1	radiation[cell]	keep	Guard diffusion pressure before CFL evaluation or an unchecked input step. Invalid radiation cannot enter acoustic speed.
+783	src/mcfld/hydro.cpp	46	1	peak	keep	Select exponent scaling only for finite extreme kinetic-energy operands. Nonfinite values have no useful frexp exponent.
+784	src/mcfld/hydro.cpp	46	2	gas.density	keep	Select exponent scaling only for finite extreme kinetic-energy operands. Nonfinite values have no useful frexp exponent.
+785	src/mcfld/hydro.cpp	60	1	thermal	keep	Select the conservative thermal reservoir only when finite and reliable. Otherwise retain the auxiliary.
+786	src/mcfld/hydro.cpp	77	1	gas.density	keep	Reject invalid density before kinetic energy division in entropy synchronization.
+787	src/mcfld/hydro.cpp	78	1	entropy	keep	Reject invalid incoming entropy before the pressure-root power law.
+788	src/mcfld/hydro.cpp	84	1	gas.thermalEnergy	keep	Reject overflow in the auxiliary reconstructed from the tracer, independently of subsequent shock recovery.
+789	src/mcfld/hydro.cpp	88	1	conservativeThermal	hoist	Reuse the reliableThermalEnergy finite gate for ordinary and shock thresholds instead of checking the same residual twice.
+790	src/mcfld/hydro.cpp	99	1	entropy	keep	Reject newly recomputed entropy overflow. Unmodified entropy already skips the second check in Release.
+791	src/mcfld/hydro.cpp	106	1	gas.density	hoist	Synchronization already guarantees positive finite density and auxiliary energy. Reuse these checks before stage acceptance and keep full external validation.
+792	src/mcfld/hydro.cpp	106	2	gas.energy	keep	Reject invalid total energy after synchronization. Auxiliary energy alone does not constrain it.
+793	src/mcfld/hydro.cpp	107	1	gas.thermalEnergy	hoist	Synchronization already guarantees positive finite density and auxiliary energy. Reuse these checks before stage acceptance and keep full external validation.
+794	src/mcfld/hydro.cpp	112	1	momentum	keep	Reject invalid momentum even when thermal recovery falls back to the tracer.
+795	src/mcfld/hydro.cpp	117	1	thermal	debug	After synchronization the thermal selection can only return a finite positive residual or validated auxiliary. Preserve the external input and CFL checks.
+796	src/mcfld/hydro.cpp	226	1	radiation[cell]	keep	Reject a bad diffusion energy at each synchronized stage before accepting the RK update.
+797	src/mcfld/hydro.cpp	467	1	energy	keep	Reject bad leaf radiation energy before primitive reconstruction or subcycle commit.
+798	src/mcfld/hydro.cpp	843	1	gas.thermalEnergy	keep	Preserve nonfinite evolved auxiliaries as invalid instead of selecting conservative thermal energy.
+800	src/mcfld/material.cpp	14	1	density	keep	Reject invalid material density or temperature before Kramers evaluation. The helper only prevalidates model constants.
+801	src/mcfld/material.cpp	14	2	temp	keep	Reject invalid material density or temperature before Kramers evaluation. The helper only prevalidates model constants.
+802	src/mcfld/material.cpp	23	1	result.absorption	keep	Reject overflow in Kramers absorption before publishing opacity arrays.
+805	src/mcfld/material.cpp	100	1	polynomial.mean	keep	Reject overflowing density-opacity products before constructing a limited extinction polynomial.
+806	src/mcfld/material.cpp	113	1	excursion	keep	Reject nonfinite absolute slope sum before applying the limiter, which would otherwise multiply infinity by zero.
+807	src/mcfld/material.cpp	162	1	p	keep	Reject invalid cell pressure before dividing by it in opacity reconstruction or publishing material state.
+841	src/mcfld/radiation.cpp	166	1	finalSpeedSquared	keep	Retry recoil if the final material speed is nonfinite or superluminal before accepting the frame.
+842	src/mcfld/radiation.cpp	246	1	trial.radiation[cell]	keep	Reject negative or nonfinite centered diffusion energy at the endpoint before publishing.
+843	src/mcfld/radiation.cpp	274	1	trial.radiation[cell]	keep	Select a stiff retry only for finite negative energy. Nonfinite energy takes the ordinary retry path.
+844	src/mcfld/radiation.cpp	282	1	trial.gas[cell].thermalEnergy	keep	Retry if an evolved auxiliary becomes invalid, independently of recovered endpoint temperature.
+845	src/mcfld/radiation.cpp	359	1	endpoint	keep	Retry when the derived endpoint temperature is invalid. This replaces a later endpoint check.
+847	src/mcfld/radiation_detail.hpp	167	1	projected.density	keep	Reject invalid density before computed velocity or temperature in the projection acceptance test.
+848	src/mcfld/radiation_detail.hpp	167	2	projected.energy	keep	Reject invalid projected total or auxiliary energy before deciding on recoil rescaling or demotion to transport.
+849	src/mcfld/radiation_detail.hpp	168	1	projected.thermalEnergy	keep	Reject invalid projected total or auxiliary energy before deciding on recoil rescaling or demotion to transport.
+850	src/mcfld/radiation_detail.hpp	172	1	value	debug	A nonfinite momentum divided by finite positive density cannot satisfy the squared speed bound. Retain the Debug component scan.
+851	src/mcfld/radiation_detail.hpp	183	1	temp	keep	Reject nonrepresentable temperature or pressure independently. Density and material factors can overflow differently.
+852	src/mcfld/radiation_detail.hpp	183	2	p	keep	Reject nonrepresentable temperature or pressure independently. Density and material factors can overflow differently.
+853	src/mcfld/radiation_detail.hpp	184	1	speedSquared	debug	Strict squared-speed comparison already rejects NaN and positive infinity, including an infinite light-speed square.
+854	src/mcfld/regions.cpp	131	1	result.distance	keep	Reject invalid normal distance before material resistance and leakage use it as a divisor.
+855	src/mcfld/regions.cpp	135	1	result.opticalDepth	keep	Reject nonfinite integrated resistance before storing the face used in diffusion and transport.
+864	src/multigroup.cpp	413	1	rho	hoist	Check the common density before the multigroup DG and FLD sweeps.
+865	src/multigroup.cpp	414	1	mu	hoist	Check the molecular weight once per multigroup stage or FLD update.
+866	src/multigroup.cpp	414	2	gamma	hoist	Check the gas index once per multigroup stage or FLD update.
+867	src/multigroup.cpp	414	3	dt	hoist	Check the actual stage duration once on each retry. A zero diagonal requests rates.
+868	src/multigroup.cpp	415	1	ratio	hoist	Check the reduced light ratio before the multigroup sweep.
+869	src/multigroup.cpp	451	1	heat0	keep	Reject invalid initial heat before iterating on the gas temperature.
+870	src/multigroup.cpp	484	1	total	keep	Reject an unrepresentable thermal budget before solving for the shared temperature.
+871	src/nodal_amr.hpp	91	1	value	keep	Nonfinite nodal state vetoes the distributed timestep before a failed trial can be committed.
+879	src/nuclear/gpu.cu	53	1	density	keep	Reject invalid cell density before the device burn and signal failure to the host.
+880	src/nuclear/gpu.cu	53	2	thermal	keep	Reject invalid cell heat before the device burn and signal failure to the host.
+881	src/nuclear/gpu.cu	108	1	e+heat	keep	Reject an unrepresentable post-burn energy before committing the device cell.
+883	src/nuclear/gpu90.cuh	81	1	delta	keep	A nonfinite composition correction invalidates the device iteration.
+884	src/nuclear/gpu90_step.cuh	88	1	norm	keep	The device residual norm controls acceptance or retry.
+885	src/nuclear/gpu90_step.cuh	117	1	change	keep	A nonfinite device correction cannot pass the iteration convergence test.
+886	src/nuclear/gpu_micro.cuh	46	1	state.e	keep	The microphysics burn must signal invalid output energy to its caller.
+887	src/nuclear/hydro.cpp	67	1	seconds	hoist	Convert duration to seconds once per DG sweep with the original reject versus propagate policy.
+888	src/nuclear/net90.cpp	67	1	delta	keep	A nonfinite abundance correction rejects the network iteration.
+889	src/nuclear/nuclear.cpp	124	1	*totalEnergy	debug	A hydro parcel passes identical internal and total energies in separate storage. The thermal gate suffices. Public conserved burns still check both.
+890	src/nuclear/nuclear.cpp	128	1	rho	keep	Density is cell dependent and required for rate evaluation.
+891	src/nuclear/nuclear.cpp	128	2	thermal	keep	Thermal energy is cell dependent and required for inversion.
+892	src/nuclear/nuclear.cpp	129	1	dt	hoist	The hydro sweep already checked the duration. Independent network calls still validate it.
+893	src/nuclear/nuclear.cpp	179	1	total	keep	Abort a burn whose conserved energy cannot be stored.
+917	src/photon_pairs.hpp	168	1	pos	keep	Reject a nonfinite table position before converting to an integer index.
+918	src/photon_pairs.hpp	180	1	wt	keep	Invalid quadrature weights cannot be accumulated into a photon spectrum.
+920	src/photon_pairs.hpp	670	1	norm	keep	Normalization controls the spectrum produced by the pair operator.
+922	src/positronium.hpp	75	1	high	keep	A finite upper momentum is required for the capture integral.
+926	src/radiation.cpp	45	1	Er	keep	A nonfinite energy fails the radiation cone test used for retry and acceptance.
+927	src/radiation.cpp	45	2	F[0]	keep	A nonfinite x flux fails the cone test used for retry and acceptance.
+928	src/radiation.cpp	45	3	F[1]	keep	A nonfinite y flux fails the cone test used for retry and acceptance.
+929	src/radiation.cpp	45	4	F[2]	keep	A nonfinite z flux fails the cone test used for retry and acceptance.
+930	src/radiation.cpp	198	1	f	keep	A nonfinite residual cannot define the Newton bracket.
+931	src/radiation.cpp	228	1	y.slope	keep	An unusable slope selects a safeguarded root step.
+932	src/radiation.cpp	272	1	clight_rsla	hoist	Validate the reduced light ratio once per fixed M1 sweep. Preserve the variable-medium scalar boundary.
+933	src/radiation.cpp	272	2	mu	hoist	Validate the common molecular weight before each fixed M1 sweep.
+934	src/radiation.cpp	273	1	gamma	hoist	Validate the fixed material index before the M1 cell loop.
+935	src/radiation.cpp	273	2	dt	hoist	Check the actual M1 step once before the fixed cell sweep.
+936	src/radiation.cpp	273	3	opacity.kappa	hoist	Validate absorption once for fixed M1 material. Variable opacities still require validation.
+937	src/radiation.cpp	274	1	opacity.chi	hoist	Check fixed extinction and scattering once per M1 sweep.
+938	src/radiation.cpp	282	1	rho	hoist	Check fixed density before the M1 loop. Gas transport and AMR can supply different node densities.
+939	src/radiation.cpp	333	1	heat	keep	Reject a stationary solution whose gas heat cannot be stored.
+940	src/radiation.cpp	333	2	energy	keep	Reject a stationary solution whose radiation energy cannot be stored.
+948	src/saha.cpp	897	1	p.value	keep	Saha evaluation signals pressure overflow to the inversion bracket.
+949	src/saha.cpp	897	2	e.value	keep	Saha evaluation signals energy overflow to the inversion bracket.
+950	src/saha.cpp	903	1	target	keep	Unit conversion can overflow the local energy or pressure target before solving for temperature.
+951	src/saha.cpp	903	2	rho	keep	Converted cgs density can overflow even when hydro density is finite.
+952	src/saha.cpp	928	1	state.energy.dTemperature	keep	An invalid derivative rejects a converged-looking Saha root.
+953	src/saha.cpp	929	1	state.soundSquared	keep	A nonrepresentable sound speed invalidates the recovered EOS state.
+958	src/scf_cells.hpp	72	1	out	keep	The integral can overflow when converted to double and must reject the SCF trial.
+960	src/scf_structure.ipp	30	1	x	keep	Positive finite values gate SCF trial acceptance and density inversion as well as external input.
+963	src/schwarzschild_puncture.cpp	32	1	r2	keep	Wormhole also accepts arbitrary positions. Zero radius is singular and overflow invalidates metric recovery.
+967	src/schwarzschild_puncture.cpp	657	1	speed	keep	Nonfinite characteristic speed invalidates the CFL timestep.
+968	src/self_gravity_run.cpp	346	1	w[4]	keep	Entropy repair can overflow total energy despite positive pressure. Reject the failed state.
+969	src/three_photon.hpp	164	1	s	keep	Reject unrepresentable center-of-mass energy at the differential rate entry point.
+975	src/valencia.cpp	36	1	volume	keep	The volume factor is derived from the local metric and used as a divisor in recovery.
+976	src/valencia.cpp	82	1	lapse	keep	Exponentiating the local log lapse can overflow and must reject the trial geometry.
+977	src/valencia.cpp	103	1	energy	keep	Invalid local conserved energy rejects the state before primitive recovery.
+982	src/valencia_atmosphere.cpp	27	1	v	keep	An atmosphere may repair low density but cannot repair nonfinite matter or geometry.
+983	src/valencia_atmosphere.cpp	47	1	v.cleaning	keep	A nonfinite recovered cleaning field makes the magnetic state unrecoverable.
+984	src/valencia_atmosphere.cpp	54	1	v.rho	keep	A recovered density must be representable for the limiter to accept the state.
+985	src/valencia_atmosphere.cpp	55	1	v.pressure	keep	The recovered pressure feeds the atmosphere decision and limiter vote.
+986	src/valencia_atmosphere.cpp	92	1	threshold	keep	Magnetic pressure can raise the local density floor until the cutoff overflows.

@@ -12,6 +12,7 @@
 
 #include <H5Cpp.h>
 
+#include "amr_apex.hpp"
 #include "dark_matter_dataset.hpp"
 #include "dark_matter_io.hpp"
 #include "pending_output.hpp"
@@ -166,6 +167,7 @@ CheckpointWriter::CheckpointWriter(std::string const &path, Parameters const &co
 CheckpointWriter::~CheckpointWriter() = default;
 
 void CheckpointWriter::append(std::span<Particle const> particles) {
+    OCTOII_APEX_SCOPE(writeTime, "io.particles.write");
     // On failure discard the temporary file, even if the caller catches the error.
     auto file = std::move(file_);
     if (!file) {
@@ -177,6 +179,7 @@ void CheckpointWriter::append(std::span<Particle const> particles) {
 }
 
 void CheckpointWriter::finish() {
+    OCTOII_APEX_SCOPE(publishTime, "io.particles.publish");
     auto file = std::move(file_);
     if (!file || next_ != file->size) {
         throw std::logic_error("Incomplete dark matter checkpoint");
@@ -205,6 +208,7 @@ Snapshot CheckpointReader::state() const {
 }
 
 void CheckpointReader::read(std::size_t first, std::span<Particle> particles) const {
+    OCTOII_APEX_SCOPE(readTime, "io.particles.read");
     checkpointIO(file_->path, [&] { file_->rows(first, particles); });
 }
 

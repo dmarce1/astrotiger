@@ -2,7 +2,6 @@
 #include <array>
 #include <cstddef>
 #include <exception>
-#include <memory>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -10,14 +9,19 @@
 
 #include <hpx/collectives/all_reduce.hpp>
 #include <hpx/collectives/all_to_all.hpp>
+#include <hpx/collectives/broadcast.hpp>
 #include <hpx/collectives/create_communicator.hpp>
+#include <hpx/collectives/gather.hpp>
+#include <hpx/collectives/scatter.hpp>
 #include <hpx/modules/runtime_local.hpp>
 #include <hpx/modules/threading_base.hpp>
 #include <hpx/serialization/array.hpp>
 #include <hpx/serialization/vector.hpp>
 
 #include "amr_apex.hpp"
+#include "amr_collective_sequence.hpp"
 #include "amr_collectives.hpp"
+#include "amr_console.hpp"
 #include "amr_profile.hpp"
 
 namespace amr::distributed {
@@ -48,19 +52,7 @@ struct Collectives {
 };
 
 Collectives &collectives() {
-    // The driver reuses the communicators and positive sequence numbers
-    // across simulations. Release both while the HPX runtime is still alive.
-    static Collectives *active = nullptr;
-    if (!active) {
-        auto state = std::make_unique<Collectives>();
-        auto *const ptr = state.get();
-        hpx::register_pre_shutdown_function([owner = std::move(state)]() mutable {
-            active = nullptr;
-            owner.reset();
-        });
-        active = ptr;
-    }
-    return *active;
+    return driverCollective<Collectives>();
 }
 
 }    // namespace
@@ -72,9 +64,6 @@ struct ComponentMaximum {
         }
         return a;
     }
-
-    template <typename Archive>
-    void serialize(Archive &, unsigned) {}
 };
 
 template <class T, class Work>
@@ -130,6 +119,59 @@ std::vector<std::vector<double>> exchange(std::vector<std::vector<double>> &&out
 
 Words exchangeWords(Words &&outgoing) {
     return transfer(std::move(outgoing), [] {});
+}
+
+// The driver finishes each operation before starting the next one, including
+// when switching between console transfers and ordinary peer exchanges.
+static auto consoleTransfer(auto post) {
+    profile::Measure measure{profile::buffers};
+    auto &seq = collectives().buffers;
+    OCTOII_APEX_PHASE(transferTime, "exchange.post");
+    auto pending = post(seq.comm, c::this_site_arg{rank()}, c::generation_arg{++seq.generation});
+    OCTOII_APEX_NEXT(transferTime, "exchange.wait");
+    return pending.get();
+}
+
+std::vector<std::vector<double>> gatherRows(std::vector<double> &&local) {
+    if (sites() == 1) {
+        std::vector<std::vector<double>> rows(1);
+        rows[0] = std::move(local);
+        return rows;
+    }
+    if (!rank()) {
+        return consoleTransfer([&](auto &comm, auto site, auto gen) {
+            return c::gather_here(comm, std::move(local), site, gen);
+        });
+    }
+    consoleTransfer([&](auto &comm, auto site, auto gen) {
+        return c::gather_there(comm, std::move(local), site, gen);
+    });
+    return {};
+}
+
+std::vector<double> scatterRows(std::vector<std::vector<double>> &&rows) {
+    if (sites() == 1) return std::move(rows.at(0));
+    return consoleTransfer([&](auto &comm, auto site, auto gen) {
+        if (!site) return c::scatter_to(comm, std::move(rows), site, gen);
+        return c::scatter_from<std::vector<double>>(comm, site, gen);
+    });
+}
+
+template <class T>
+static std::vector<T> broadcastRow(std::vector<T> &&row) {
+    if (sites() == 1) return std::move(row);
+    return consoleTransfer([&](auto &comm, auto site, auto gen) {
+        if (!site) return c::broadcast_to(comm, std::move(row), site, gen);
+        return c::broadcast_from<std::vector<T>>(comm, site, gen);
+    });
+}
+
+std::vector<double> broadcastRows(std::vector<double> &&row) {
+    return broadcastRow(std::move(row));
+}
+
+std::vector<std::uint32_t> broadcastRows(std::vector<std::uint32_t> &&row) {
+    return broadcastRow(std::move(row));
 }
 
 std::vector<std::vector<double>> exchangeDuring(
