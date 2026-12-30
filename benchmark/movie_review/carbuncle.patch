@@ -1,0 +1,39 @@
+--- bow_shock.cpp
++++ carbuncle.cpp
+@@ -58,3 +58,3 @@
+         (void) transverse;
+-        return rotate(solveRiemannProblem(rotate(l), rotate(r), 0));
++        return rotate(solveRiemannProblem(rotate(l), rotate(r), 0, State::NormalShock{false}));
+ #else
+@@ -68,3 +68,7 @@
+         left[0] = -right[0];
++#ifdef ORIGINAL_HLLC
++        double const p = solveRiemannProblem(left, right, 0, State::NormalShock{false})[0];
++#else
+         double const p = solveRiemannProblem(left, right, 0)[0];
++#endif
+         State f;
+@@ -194,2 +198,18 @@
+ #endif
++    // Save beta = 0 and the two adjacent radial columns for the four-neighbor probe.
++    std::ofstream planes(prefix + ".planes", std::ios::binary);
++    planes.exceptions(std::ios::failbit | std::ios::badbit);
++    std::vector<double> slice(2 + n * (n + 2));
++    auto const record = [&](int step) {
++        slice[0] = step * dt;
++        slice[1] = gas[axis + 1].getPressure();
++        for (int k = 1; k <= n; ++k) {
++            for (int i = 1; i <= n; ++i)
++                slice[1 + (i - 1) * n + k] = gas[(i * w + mid) * w + k].getDensity();
++            slice[1 + n * n + k] = gas[axis - w + k].getDensity();
++            slice[1 + n * (n + 1) + k] = gas[axis + w + k].getDensity();
++        }
++        planes.write(reinterpret_cast<char const*>(slice.data()), slice.size() * sizeof(double));
++    };
++    record(0);
+     report(0);
+@@ -279,2 +299,4 @@
+         });
++        if (step % 16 == 0)
++            record(step);
+         if (step % n == 0)
