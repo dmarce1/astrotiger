@@ -1,4 +1,4 @@
-// Periodic 2D and 3D DG hydro on disjoint rectangular patches.
+// 2D and 3D DG hydro on disjoint rectangular patches. Periodic by default.
 #pragma once
 
 #include <algorithm>
@@ -182,12 +182,31 @@ public:
         return !next.empty() && tryRegrid(next);
     }
     bool adapt(double threshold);
+    // Local stationary 3D Helmholtz RK. This setting survives regrids and
+    // restore(). Enable before advancing a fresh or restarted mesh.
+    void enableDiode() requires(isHelmholtz && D == 3);
+    // Signed outward integrals on the unit cube over the last accepted
+    // step: momentum, mass, gas energy, and potential carried by lost mass.
+    std::array<double, 6> lastOutflow() const requires(isHelmholtz && D == 3) {
+        return diode_.loss;
+    }
+    double lastOutflowJz() const requires(isHelmholtz && D == 3) {
+        return diode_.angular;
+    }
+    void outflowPotential(std::vector<std::vector<double>> const &mid)
+        requires(isHelmholtz && D == 3);
     // A split source updates the state immediately before transport. Its
     // acceleration bound is the sum of the component maxima in mesh units.
     struct Kick {
         std::function<void(size_t, Fields &, double)> apply;
         double maxAcceleration = 0;
         bool recordMass = false;
+        double length = 1.;  // Gravity normalizes a stationary box to unit width.
+        struct Clocks {
+            double startScale;
+            cosmology::Interval interval;
+        };
+        Clocks *accepted = nullptr;
     };
     // Return the elapsed time between synchronized states. Counts exclude retries.
     double advance(double time, double finalTime,
@@ -301,6 +320,34 @@ public:
     }
 
 private:
+    struct Diode {
+        bool enabled = false;
+        double angular = 0;
+        std::array<double, 6> loss{};
+        // One entry per boundary patch. Reconstruct faces in plan order.
+        struct Strip {
+            int patch;
+            size_t first;
+        };
+        std::vector<Strip> strips;
+        size_t faces = 0;
+        std::vector<double> transfer;
+    };
+    struct NoDiode {};
+    [[no_unique_address]] std::conditional_t<isHelmholtz && D == 3, Diode, NoDiode> diode_;
+    void indexDiode() requires(isHelmholtz && D == 3);
+    void diodeFaces(int start, auto const &visit) requires(isHelmholtz && D == 3) {
+        for (auto const &[p, first] : diode_.strips) {
+            if (layout_[p].level < start)
+                continue;
+            size_t k = first;
+            exchange_.forEachPhysicalFace(layout_, p, [&](Cell c, int axis, int sign) {
+                visit(c, axis, sign, diode_.transfer.data() + k++ * (1 + size_t(speciesCount_)));
+            });
+        }
+    }
+    void diodeFlux(Cell c, int axis, int sign, double *transfer, double dt, int stage)
+        requires(isHelmholtz && D == 3);
 #ifdef OCTOII_REACTIVE_HYDRO
     struct NoDetonation {};
     [[no_unique_address]] std::conditional_t<isHelmholtz, double, NoDetonation> crossingFraction_{};

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -7,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include "mcfld/core.hpp"
+#include "mcfld/run_time.hpp"
 
 namespace {
 
@@ -94,6 +96,138 @@ void referenceTick(Grid const& g, Values& field, bool sync) {
     }
     for (size_t i = 0; i < field.size(); ++i)
         field[i] = 2. * stage[i] - field[i];
+}
+
+TEST(McfldClock, SphereStopsAtFullStepIncludingRestart) {
+    Time const crossing = make<Length>(1.e10) / physical_constants::lightSpeed;
+    Time const limit = .05 * crossing;
+    Time const end = 10. * crossing;
+    Time time{};
+    RunTime timeline;
+    for (std::size_t i = 0; i < 200; ++i) {
+        if (i == 100) {
+            timeline = RunTime::resume(time, i, end, limit, false);
+        }
+        ASSERT_LT(time, end);
+        auto const step = timeline.step(time, i, end, limit, false);
+        EXPECT_EQ(step.dt, limit);
+        time = step.next;
+    }
+    EXPECT_EQ(time, end);
+
+    // A legacy checkpoint at step 200 can precede the requested end by
+    // more than the original snap tolerance even after all 200 full steps.
+    Time legacy{};
+    for (std::size_t i = 0; i < 200; ++i) {
+        legacy += limit;
+    }
+    RunTime::resume(legacy, 200, end, limit, false);
+    EXPECT_EQ(legacy, end);
+}
+
+TEST(McfldClock, FractionalEndpointAndOffGridRestart) {
+    Time const crossing = make<Length>(1.e10) / physical_constants::lightSpeed;
+    Time const limit = .05 * crossing;
+    Time const end = 10.025 * crossing;
+    Time const before = 200. * limit;
+    auto const last = RunTime{}.step(before, 200, end, limit, false);
+    EXPECT_EQ(last.dt, end - before);
+    EXPECT_EQ(last.next, end);
+
+    Time saved = 10. * crossing;
+    auto const resumed = RunTime::resume(saved, 200, end, limit, false);
+    EXPECT_EQ(resumed.step(saved, 200, end, limit, false).dt, last.dt);
+
+    Time time = last.next;
+    Time const extended = 10.1 * crossing;
+    auto const timeline = RunTime::resume(time, 201, extended, limit, false);
+    auto const full = timeline.step(time, 201, extended, limit, false);
+    EXPECT_EQ(full.dt, limit);
+    EXPECT_EQ(full.next, end + limit);
+    auto const tail = timeline.step(full.next, 202, extended, limit, false);
+    EXPECT_EQ(tail.dt, extended - full.next);
+    EXPECT_EQ(tail.next, extended);
+
+    // A small, resolved fraction must not disappear into a broad snap window.
+    Time const tiny = before + 1.e-10 * limit;
+    auto const step = RunTime{}.step(199. * limit, 199, tiny, limit, false);
+    EXPECT_EQ(step.next, before);
+    EXPECT_EQ(RunTime{}.step(before, 200, tiny, limit, false).dt, tiny - before);
+}
+
+TEST(McfldClock, LegacyClockMatchesScalarAdditionAcrossExponentChanges) {
+    for (double value : {.1, 1.25, 0x1.0000000000001p0, 0x1.fffffffffffffp-1}) {
+        Time const limit = make<Time>(value);
+        Time time{};
+        for (std::size_t n = 1; n <= 4096; ++n) {
+            time += limit;
+            if (n < 32 || n % 137 == 0 || (n & (n - 1)) == 0) {
+                EXPECT_EQ(legacyRunTime(n, limit), time);
+            }
+        }
+    }
+}
+
+TEST(McfldClock, LegacySphereRestartAtStep300EndsAtStep400) {
+    Time const crossing = make<Length>(1.e10) / physical_constants::lightSpeed;
+    Time const limit = .05 * crossing;
+    Time const end = 20. * crossing;
+    Time time{};
+    for (int i = 0; i < 300; ++i) {
+        time += limit;
+    }
+    // A genuine partial endpoint only one representable value earlier
+    // must not be mistaken for the historical accumulation.
+    Time const partial = units::nextafter(time, Time{});
+    Time saved = partial;
+    RunTime::resume(saved, 300, end, limit, false);
+    EXPECT_EQ(saved, partial);
+
+    auto const timeline = RunTime::resume(time, 300, end, limit, false);
+    EXPECT_EQ(time, 300. * limit);
+    for (std::size_t i = 300; i < 400; ++i) {
+        ASSERT_LT(time, end);
+        auto const step = timeline.step(time, i, end, limit, false);
+        EXPECT_EQ(step.dt, limit);
+        time = step.next;
+    }
+    EXPECT_EQ(time, end);
+}
+
+TEST(McfldClock, SecondRestartAfterFractionalEndpointPreservesTail) {
+    Time const crossing = make<Length>(1.e10) / physical_constants::lightSpeed;
+    Time const limit = .05 * crossing;
+    Time const end = 10.15 * crossing;
+    Time time = 10.025 * crossing;
+    auto const direct = RunTime::resume(time, 201, end, limit, false);
+    time = direct.step(time, 201, end, limit, false).next;
+    Time saved = time;
+    auto const resumed = RunTime::resume(saved, 202, end, limit, false);
+    auto const full = direct.step(time, 202, end, limit, false);
+    auto const replay = resumed.step(saved, 202, end, limit, false);
+    ASSERT_EQ(full.dt, limit);
+    EXPECT_EQ(replay.dt, full.dt);
+    EXPECT_EQ(replay.next, full.next);
+    auto const tail = direct.step(full.next, 203, end, limit, false);
+    auto const final = resumed.step(replay.next, 203, end, limit, false);
+    EXPECT_EQ(final.next, end);
+    EXPECT_EQ(final.dt, tail.dt);
+    EXPECT_NEAR(static_cast<double>(final.dt / limit), .5, 1.e-12);
+}
+
+TEST(McfldClock, HydroUsesCurrentCflBoundAfterRestart) {
+    Time time = make<Time>(.25);
+    Time const end = make<Time>(1.);
+    auto const timeline = RunTime::resume(time, 4, end, make<Time>(.5), true);
+    std::size_t steps = 4;
+    for (double bound : {.125, .25, .0625, .5}) {
+        Time const limit = make<Time>(bound);
+        auto const step = timeline.step(time, steps++, end, limit, true);
+        EXPECT_EQ(step.dt, std::min(limit, end - time));
+        EXPECT_EQ(step.next, time + step.dt);
+        time = step.next;
+    }
+    EXPECT_EQ(time, end);
 }
 
 TEST(McfldClock, MixedFacesIntegrateExactlyOncePerFineTick) {

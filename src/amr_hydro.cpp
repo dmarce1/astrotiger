@@ -46,6 +46,7 @@
 #include "amr_hydro_limiter.ipp"
 #include "amr_hydro_shocks.ipp"
 #include "amr_hydro_flux.ipp"
+#include "amr_hydro_diode.ipp"
 #include "amr_hydro_step.ipp"
 #ifdef OCTOII_CUDA
 #include "amr_hydro_endpoint.ipp"
@@ -93,6 +94,8 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
     auto const initial = omega_.rotating() ? solverOmega(start.a) : omega_;
     bool distributedGpu = false;
     bool const saveFluxes = kick.recordMass || speciesCount_ > 1;
+    bool const reactions = reacting();
+    bool const weno = getOptions().hydro.weno();
     auto const beginMassFluxes = [&] {
         interfaceMass_.assign(exchange_.interfaces.size(), 0.);
         // Allocate within the first checked phase. An owner that cannot fit
@@ -111,10 +114,19 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
             }
         }
         onOwners([&](size_t p) {
-            grids_[p].species_.begin(D, 0, region(p).box.volume());
+            using Scratch = species::Block::Scratch;
+            auto plan = Scratch::full;
+#ifndef OCTOII_CUDA
+            if constexpr (isHelmholtz && D == 3 && order == 3) {
+                // The split source saves the complete polynomial for retry.
+                // Keep both predictor increments on every waiting level.
+                if (reactions && !partition_ && !weno)
+                    plan = !local || region(p).level == finest ? Scratch::leaf : Scratch::parent;
+            }
+#endif
+            grids_[p].species_.begin(D, 0, region(p).box.volume(), plan);
         });
     };
-    bool const reactions = reacting();
     auto const fraction = [&]() -> double {
 #ifdef OCTOII_REACTIVE_HYDRO
         if constexpr (isHelmholtz)
@@ -140,7 +152,6 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
     bool const split = kick.apply || reactions;
     // WENO evolves means. Rebuild the polynomial before computing the CFL
     // rate, including after a restart or an external source update.
-    bool const weno = getOptions().hydro.weno();
     bool const saveSpeeds = isHelmholtz && carry && !split && !weno && order > 1;
     bool const reuse = carry && std::exchange(*carry, false) && saveSpeeds;
 #ifdef OCTOII_CUDA
@@ -285,7 +296,10 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
     if (kick.apply) {
         // The initial half-kick shifts all velocities. Solve the quadratic
         // CFL bound (rate + beta dt) dt <= CFL before any patch is changed.
-        double const beta = 0.5 * (2 * order - 1) * (width_ * refinementPower(coarsest)) * kick.maxAcceleration;
+        // A scaled kick uses the drift-weighted mean a. Allow headroom
+        // for growth over the background step cap (maxStepFraction = 0.1).
+        double const beta = 0.5 * (2 * order - 1) * (width_ * refinementPower(coarsest)) * kick.maxAcceleration *
+            (scaled ? 1.25 * start.a : 1.);
         rate = 0.5 * (rate + std::hypot(rate, std::sqrt(4 * I::cfl() * beta)));
     }
     // For a monatomic gas the supercomoving Euler equations have no
@@ -306,8 +320,9 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
         }
     }
     double drift = dt;
+    cosmology::Interval interval{};
     if (scaled) {
-        auto const interval = scale_.step(start, finalTime - time, cfl);
+        interval = scale_.step(start, finalTime - time, cfl);
         AmrFrame::supercomovingFactors(interval.end.a);
         dt = interval.physical;
         drift = interval.supercomoving;
@@ -346,20 +361,24 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
     while (time + dt > time) {
         try {
             if (split) {
+                // v_s = a v_pec. Gravity acts over integral dt/a, chemistry
+                // over physical dt. CFL and transport use integral dt/a^2.
+                double const halfKick = 0.5 * (scaled ? interval.conformal : dt);
                 // Split about the full synchronization interval. The transport
                 // subcycles share one conservative species reflux and commit.
                 checkedPhase([&] {
                     if (fraction && kick.apply)
-                        onOwners([&](size_t p) { kick.apply(p, state(p), 0.5 * dt); });
+                        onOwners([&](size_t p) { kick.apply(p, state(p), halfKick); });
                     auto const field = reactionRates();
                     onOwners([&](size_t p) {
                         if (!fraction && kick.apply)
-                            kick.apply(p, state(p), 0.5 * dt);
+                            kick.apply(p, state(p), halfKick);
                         if constexpr (Grid::kReactive) {
                             if (reactions) {
                                 int const steps = local ? refinementPower(region(p).level - coarsest) : 1;
                                 grids_[p].sourceHeat_ =
-                                    grids_[p].halfSourceStep(dt, steps, patchGuard(field, p));
+                                    grids_[p].halfSourceStep(drift, steps, patchGuard(field, p),
+                                        dt * kick.length, start.a);
                             }
                         }
                         // FV must reconstruct the kicked means before saving them.
@@ -383,7 +402,8 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
                         auto const field = reactionRates();
                         onOwners([&](size_t p) {
                             grids_[p].sourceHeat_ +=
-                                grids_[p].halfSourceStep(dt, 0, patchGuard(field, p));
+                                grids_[p].halfSourceStep(drift, 0, patchGuard(field, p),
+                                    dt * kick.length, scaled ? interval.end.a : 1.);
                         });
                     });
                 }
@@ -402,13 +422,20 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
             if (reactions && ++reactionRetries > 24)
                 throw;
             drift *= 0.5;
-            dt = scaled ? scale_.advance(start, drift, cosmology::Clock::supercomoving).physical :
-                          drift;
+            if (scaled) {
+                interval = scale_.advance(start, drift, cosmology::Clock::supercomoving);
+                AmrFrame::supercomovingFactors(interval.end.a);
+                dt = interval.physical;
+            } else {
+                dt = drift;
+            }
             continue;
         } catch (...) {
             restore();
             throw;
         }
+        if (kick.accepted)
+            *kick.accepted = {start.a, interval};
         lastFineSteps_ = refinementPower(finest - coarsest);
         lastCellUpdates_ = cellUpdates;
         if (carry)

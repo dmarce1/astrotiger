@@ -15,6 +15,8 @@
 #include <type_traits>
 #include <vector>
 
+#include "abel_frame.hpp"
+#include "amr_frame.hpp"
 #include "amr_gas.hpp"
 #include "amr_gravity.hpp"
 #include "amr_io.hpp"
@@ -62,6 +64,8 @@ namespace {
                 constant = double(g);
             }
 #endif
+            if (getOptions().abel.hydro && !cosmology)
+                constant = abel_frame::abelGravityConstant(getOptions());
             if (cosmology) {
                 auto const &options = getOptions();
                 length = options.lptEpoch * options.grid.boxLength;
@@ -107,7 +111,14 @@ namespace {
                                                       amr::LayoutMode::patch;
         constexpr bool owned = requires { typename Mesh::Owner; };
         constexpr bool helmholtz = requires { requires Mesh::State::kHelmholtz; };
-        Mesh mesh(run.width, options.levels, mode, options.blockSize, getOptions().grid.omega);
+        auto const &scale = getOptions().grid.scale;
+        cosmology::State end{1., 0.};
+        if (scale.enabled()) {
+            // Check the requested endpoint before allocating the mesh or writing output.
+            end = scale.at(run.finalTime);
+            AmrFrame::supercomovingFactors(end.a);
+        }
+        Mesh mesh(run.width, options.levels, mode, options.blockSize, getOptions().grid.omega, scale);
         auto const stepping = options.subcycle ? amr::TimeStepping::subcycle :
                                                  amr::TimeStepping::synchronized;
         bool const mixed = getOptions().gravity.darkMatter;
@@ -162,7 +173,7 @@ namespace {
                 mesh.initialize(initSodShockTube<double, 3>);
             }
             if constexpr (!owned && !helmholtz) {
-                if (species) mesh.initializeSpecies(species);
+                initializeSpecies(mesh);
             }
             while (changes < mesh.maxLevel() && mesh.adapt(options.threshold)) {
                 ++changes;
@@ -191,6 +202,7 @@ namespace {
             return session ? session->totals() : ParticleTotals(particles);
         };
         auto const &opts = getOptions();
+        double const startScale = scale.enabled() ? scale.at(time).a : 1.;
         rockstar::Frame frame{opts.grid.boxLength, problem.constant, {}};
         if (problem.cosmology && opts.rockstar.enabled && run.output) {
             auto const &bg = opts.lpt.background;
@@ -262,6 +274,10 @@ namespace {
                         gravity.emplace(mesh, problem.length, problem.constant, particles, method);
                 }
             }
+            if (opts.abel.hydro) {
+                report.sourceHeat += result.sourceHeat;
+                report.expansionWork += result.expansionWork;
+            }
             time = result.time;
             step += result.cycles;
             fineSteps += result.fineSteps;
@@ -308,14 +324,14 @@ namespace {
             finest = std::max(finest, mesh.region(p).level);
         }
         auto const final = mesh.totals();
-        // Gas totals and potential energy are per physical volume. Momentum
+        // Totals use the hydro frame. In scaled coordinates the binding term is a W. Momentum
         // can pass between species. Formation also transfers gas mass to stars.
         auto const finalDM = totals();
         if (!model && initialDM.mass != finalDM.mass) {
             throw std::runtime_error("Dark matter mass changed during AMR evolution");
         }
-        double const startingEnergy = initial[4] + initialDM.kinetic / volume + report.initialPotential;
-        double const energy = final[4] + finalDM.kinetic / volume + report.finalPotential;
+        double const startingEnergy = initial[4] + initialDM.kinetic / volume + startScale * report.initialPotential;
+        double const energy = final[4] + finalDM.kinetic / volume + end.a * report.finalPotential;
         for (int f = 0; f < 4; ++f) {
             double const change = final[f] - initial[f] +
                 (f < 3 ? (finalDM.momentum[f] - initialDM.momentum[f]) / volume :
@@ -353,7 +369,16 @@ namespace {
             std::printf("residual=%.9g ", report.residual);
         std::printf("steps=%d mass=%.15g energy=%.15g potential_energy=%.15g "
                     "total_energy_change=%.9g\n",
-            step, final[3], final[4], report.finalPotential, energy - startingEnergy);
+            step, final[3], final[4], end.a * report.finalPotential, energy - startingEnergy);
+        if (opts.abel.hydro) {
+            std::printf("abel_heat=%.17g gravity_constant=%.17g energy_balance_error=%.17g\n",
+                report.sourceHeat, problem.constant, (energy - startingEnergy) - report.sourceHeat - report.expansionWork);
+            if (scale.enabled())
+                std::printf("scale_factor=%.17g adot=%.17g expansion_work=%.17g\n",
+                    end.a, end.adot, report.expansionWork);
+            if (problem.cosmology)
+                std::printf("abel_redshift=%.17g\n", opts.abel.field.redshift);
+        }
         if constexpr (helmholtz) {
             double const error = (energy - startingEnergy) - report.sourceHeat;
             if (getOptions().reacting())
@@ -404,7 +429,7 @@ void runAmrGravity(Run const &run) {
     auto const &opts = getOptions();
     if (run.order != kHydro.order || opts.grid.omega.rotating() ||
         (!problem.cosmology && opts.grid.boxLength != 1)) {
-        throw std::invalid_argument("AMR self-gravity requires stationary order-3 hydro "
+        throw std::invalid_argument("AMR self-gravity requires nonrotating order-3 hydro "
                                     "with the problem's original domain");
     }
 #ifdef OCTOII_HELMHOLTZ

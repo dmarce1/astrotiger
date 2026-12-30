@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 
 #include "dust_thermal_hydro.hpp"
+#include "../src/dust_thermal_linear.hpp"
 
 namespace {
 
@@ -21,6 +22,23 @@ constexpr std::array optics{dust::Optics{0., 0., 1.}, dust::Optics{0., 0., 3.},
     dust::Optics{.1, .5, .5}, dust::Optics{0., 0., .25}};
 
 double unit() { return std::pow(getCodeConstants().aR, -.25); }
+
+TEST(DustThermal, CoupledLinearSolveUsesIntermediateResidual) {
+    using dust::thermal_detail::Array;
+    Array const rhs{1, 0};
+    Array x, ax(2);
+    std::array<Array, 4> work;
+    auto const apply = [](Array const &v, Array &y) {
+        y[0] = (3 * v[0] - v[1]) / 4;
+        y[1] = (3 * v[1] - v[0]) / 4;
+    };
+    // The first alpha step leaves s = (0, 1/3), so omega must contribute.
+    dust::thermal_detail::linearSolve(rhs, x, work, apply);
+    EXPECT_NEAR(x[0], 1.5, 1.e-14);
+    EXPECT_NEAR(x[1], .5, 1.e-14);
+    apply(x, ax);
+    EXPECT_LE(std::hypot(rhs[0] - ax[0], rhs[1] - ax[1]), 1.e-14L);
+}
 
 TEST(DustMaterial, IntegratedEnergyAndInverseAtKnotsAndInTail) {
     std::array const grid{0., 1., 3., 5.};
@@ -165,6 +183,63 @@ TEST(DustThermal, StiffOneBandConservesReducedSpeedEnergy) {
     EXPECT_NEAR(sys.dust[1].thermal, 2., 1.e-11);
     EXPECT_NEAR(sys.light[0][3], 1., 1.e-11);
     EXPECT_NEAR(sys.dust[0].thermal + sys.dust[1].thermal + 2 * sys.light[0][3], 5., 2.e-13);
+}
+
+TEST(DustThermal, ColdDiluteGrainsConserveEnergyAndSatisfyEachExchangeEquation) {
+    dust::ThermalModel const model(sizes, std::array{.01 / unit(), .1 / unit()},
+        std::array{infinity}, std::array{optics[0], optics[1]});
+    for (double initial : {0., 1.e-90, .01}) {
+        SCOPED_TRACE(initial);
+        dust::ThermalSystem sys(model);
+        sys.dust = {{.01, {}, initial * .0001}, {.02, {}, .002}};
+        sys.light = {Light({0, 0, 0, 1.})};
+        sys.overlaps = {{0, 0, 1., 1.}};
+        auto const old = sys.dust;
+        double const dt = 100. / model.c();
+        sys.solve(dt);
+        double const e = sys.light[0][3];
+        ASSERT_GT(e, 0.);
+        EXPECT_NEAR(e + sys.dust[0].thermal + sys.dust[1].thermal,
+            1. + old[0].thermal + old[1].thermal, 1.e-13);
+        for (std::size_t k = 0; k < old.size(); ++k) {
+            auto const &u = sys.dust[k];
+            ASSERT_GT(u.thermal, 0.);
+            double const t = model.temperature(u, k);
+            double const b = model.aR() * std::pow(t, 4);
+            double const q = dt * model.c() * u.rho * model.absorption(k, 0);
+            double const residual = u.thermal - old[k].thermal + q * (b - e);
+            EXPECT_NEAR(residual, 0., 1.e-12 * (u.thermal + q * (b + e)));
+        }
+    }
+}
+
+TEST(DustThermal, StiffTwoBandExchangeDoesNotFreezeOtherGrains) {
+    // With one global damping factor one row cuts the step
+    // repeatedly and the coupled solve exhausts all 192 iterations.
+    dust::ThermalModel const model(sizes, std::array{.01 / unit(), .1 / unit()},
+        std::array{3. * unit(), infinity}, std::array{optics[0], optics[1], optics[1], optics[0]});
+    dust::ThermalSystem sys(model);
+    sys.dust = {{.1, {}, .0001}, {.2, {}, .0002}};
+    sys.light = {Light({0, 0, 0, 1.}), Light({0, 0, 0, .1})};
+    sys.overlaps = {{0, 0, 1., 1.}};
+    auto const old = sys.dust;
+    double const dt = 100. / model.c();
+    sys.solve(dt);
+
+    for (auto const &light : sys.light) ASSERT_GT(light[3], 0.);
+    EXPECT_NEAR(sys.dust[0].thermal + sys.dust[1].thermal + sys.light[0][3] + sys.light[1][3],
+        1.1003, 1.e-13);
+    for (std::size_t k = 0; k < old.size(); ++k) {
+        auto const &u = sys.dust[k];
+        ASSERT_GT(u.thermal, 0.);
+        double const t = model.temperature(u, k);
+        double const b = model.aR() * std::pow(t, 4);
+        double const f = radiation::planckBand(0., model.upper(0) / t).fraction;
+        double const q = dt * model.c() * u.rho;
+        double const exchange = model.absorption(k, 0) * (sys.light[0][3] - b * f) +
+            model.absorption(k, 1) * (sys.light[1][3] - b * (1. - f));
+        EXPECT_NEAR(u.thermal - old[k].thermal, q * exchange, 1.e-11);
+    }
 }
 
 TEST(DustThermal, OpposingGroupsCancelAndScatteringDoesNotHeat) {

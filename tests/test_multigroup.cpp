@@ -1169,6 +1169,86 @@ TYPED_TEST(Multigroup, SingleBandMatchesGrayExchange) {
     EXPECT_NEAR(gas[3], material[3], 2e-14);
 }
 
+void compareGrayM1(double temperature, double radiationTemperature, double ratio, double reducedFlux,
+    double speed, double absorption, double scattering) {
+    auto const c = getCodeConstants();
+    constexpr double mu = .6;
+    double const energy = c.aR * std::pow(radiationTemperature, 4);
+    double const internal = energy / ratio;
+    double const density = internal * (gammaGas - 1) * mu * c.amu / (c.kB * temperature);
+    std::array<double, 3> const beam{.93796, .30348, .16770};
+    std::array<double, 3> const motion{-.04511, -.99779, -.04873};
+    Gas gas{0, 0, 0, internal};
+    std::array<MultigroupExchange<1>::Moments, 1> u{{{energy, reducedFlux * energy}}};
+    for (int d = 0; d < 3; ++d) {
+        if (speed != 0)
+            u[0][1 + d] = reducedFlux * energy * beam[d];
+        gas[d] = density * c.c * speed * motion[d];
+        gas[3] += .5 * gas[d] * gas[d] / density;
+    }
+    auto const before = gas;
+    auto const initial = u.front();
+    Gas gray{initial[1], initial[2], initial[3], energy};
+    auto material = gas;
+    Opacities const op{absorption, absorption + scattering, scattering};
+    solveImplicitRadiation(gray, material, density, mu, op, gammaGas, 1, nullptr, 1);
+    std::array<FrequencyGroup, 1> const bands{{{infinity, absorption, scattering}}};
+    MultigroupExchange<1> solver(bands);
+    solver.solve(u, gas, density, mu, gammaGas, 1, 1, false);
+    double kinetic = 0, grayKinetic = 0;
+    for (int d = 0; d < 3; ++d) {
+        kinetic += .5 * gas[d] * gas[d] / density;
+        grayKinetic += .5 * material[d] * material[d] / density;
+        EXPECT_NEAR(u[0][d + 1], gray[d], 3e-14 * energy);
+        EXPECT_NEAR(c.c * (gas[d] - before[d]), initial[d + 1] - u[0][d + 1],
+            2e-15 * (energy + c.c * std::abs(before[d])));
+    }
+    EXPECT_GT(gas[3], kinetic);
+    EXPECT_NEAR(gas[3] - kinetic, material[3] - grayKinetic, 2e-9 * internal);
+    EXPECT_NEAR(u[0][0], gray[3], 3e-14 * energy);
+    EXPECT_NEAR(gas[3] - before[3], energy - u[0][0], 2e-15 * energy);
+}
+
+TEST(MultigroupM1, RadiationDominatedRecoilMatchesGray) {
+    for (double flux : {0., .5}) {
+        SCOPED_TRACE(flux);
+        compareGrayM1(1e5, 1e5, 1e5, flux, 0, 10, 0);
+    }
+}
+
+TEST(MultigroupM1, DragBeforeThermalBalanceMatchesGray) {
+    // The first lagged scattering gain exceeds the gas heat for kappa=2.0346.
+    for (double absorption : {0., 2.0346}) {
+        SCOPED_TRACE(absorption);
+        compareGrayM1(227818.6, .5553 * 227818.6, 842.6, .68874, .0055722, absorption, 81566.27);
+    }
+}
+
+TEST(MultigroupM1, UnconvergedAngularIterationDoesNotCommit) {
+    // The linearized coherent flux iteration contracts by about -0.86 per sweep.
+    std::array<FrequencyGroup, 1> const bands{{{infinity, 0, 100}}};
+    MultigroupExchange<1> solver(bands);
+    Gas gas{0, 0, 0, 1e-6};
+    std::array<MultigroupExchange<1>::Moments, 1> u{{{.65, 1e-5}}};
+    auto const initial = u;
+    auto const material = gas;
+    EXPECT_THROW(solver.solve(u, gas, 1, .6, gammaGas, 1, 1, false), std::runtime_error);
+    EXPECT_EQ(u, initial);
+    EXPECT_EQ(gas, material);
+}
+
+TEST(MultigroupM1, DragCannotRescueNegativeInitialHeat) {
+    std::array<FrequencyGroup, 1> const bands{{{infinity, 2.0346, 81566.27}}};
+    MultigroupExchange<1> solver(bands);
+    Gas gas{.005, 0, 0, 1e-5};
+    std::array<MultigroupExchange<1>::Moments, 1> u{{{4e-5, -2e-5}}};
+    auto const initial = u;
+    auto const material = gas;
+    EXPECT_THROW(solver.solve(u, gas, 1, .6, gammaGas, 1, 1, false), std::domain_error);
+    EXPECT_EQ(u, initial);
+    EXPECT_EQ(gas, material);
+}
+
 TYPED_TEST(Multigroup, StiffAbsorptionAgainstMaterialMotion) {
     for (double scattering : {0., 1., 300.}) {
         SCOPED_TRACE(scattering);

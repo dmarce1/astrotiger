@@ -1,6 +1,6 @@
 \begin{table}[!ht]
 \caption{Physical Systems and Numerical Methods in OctoII}\label{tab:scope}
-\small
+\fontsize{8.5}{10.15}\selectfont
 \setlength{\tabcolsep}{3pt}
 \renewcommand{\arraystretch}{0.98}
 \newcommand{\rowgap}{\addlinespace[0.85pt]}
@@ -18,11 +18,11 @@ Magnetism\newline\S\ref{sec:idealmhd}, \S\ref{sec:amrmhd}, \S\ref{sec:patchclock
 \rowgap
 Material\newline\S\ref{sec:matter}, \S\ref{sec:cold} & Ideal gas, Helmholtz and BSk24 equations of state, Saha ionization and molecular equilibrium & BSk24 combines a cold neutron-star equation of state with thermal pressure.\\
 \rowgap
-Chemistry\newline\S\ref{sec:chemistry}, \S\ref{sec:phase}, \S\ref{sec:birthdust} & Conservative species fluxes, nine- and twelve-species primordial networks & Cooling, shielding, formyl isomers, CH, $\mathrm{CH}_2$, isotopes and ions.\\
+Chemistry\newline\S\ref{sec:chemistry}, \S\ref{sec:phase}, \S\ref{sec:birthdust} & Conservative fluxes, primordial networks (9 or 12 species), expanding gas with self-gravity (\S\ref{sec:abelgravity}) & Cooling, shielding, formyl isomers, CH, $\mathrm{CH}_2$, isotopes and ions.\\
 \rowgap
 Nuclear burning\newline\S\ref{sec:chemistry}, \S\ref{sec:thermalwd} & \code{aprox13}, \code{he-burn-19am}, \code{cno_he_burn_34am}, \code{ase-iron}, and \code{net90} & One-zone or in-flow burning, 3D self-gravity, screening and neutrino losses.\\
 \rowgap
-Type Ia supernovae\newline\S\ref{sec:ignition}, \S\ref{sec:tracers} & Shock masking, limited burning, planar fronts and 160-isotope tracer replay & Ejecta yields, gray light curves and the 847~keV cobalt line.\\
+Type Ia supernovae\newline\S\ref{sec:ignition}, \S\ref{sec:coldmerger}, \S\ref{sec:binarytests} & Layered binaries, limited burning, shock masks, planar and curved fronts, 160-isotope replay & Distributed tracers, box growth, yields, gray light curves and the 847~keV cobalt line.\\
 \rowgap
 Dust\newline\S\ref{sec:dust}, \S\ref{sec:phase}, \S\ref{sec:birthdust} & Pressureless grains, Epstein drag, gray and grouped $\M{1}$, heating and radiation pressure & Independent meshes, sublimation, condensation, nucleation and size redistribution.\\
 \midrule
@@ -32,15 +32,17 @@ Diffusion\newline\S\ref{sec:morelight}, \S\ref{sec:adaptive_light} & Gray and mu
 \rowgap
 Photon packets\newline\S\ref{sec:morelight}, \S\ref{sec:fullconversion} & Gray implicit Monte Carlo (IMC), ordinary diffusion or their hybrid (MCFLD) & GPU cut cells. Packet splitting or experimental CPU $P_1$ half currents.\\
 \rowgap
-Gas and radiation\newline\S\ref{sec:groups}, \S\ref{sec:twohierarchies} & Euler--$\M{1}$ on independent meshes, OPAL Rosseland and TOPS Planck and scattering opacities & Local Lax--Friedrichs, HLL or HLLC fluxes for $\M{1}$. Implicit exchange, radiation forces and Doppler shifts.\\
+Gas and radiation\newline\S\ref{sec:groups}, \S\ref{sec:twohierarchies}, \S\ref{sec:stagetimes} & Euler--$\M{1}$ on independent meshes, OPAL Rosseland and TOPS Planck and scattering opacities & LLF, HLL or HLLC for $\M{1}$, implicit exchange, forces and Doppler shifts.\\
 \rowgap
 Pairs and light\newline\S\ref{sec:pairs}, \S\ref{sec:magconversion}, \S\ref{sec:pairflows} & Compton scattering, pair creation and annihilation, positronium, lepton moments & Thermal pairs in GRHD, separate $e^\pm$ flows, cascades and magnetic conversion.\\
 \midrule
-Gravity\newline\S\ref{sec:gravity}, \S\ref{sec:fields}, \S\ref{sec:weights} & Euler--Poisson, multigrid, weighted or ordinary FMG, FFT, fast multipoles, 3D P$^3$M and TreePM & Multipole boundaries, James screening, Hermite interpolation and scaled periodic sources.\\
+Magnetospheres\newline\S\ref{sec:ffefields}--\ref{sec:gaplink} & Force-free fields, polar-cap acceleration, magnetic conversion and gap feedback & Fixed metrics, curvature and synchrotron emission, return heating and spin budgets.\\
+\rowgap
+Gravity\newline\S\ref{sec:gravity}, \S\ref{sec:fields}, \S\ref{sec:weights} & Euler--Poisson, uniform and composite multigrid, weighted or ordinary FMG, FFT, fast multipoles, 3D P$^3$M and TreePM & Multipole boundaries, James screening, Hermite interpolation and scaled periodic sources.\\
 \rowgap
 Dark matter\newline\S\ref{sec:particles}, \S\ref{sec:treepm} & Cloud-in-cell, kick--drift--kick, mesh, direct or tree short-range forces, phase-space halo finding & Periodic TreePM with or without gas. Mixed runs use a fixed epoch.\\
 \rowgap
-Cosmology\newline\S\ref{sec:particles}, \S\ref{sec:sky} & Friedmann expansion, Einstein--Boltzmann transfer functions and second-order displacements (2LPT) & Photon and massless neutrino hierarchies, correlated initial fields, light cones and HEALPix sky maps.\\
+Cosmology\newline\S\ref{sec:particles}, \S\ref{sec:sky} & Friedmann expansion, Einstein--Boltzmann transfer functions and second-order displacements (2LPT) & Photon and neutrino moments, initial fields, light cones and HEALPix maps.\\
 \rowgap
 Stellar structure\newline\S\ref{sec:stars}, \S\ref{sec:spin}, \S\ref{sec:thermalwd} & Self-consistent fields for polytropes, bipolytropes and MESA profiles & Single and binary stars, thermal white dwarfs and differential rotation.\\
 \rowgap
@@ -48,11 +50,11 @@ Star formation\newline\S\ref{sec:starbirth} & Collapse tests on gas leaves, conv
 \rowgap
 Spacetime\newline\S\ref{sec:relativity}, \S\ref{sec:balance} & Harmonic 1PM, two-potential and scalar--vector--tensor gravity, FO-CCZ4 & Weak fields, Schwarzschild and Kerr tests, single and binary punctures.\\
 \rowgap
-Relativistic matter\newline\S\ref{sec:valencia}, \S\ref{sec:grrad}, \S\ref{sec:rotgr} & Valencia GRHD and GRMHD, well-balanced stellar evolution, relativistic radiation & FLRW gas, TOV and rotating stars, poloidal fields and null geodesics.\\
+Relativistic matter\newline\S\ref{sec:valencia}, \S\ref{sec:grrad}, \S\ref{sec:rotgr}, \S\ref{sec:gramr} & Valencia GRHD and GRMHD on uniform or adaptive meshes, relativistic radiation & Balanced TOV and rotating stars, poloidal fields, FLRW and null geodesics.\\
 \rowgap
 Execution\newline\S\ref{sec:simd}, \S\ref{sec:execution}, \S\ref{sec:execution_update} & SIMD, HPX patch and slab ownership, batched face work and CUDA kernels & Restart across localities, one locality per GPU and experimental block floating point.\\
 \bottomrule
 \end{tabular*}
-\par\raggedright\tablecomments{Sections~\ref{sec:inventory}--\ref{sec:pairflows} cover updates through \texttt{66953d21}. Section~\ref{sec:fixedcases} gives the distributed AMR test coverage.}
+\par\raggedright\tablecomments{Sections~\ref{sec:inventory}--\ref{sec:ejectagrowth} cover updates through \texttt{f98d04cc}. Sections~\ref{sec:fixedcases} and \ref{sec:compositetest} describe the distributed AMR tests.}
 \end{table}
 \FloatBarrier

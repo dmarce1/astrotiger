@@ -80,6 +80,7 @@ struct MixExchange {
     std::vector<Birth> births;
     std::vector<Surface> surface;
     std::vector<Photons> photons;
+    std::vector<PhaseBand> spectrum;
     Array incoming, mass, number, seed, factor, vaporScale, gasR;
 
     MixExchange(MixtureSystem &sys, ThermalModel const &model, PhaseMixture const &p, Real gamma)
@@ -151,6 +152,7 @@ struct MixExchange {
         auto const n = grains.size();
         require(n <= mass.max_size() / count && gas.size() + n <= mass.max_size() / stride);
         state.resize(n + gas.size());
+        if (!s.light.empty()) spectrum.resize(spectrumSize(n, law.groups()));
         seed.resize(n);
         number.resize(n);
         mass.resize(n * count);
@@ -253,48 +255,66 @@ struct MixExchange {
 
     // Convert opacity per reference mass back to efficiency, then apply
     // the actual geometric cross section. No composition mixing rule here.
-    void visitLight(auto const &fn) const {
+    void sampleBands(std::size_t i, auto const &emit) const {
         auto const sizes = law.grains();
+        auto const &u = state[gas.size() + i];
+        Real const r = std::sqrt(u.area / pi);
+        auto const it = std::upper_bound(sizes.begin(), sizes.end(), r,
+            [](Real x, Grain const &b) { return x < b.radius; });
+        auto const k = std::size_t(it - sizes.begin());
+        auto const left = k ? k - 1 : 0, right = std::min(k, bins - 1);
+        Real const w = left == right ? 0 :
+            (r - sizes[left].radius) / (sizes[right].radius - sizes[left].radius);
+        for (std::size_t g = 0; g < law.groups(); ++g) {
+            auto const sample = [&](std::size_t h) {
+                auto const b = law.band(h, g, u.t);
+                Real const scale = (4.L / 3) * u.area * sizes[h].radius * sizes[h].materialDensity;
+                return std::array{scale * b.absorption, scale * b.pressure};
+            };
+            auto b = sample(left);
+            if (w) {
+                auto const hi = sample(right);
+                for (int a = 0; a < 2; ++a) b[a] = std::lerp(b[a], hi[a], w);
+            }
+            Real black = 0;
+            if (b[1] && b[0] && u.t) {
+                auto const share = radiation::planckBand(g ? double(law.upper(g - 1) / u.t) : 0.,
+                    double(law.upper(g) / u.t));
+                black = law.aR() * cube(u.t) * u.t * share.fraction;
+            }
+            emit(g, PhaseBand{b[0], b[1], black});
+        }
+    }
+
+    void visitLight(auto const &fn) const {
         for (auto const &l : s.lightLinks) {
             for (auto i = first[l.dustCell]; i < first[l.dustCell + 1]; ++i) {
                 auto const &u = state[gas.size() + i];
                 if (!number[i] || !u.area) continue;
-                Real const r = std::sqrt(u.area / pi);
-                auto const it = std::upper_bound(sizes.begin(), sizes.end(), r,
-                    [](Real x, Grain const &b) { return x < b.radius; });
-                auto const k = std::size_t(it - sizes.begin());
-                auto const left = k ? k - 1 : 0, right = std::min(k, bins - 1);
-                Real const w = left == right ? 0 :
-                    (r - sizes[left].radius) / (sizes[right].radius - sizes[left].radius);
-                for (std::size_t g = 0; g < law.groups(); ++g) {
-                    auto const sample = [&](std::size_t h) {
-                        auto const b = law.band(h, g, u.t);
-                        Real const scale = (4.L / 3) * u.area * sizes[h].radius * sizes[h].materialDensity;
-                        return std::array{scale * b.absorption, scale * b.pressure};
-                    };
-                    auto b = sample(left);
-                    if (w) {
-                        auto const hi = sample(right);
-                        for (int a = 0; a < 2; ++a) b[a] = std::lerp(b[a], hi[a], w);
-                    }
-                    if (!b[1]) continue;
-                    Real black = 0;
-                    if (b[0] && u.t) {
-                        auto const share = radiation::planckBand(g ? double(law.upper(g - 1) / u.t) : 0.,
-                            double(law.upper(g) / u.t));
-                        black = law.aR() * cube(u.t) * u.t * share.fraction;
-                    }
+                auto const apply = [&](std::size_t g, PhaseBand const &b) {
+                    if (!b.pressure) return;
                     auto const j = l.partner * law.groups() + g;
                     Real work = 0;
                     for (int a = 0; a < 3; ++a) work += s.light[j][a] * u.v[a];
-                    fn(l, i, j, b[0], b[1], black, work);
-                }
+                    fn(l, i, j, b.absorption, b.pressure, b.black, work);
+                };
+                if (spectrum.empty()) sampleBands(i, apply);
+                else for (std::size_t g = 0; g < law.groups(); ++g)
+                    apply(g, spectrum[i * law.groups() + g]);
             }
         }
     }
 
     void radiation(Real dt, Array &f) {
         if (s.light.empty()) return;
+        if (!spectrum.empty()) {
+            for (std::size_t i = 0; i < grains.size(); ++i) {
+                if (!number[i] || !state[gas.size() + i].area) continue;
+                sampleBands(i, [&](std::size_t g, PhaseBand const &b) {
+                    spectrum[i * law.groups() + g] = b;
+                });
+            }
+        }
         std::fill(photons.begin(), photons.end(), Photons{});
         visitLight([&](auto const &l, auto i, auto j, Real abs, Real pr, Real black, Real work) {
             auto &p = photons[j];

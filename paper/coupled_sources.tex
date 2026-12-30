@@ -1,6 +1,6 @@
 \newcommand{\coupledcode}[2]{\href{https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/#1}{#2}}
 \subsection{Distributed Tests on Fixed Meshes}\label{sec:fixedcases}
-The \coupledcode{docs/amr_benchmark_routes.md}{nine additional benchmarks} exercise one fixed level of $2{:}1$ refinement on CPUs.
+At \texttt{66953d21} the \coupledcode{docs/amr_benchmark_routes.md}{nine additional benchmarks} exercise one fixed level of $2{:}1$ refinement on CPUs.
 The owners advance in synchrony. These tests exclude mesh motion, regridding, level subcycling and checkpoint restart.
 
 \runin{Fields and particles}
@@ -26,7 +26,7 @@ At \texttt{b6a67a12}, a name in the \coupledcode{benchmark/amr_coverage.json}{ca
 The checks used one, two and three HPX localities on a single host, MrCharlie.
 The optimized and diagnostic builds covered 237 and five names, respectively, with four in common. The tests rejected 314 invalid configurations.
 Coverage rose from 229 to 238 of the original 264 names, reaching 90.2\%. Adding 36 Ensman cases and one rotating star enlarged the denominator to 301, giving 79.1\% for the same 238 successes.
-These counts measure functional coverage. They give no multi-node scaling or GPU result.
+These counts measure functional coverage. They give no multi-node scaling or GPU result. Section~\ref{sec:compositetest} describes the later composite and high-order solvers.
 
 For the five-field planar finite-volume solver, strong normal compression takes precedence over a transverse flag (Section~\ref{sec:patchclock}).
 The normal pressure blend then determines the flux. A flagged contact with equal normal velocities still uses HLLE.
@@ -108,7 +108,7 @@ This calculation prescribes the speed. Neither planar test demonstrates ignition
 The \coupledcode{SUPERNOVA.md}{OctoII workflow} separates the hydrodynamic history, nuclear yields and radiation calculation. Its tests use prescribed profiles and short reactive flows.
 
 \runin{Recording the trajectories}
-The CPU driver places a tracer of fixed mass $\rho\Delta x^3$ at the center of each selected leaf cell on a stationary, unpartitioned three-dimensional Helmholtz mesh with reactions and isolated gravity.
+The serial CPU recorder (see Section~\ref{sec:ejectagrowth} for the distributed version) places a tracer of fixed mass $\rho\Delta x^3$ at the center of each selected leaf cell on a stationary, unpartitioned three-dimensional Helmholtz mesh with reactions and isolated gravity.
 At a synchronized step of length $\Delta t$ let $\vect{v}^n$ denote the velocity at the current position. The predictor and corrector are
 \begin{equation}\label{eq:tracerstep}
  \vect{x}^*=\vect{x}^n+\Delta t\,\vect{v}^n,\qquad
@@ -127,7 +127,7 @@ Write $Y_i=X_i/A_i$ for mass number $A_i$, $\nu_{jr}$ for the number of reactant
 \end{equation}
 A backward differentiation formula with an analytic Jacobian starts anew on each interval, with density and temperature interpolated linearly.
 The default domain is $10^7\le T\le6\times10^9$~K and $0<\rho\le10^8$~g~cm$^{-3}$.
-Baryon number and charge are conserved. The replay omits screening, weak reactions and feedback on the flow. The fixed electron fraction precludes following neutronization.
+Baryon number and charge are conserved. The replay omits screening, weak reactions and feedback on the flow. The fixed electron fraction precludes following neutronization. Section~\ref{sec:coldmerger} describes a separate dense replay with weak interactions.
 
 \runin{Selecting the ejecta}
 In a specified inertial frame the \coupledcode{tools/supernova/ejecta.py}{remapping step} selects outward material with $v^2/2+\Phi>0$, with $\Phi=0$ at infinity. The bound remnant retains its own isotope inventory.
@@ -203,4 +203,4 @@ The implicit collision update holds $D$ fixed during $\alpha\Delta t$ and includ
 Pairs multiply the prescribed Compton opacity by $1+2z$. Failed iterations permit up to four local interval halvings without repeating transport.
 With only two-photon conversion, no true absorption, thermal emission or frequency work, the periodic sum of $2bQ+\sum_g\sqrt{\gamma}E_g/\epsilon_g$ is conserved for photon group energies $\epsilon_g$ in electron rest units.
 An optional free three-photon channel changes this count. This thermal update excludes bound pairs and the independent kinetic distributions above.
-Local checks cover $\M{1}$--$\M{4}$. The \coupledcode{tests/grrad_parallel_spectrum.cpp}{distributed checks} used $\M{1}$ in fixed and evolving metrics.
+Local checks cover $\M{1}$--$\M{4}$. The \coupledcode{tests/grrad_parallel_spectrum.cpp}{distributed checks} used $\M{1}$ in fixed and evolving metrics. Section~\ref{sec:kineticlight} treats magnetic conversion and emission for the separate distributions.

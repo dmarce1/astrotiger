@@ -229,6 +229,67 @@ TEST(GrRad, StiffAbsorptionFromVacuum) {
     EXPECT_NEAR(u[0] + gas[valencia::tau], 2., 1.e-15);
 }
 
+TEST(GrRad, StiffScatteringInsideCone) {
+    auto const g = fo_ccz4::minkowski();
+    // Independent 1D roots: q = F_old - F, E = E_old - v q,
+    // q = W^2 v (1.25 + p) = dt kappa_s W^3 [(1 + v^2) F - v (E + Pxx)],
+    // p = 0.1 + 0.4 (1 - 1/W). Bisect in v with the Levermore Pxx.
+    auto const check = [&](double energy, double flux, double scattering, double eRef, double fRef) {
+        Opacity const opacity{0, scattering, 1, 1.4};
+        auto gas = valencia::fromPrimitive(g, {1, {}, 0.1}, opacity.gamma);
+        auto const before = gas;
+        State u{energy, flux};
+        State const old = u;
+        double constexpr dt = 0.1;
+        EXPECT_GT(exchange(g, u, gas, opacity, dt), 0);
+        auto const v = valencia::Point(g, gas, opacity.gamma).primitive;
+        EXPECT_GT(v.pressure, 0.);
+        EXPECT_GT(v.rho, 0.);
+        EXPECT_LT(dot(v.velocity, v.velocity), 1.);
+        EXPECT_LT(std::hypot(u[1], u[2], u[3]), u[0]);
+        EXPECT_EQ(gas[valencia::mass], before[valencia::mass]);
+        double constexpr eps = std::numeric_limits<double>::epsilon();
+        EXPECT_NEAR(u[0], eRef, 128 * eps);
+        EXPECT_NEAR(u[1], fRef, 128 * eps);
+        auto const source = interaction(m1(u[0], {u[1], u[2], u[3]}), opacity.at(Frame(g), v));
+        double const tol = 128 * eps * (before[valencia::tau] + dt * scattering * u[0]);
+        for (int i = 0; i < 4; ++i) {
+            int const j = i == 0 ? valencia::tau : i - 1;
+            EXPECT_NEAR(gas[j] + u[i], before[j] + old[i], 2 * eps);
+            EXPECT_NEAR(u[i] - old[i], dt * (i == 0 ? source.energy : source.momentum[i - 1]), tol);
+        }
+    };
+    check(0.01, 0.0095, 3000, 0.0099348751956154505, 0.00012325453774396725);
+    check(0.001, 0.0005, 3.e5, 0.00099981519234163365, 5.0988197134950091e-7);
+}
+
+TEST(GrRad, RadiationDominatedAbsorption) {
+    auto const g = fo_ccz4::minkowski();
+    Opacity const opacity{100, 0, 1.e4, 1.4};
+    auto gas = valencia::fromPrimitive(g, {1, {}, 0.001}, opacity.gamma);
+    auto const before = gas;
+    State u{100};
+    EXPECT_GT(exchange(g, u, gas, opacity, 1.), 0);
+    // High-precision scalar root for the binary64 inputs, with
+    // E = 100 - (tau - tau_old), E - 100 + 100 (E - 10^4 ((gamma - 1) tau)^4) = 0.
+    EXPECT_EQ(u[0], 99.213505274668442631588888529);
+    EXPECT_NEAR(gas[valencia::tau], 0.788994725331557368896834044, 2.e-15);
+    EXPECT_EQ(gas[valencia::mass], before[valencia::mass]);
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_EQ(u[i + 1], 0.);
+        EXPECT_EQ(gas[i], 0.);
+    }
+    long double const t = (opacity.gamma - 1) * static_cast<long double>(gas[valencia::tau]);
+    long double const residual = u[0] - 100 + 100 * (u[0] - 1.e4L * t * t * t * t);
+    double constexpr eps = std::numeric_limits<double>::epsilon();
+    double const tol = 128 * eps * (100 + 100 * u[0]);
+    EXPECT_LE(std::abs(residual), tol);
+    auto const v = valencia::Point(g, gas, opacity.gamma).primitive;
+    auto const force = interaction(m1(u[0], {}), opacity.at(Frame(g), v));
+    EXPECT_NEAR(u[0] - 100, force.energy, tol);
+    EXPECT_LE(std::abs((u[0] - 100) + (gas[valencia::tau] - before[valencia::tau])), 100 * eps);
+}
+
 TEST(GrRad, ExtremeFoLoweredBeamStress) {
     // gamma_ij = 4 delta_ij. Lowering both pressure indices multiplies
     // by four before the conformal factor returns the stress to scale.

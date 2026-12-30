@@ -26,6 +26,8 @@ Result evolveGravity(Mesh &mesh, double time, double end, int maxCycles, TimeSte
         ++result.cycles;
         result.fineSteps += mesh.lastFineSteps();
         result.updates += mesh.lastCellUpdates();
+        if constexpr (requires { mesh.lastSourceHeat(); })
+            if (Mesh::reacting()) result.sourceHeat += mesh.lastSourceHeat();
         // Run after acceptance, before the next kick or a saved regrid
         // endpoint. A zero-cycle field refresh never calls the source.
         if constexpr (!std::is_same_v<Source, std::nullptr_t>) {
@@ -36,6 +38,7 @@ Result evolveGravity(Mesh &mesh, double time, double end, int maxCycles, TimeSte
     result.packets = mesh.packets();
     if (rank() == 0) {
         result.finalPotential = gravity->potentialEnergy();
+        result.expansionWork = gravity->expansionWork();
         result.residual = gravity->residual();
         result.poissonWidth = gravity->width();
     }
