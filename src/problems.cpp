@@ -661,7 +661,8 @@ void run(Options const& options) {
     bool const fixedMhdCase = cap.route == Route::fixedMHD;
     bool const fvMHD = detail::finiteVolumeMHD(name);
     bool const mhd = problem && problem->solve == runMHD;
-    bool const patchMHD = mhd && !fixedMhdCase && !fvMHD && name != "alfven_wave" && name != "orszag_tang";
+    bool const patchMHD = mhd && !fixedMhdCase && !fvMHD &&
+        (options.hydro.magneticDiffusivity > 0 || (name != "alfven_wave" && name != "orszag_tang"));
     bool const coupled = name == "radiation_hydro_3d";
     // MCFLD has its own cell-centered octree and composite diffusion solve.
     bool const adaptive = name != "mcfld" && (coupled || patchMHD || volume ||

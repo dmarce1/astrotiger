@@ -1954,6 +1954,10 @@ for the two-wave HLL flux, or `--hydro.mhdSolver=hlld` to select HLLD
 explicitly. HLLD falls back to HLL at individual face points if the
 wave ordering or intermediate states are inadmissible.
 
+For finite conductivity, see [resistive MHD](docs/resistive_mhd.md).
+Set `--hydro.magneticDiffusivity` in code length squared per time.
+Zero retains ideal MHD.
+
 Both solvers default to [constrained transport](include/constrained_transport.hpp)
 (`--hydro.mhdCleaning=ct`). The DG magnetic field has a shared normal
 polynomial on every face. A discrete curl preserves zero divergence

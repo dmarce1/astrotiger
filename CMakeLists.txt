@@ -2098,6 +2098,7 @@ if(BUILD_TESTING)
       PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   endif()
   add_executable(mhd_tests tests/test_mhd.cpp tests/test_amr_mhd.cpp tests/test_mhd_literature.cpp)
+  target_sources(mhd_tests PRIVATE tests/test_mhd_ohmic.cpp)
   target_link_libraries(mhd_tests PRIVATE amr_mhd HPX::hpx grid_io ${OCTOII_STACKTRACE_LIBRARY})
   target_sources(mhd_tests PRIVATE tests/test_amr_ratio_mhd.cpp tests/test_amr_simd.cpp tests/test_volume_mhd.cpp)
   add_executable(weno_tests tests/weno_reconstruction.cpp tests/weno_uniform.cpp

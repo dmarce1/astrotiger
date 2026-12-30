@@ -21,6 +21,7 @@
 #include "amr_problem_options.hpp"
 #include "amr_time_options.hpp"
 #include "options.hpp"
+#include "mhd_options.hpp"
 #include "problem_catalog.hpp"
 #include "problems.hpp"
 #include "saha_options.hpp"
@@ -294,6 +295,8 @@ bool processOptions(int argc, char* argv[]) {
             "MHD Riemann solver, hlld (default) or hll")
         ("hydro.mhdCleaning", po::value<std::string>(),
             "MHD divergence control, ct (default) or glm")
+        ("hydro.magneticDiffusivity", withDefault(opts.hydro.magneticDiffusivity),
+            "Ohmic magnetic diffusivity in code length squared per time (0 selects ideal MHD)")
         ("hydro.dualEnergy.pressureSwitch", withDefault(opts.hydro.dualEnergy.pressureSwitch),
             "recover pressure from tau at or below this thermal energy fraction")
         ("hydro.dualEnergy.updateSwitch", withDefault(opts.hydro.dualEnergy.updateSwitch),
@@ -762,32 +765,7 @@ bool processOptions(int argc, char* argv[]) {
             throw std::invalid_argument("--hydro.srhdSolver must be hll or hllc");
         }
     }
-    auto const mhdSolver = values.find("hydro.mhdSolver");
-    auto const mhdCleaning = values.find("hydro.mhdCleaning");
-    if ((mhdSolver != values.end() || mhdCleaning != values.end()) && !problems::isMHD(opts.run.problem)) {
-        throw std::invalid_argument(mhdSolver != values.end() ?
-            "--hydro.mhdSolver requires an MHD problem" : "--hydro.mhdCleaning requires an MHD problem");
-    }
-    if (mhdSolver != values.end()) {
-        auto const& solver = mhdSolver->second.as<std::string>();
-        if (solver == "hll") {
-            opts.hydro.mhdSolver = RiemannSolver::hll;
-        } else if (solver == "hlld") {
-            opts.hydro.mhdSolver = RiemannSolver::hlld;
-        } else {
-            throw std::invalid_argument("--hydro.mhdSolver must be hll or hlld");
-        }
-    }
-    if (mhdCleaning != values.end()) {
-        auto const& cleaning = mhdCleaning->second.as<std::string>();
-        if (cleaning == "ct") {
-            opts.hydro.mhdCleaning = MhdCleaning::ct;
-        } else if (cleaning == "glm") {
-            opts.hydro.mhdCleaning = MhdCleaning::glm;
-        } else {
-            throw std::invalid_argument("--hydro.mhdCleaning must be ct or glm");
-        }
-    }
+    configureMHD(opts, values);
     auto const& dualEnergy = opts.hydro.dualEnergy;
     if (!(dualEnergy.pressureSwitch >= 0 && dualEnergy.updateSwitch >= 0 &&
             std::isfinite(dualEnergy.pressureSwitch) && std::isfinite(dualEnergy.updateSwitch))) {

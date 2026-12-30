@@ -81,17 +81,43 @@ struct AlfvenError {
 // All leaves in a patch have the same spacing and phase shift.
 template <int D>
 class AlfvenCellReference {
-    double amplitude_, shift_;
+    double amplitude_, shift_, magnetic_ = 1, momentum_ = 1, sine_ = 0;
+    bool resistive_;
 
 public:
-    AlfvenCellReference(double h, double time) {
+    AlfvenCellReference(double h, double time, double diffusivity = 0)
+      : resistive_(diffusivity != 0) {
         double const angle = std::numbers::pi * h;
         double const sinc = std::sin(angle) / angle;
         double factor = sinc * sinc;
         if constexpr (D == 3)
             factor *= sinc;
         amplitude_ = 0.1 * factor;
-        shift_ = (D == 3 ? std::numbers::sqrt3 : std::numbers::sqrt2) * time;
+        constexpr double speed = D == 3 ? std::numbers::sqrt3 : std::numbers::sqrt2;
+        shift_ = speed * time;
+        if (!resistive_)
+            return;
+        // The initial ideal travelling wave excites both damped modes.
+        // b' = ik v - eta k^2 b, v' = ik b with b(0) = -v(0).
+        constexpr double k = 2 * std::numbers::pi * speed;
+        double const decay = (0.5 * k * k) * diffusivity;
+        double c, s;
+        if (decay <= k) {
+            double const w = std::sqrt((k - decay) * (k + decay));
+            double const envelope = std::exp(-decay * time);
+            c = envelope * std::cos(w * time);
+            s = envelope * (w == 0 ? time : std::sin(w * time) / w);
+        } else {
+            // Evaluate the two real exponentials without growing cosh terms.
+            double const w = std::sqrt(decay - k) * std::sqrt(decay + k);
+            double const slow = std::exp((-k * k / (decay + w)) * time);
+            double const difference = -std::expm1(-2 * w * time);
+            c = slow * (1 - 0.5 * difference);
+            s = (0.5 * slow * difference) / w;
+        }
+        magnetic_ = c - decay * s;
+        momentum_ = c + decay * s;
+        sine_ = k * s;
     }
 
     AlfvenError operator()(MHDState<double, D> const &mean, std::array<double, D> const &x) const {
@@ -101,6 +127,13 @@ public:
             phase += x[2];
             m = (2 * m - mean.getMomentum(0) - mean.getMomentum(1)) / std::sqrt(6.0);
             b = (2 * b - mean.getMagnetic(0) - mean.getMagnetic(1)) / std::sqrt(6.0);
+        }
+        if (resistive_) {
+            double const angle = 2 * std::numbers::pi * phase;
+            double const c = amplitude_ * std::cos(angle);
+            double const s = amplitude_ * sine_ * std::sin(angle);
+            return {0.5 * (std::abs(m + (momentum_ * c + s)) + std::abs(b - (magnetic_ * c + s))),
+                std::abs(mean.getDensity() - 1)};
         }
         double const exact = amplitude_ * std::cos(2 * std::numbers::pi * (phase - shift_));
         return {0.5 * (std::abs(m + exact) + std::abs(b - exact)), std::abs(mean.getDensity() - 1)};
