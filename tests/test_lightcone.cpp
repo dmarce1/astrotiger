@@ -127,6 +127,33 @@ TEST(Lightcone, MovingParticleAtObserverHasNoDirection) {
     EXPECT_EQ(sky(map, 1), std::vector<float>(12));
 }
 
+TEST(Lightcone, TinyRadiusIsDistinctFromTheApexAndBelongsToOneShell) {
+    constexpr double r = 0x1p-540;
+    constexpr double mass = 0x1p-1000;
+    for (double inner : {0., r, 2 * r}) {
+        Map map(1);
+        Shell(map, 1., .5, inner).observe({r, 0, 0}, {}, mass);
+        if (inner == r)
+            Shell(map, 1., r, 0.).observe({r, 0, 0}, {}, mass);
+        std::vector<float> expected(12);
+        if (inner <= r)
+            expected[4] = 0x1p80f;
+        EXPECT_EQ(sky(map, 1), expected);
+    }
+}
+
+TEST(Lightcone, TransverseDriftRetainsTheNearApexDiscriminant) {
+    // At the endpoint x=0 and y=r. Moving back at half the cone speed
+    // gives x=r/sqrt(3) and a squared emission radius of 4 r^2 / 3.
+    for (double outer : {.5, 0x1p-200}) {
+        Map map(1);
+        Shell(map, 1., outer, 0.).observe({outer / 2, 0x1p-400, 0}, {-outer / 2, 0, 0}, 0x1p-800);
+        std::vector<float> expected(12);
+        expected[5] = .75f;
+        EXPECT_EQ(sky(map, 1), expected);
+    }
+}
+
 TEST(Lightcone, RadialAndTransverseMotionWithMassWeights) {
     Map map(1);
     Shell shell(map, 10, 1, .5);
