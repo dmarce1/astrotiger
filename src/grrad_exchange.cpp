@@ -82,10 +82,10 @@ int exchangeStep(fo_ccz4::State const &g, State &u, Gas &gas, Opacity const &opa
         }
         return trial;
     };
-    auto const residual = [&](State const &x, State &r) {
+    auto const evaluate = [&](State const &x, Gas const &trial, State &r) {
         try {
             auto const m = m1(x[0], {x[1], x[2], x[3]});
-            Force const f = detail::interactionValidated(m, material(remaining(packed(x))));
+            Force const f = detail::interactionValidated(m, material(trial));
             r[0] = x[0] - old[0] - h * f.energy;
             for (int i = 0; i < 3; ++i) {
                 r[i + 1] = x[i + 1] - old[i + 1] - h * f.momentum[i];
@@ -95,12 +95,16 @@ int exchangeStep(fo_ccz4::State const &g, State &u, Gas &gas, Opacity const &opa
             return false;
         }
     };
+    auto const residual = [&](State const &x, State &r) {
+        return evaluate(x, remaining(packed(x)), r);
+    };
     double const scale = std::max(old[0], gas[valencia::tau] / frame.volume);
     State x = old, r{};
     if (!residual(x, r)) {
         throw std::domain_error("Inadmissible GR radiation exchange data");
     }
     double const eps = std::numeric_limits<double>::epsilon();
+    bool restarted = false;
     for (int iteration = 0; iteration < 50; ++iteration) {
         double const err = norm(r);
         double const tol = 128 * eps * (scale + h * (matter.absorption + matter.scattering) * x[0]);
@@ -142,19 +146,48 @@ int exchangeStep(fo_ccz4::State const &g, State &u, Gas &gas, Opacity const &opa
             }
         }
         State const correction = solve(a, r);
-        for (double fraction = 1; ; fraction *= 0.5) {
-            if (fraction < 1.e-10) {
-                throw std::runtime_error("GR radiation exchange line search failed");
-            }
+        double fraction = 1;
+        for (; fraction >= 1.e-10; fraction *= 0.5) {
             State trial{}, value{};
             for (int i = 0; i < 4; ++i) {
                 trial[i] = x[i] - fraction * correction[i];
+            }
+            // A sub-ulp Newton step in radiation energy can still resolve a
+            // change in the much smaller gas energy. Check all four equations
+            // on that pair before committing either state.
+            if (fraction == 1 && trial == x) {
+                auto const next = packed(x);
+                auto balanced = remaining(next);
+                balanced[valencia::tau] += frame.volume * correction[0];
+                if (evaluate(x, balanced, value) && norm(value) <= tol) {
+                    gas = balanced;
+                    u = next;
+                    return iteration + 1;
+                }
+                throw std::runtime_error("GR radiation exchange line search failed");
             }
             if (residual(trial, value) && norm(value) < err) {
                 x = trial;
                 r = value;
                 break;
             }
+        }
+        if (fraction < 1.e-10) {
+            // A Newton direction can run into the streaming boundary. Retry
+            // once from a flux damped at fixed energy. Only the initial guess
+            // changes, never the old state or the full backward Euler step.
+            if (!restarted && matter.scattering > 0) {
+                restarted = true;
+                x = old;
+                double const damping = 1 / (1 + h * (matter.absorption + matter.scattering));
+                for (int i = 1; i < 4; ++i) {
+                    x[i] *= damping;
+                }
+                if (residual(x, r) && norm(r) < err) {
+                    continue;
+                }
+            }
+            throw std::runtime_error("GR radiation exchange line search failed");
         }
     }
     throw std::runtime_error("GR radiation exchange failed to converge");
