@@ -254,3 +254,49 @@ Execution,One-block and paired DG storage paths,17.16,67,https://github.com/dmar
 Execution,AVX-512 conversion measurements,17.16,67,https://github.com/dmarce1/octoII/blob/2d13dcc9a3e0c5c7a113e3cdf4d95e6142b56ec5/bfp/docs/unpack/README.md#L1-L20
 Magnetism,Three-locality DG3 restart and refused reads,17.16,67,https://github.com/dmarce1/octoII/blob/2d13dcc9a3e0c5c7a113e3cdf4d95e6142b56ec5/benchmark/amr_mhd_wave_restart.md#L289-L327
 Magnetism,Coarsening and shared electromotive force checks,17.16,67,https://github.com/dmarce1/octoII/blob/2d13dcc9a3e0c5c7a113e3cdf4d95e6142b56ec5/benchmark/amr_mhd_wave_restart.md#L328-L344
+AMR,Patch Courant limits and graded dyadic timesteps,17.17,68,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/include/amr_patch_time.hpp#L20-L84
+AMR,ADER flux on the shared time interval,17.17,68,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/src/amr_hydro_flux.ipp#L140-L164
+AMR,Paired level and patch timing controls,17.17,68,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/benchmark/ader_patch_time/README.md#L56-L107
+Hydrodynamics,Normal and transverse HLLC controls,17.17,68,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/README.md#L5011-L5055
+Hydrodynamics,Matched Mach 20 carbuncle comparison,17.17,68,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/benchmark/movie_review/carbuncle.md#L1-L23
+Magnetism,Ohmic volume flux and mortar penalty,17.17,68,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/src/amr_mhd/ohmic.ipp#L9-L78
+Magnetism,Resistive inverse step on the finest mesh,17.17,68,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/src/amr_mhd/admissibility.ipp#L156-L172
+Magnetism,Diffusivity units and supported configurations,17.17,68,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/docs/resistive_mhd.md#L3-L47
+Magnetism,Damped-wave reference and restart checks,17.17,68,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/docs/resistive_mhd.md#L49-L62
+Star formation,Eligibility and conversion fraction,17.18,68,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/include/star_formation.hpp#L55-L79
+Star formation,Periodic leaf-cell selection and conversion,17.18,68,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/include/amr_star_formation.hpp#L138-L206
+Star formation,Cosmology check and model limits,17.18,68,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/docs/star_formation.md#L3-L33
+Star formation,Energy and restart conventions,17.18,68,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/docs/star_formation.md#L83-L115
+Dust,Classical nucleation and critical clusters,17.19,69,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/src/dust_phase_mixture.ipp#L23-L47
+Dust,Coupled mantle and gas exchanges,17.19,69,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/src/dust_phase_mixture.ipp#L358-L398
+Dust,Fixed-volume pivots and conservative redistribution,17.19,69,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/src/dust_phase_mixture.ipp#L458-L520
+Dust,Multimaterial solver scope and data requirements,17.19,69,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/DUST.md#L502-L608
+Chemistry,Carbon hydrides and isotope thresholds,17.19,69,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/src/saha_molecules.ipp#L579-L626
+Chemistry,CH and CD abundances and ionic partners,17.19,69,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/README.md#L1790-L1829
+Stellar structure,MESA spin and mass tables,17.20,70,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/src/scf_spin.hpp#L13-L115
+Stellar structure,Weak continuity and circulation law,17.20,70,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/src/scf_flow.hpp#L53-L154
+Stellar structure,Detached binary benchmarks and residuals,17.20,70,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/SCF.md#L126-L240
+Stellar structure,Binary component assignment,17.20,70,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/include/binary_components.hpp#L98-L207
+Stellar structure,Angular momentum reservoirs,17.20,70,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/benchmark/literature_gravity.md#L152-L191
+Stellar structure,Changes of frame rate and work,17.20,70,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/include/binary_rotation.hpp#L6-L30
+Stellar structure,Accepted-step frame updates,17.20,70,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/src/self_gravity_run.cpp#L471-L540
+Stellar structure,One-turn rotating-star damping and flux comparison,17.20,70,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/benchmark/nodal_hermite_scaling/README.md#L10-L56
+Radiation,MCFLD aggregate half currents and angular reconstruction,17.21,70,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/src/mcfld/p1_interface.hpp#L21-L147
+Radiation,Matched split and P1 pulse budgets,17.21,70,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/MCFLD.md#L363-L426
+Radiation,Moving gray slab on HPX owners,17.21,70,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/src/amr_pn_exchange.hpp#L60-L149
+Radiation,CUDA exchange in a host-transported slab,17.21,70,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/src/amr_gray_slab.hpp#L179-L215
+Radiation,Fixed 2:1 radiation geometries and spatial orders,17.21,70,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/docs/amr_radiation_routes.md#L1-L55
+Radiation,Expanded owner verification inventory,17.21,70,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/benchmark/amr_coverage.json#L184-L223
+Dust,Radiation pressure and small work terms,17.21,70,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/include/dust_radiation_pressure.hpp#L121-L229
+Radiation,Ensman catalog and explicit adiabatic choices,17.21,70,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/benchmark/ensman_paper.md#L1-L161
+Gravity,Weighted nested iteration and stopping rules,17.22,71,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/benchmark/gravity_compare/qb_mg_weighted/README.md#L15-L51
+Gravity,Weighted full multigrid and FFT4 measurements,17.22,71,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/benchmark/gravity_compare/qb_mg_weighted/README.md#L68-L110
+Gravity,Face exchange counts and convergence changes,17.22,71,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/benchmark/gravity_compare/qb_weighted_profile/README.md#L1-L50
+Execution,WENO scratch sharing by device,17.22,71,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/src/cuda_weno.cu#L107-L153
+Radiation,CUDA FLD coarse-level fusion,17.22,71,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/src/fld_gpu.cu#L314-L427
+Radiation,Two-owner FLD peer exchanges,17.22,71,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/src/fld_reduce.cpp#L63-L107
+Execution,Distributed FFT channel reuse,17.22,71,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/src/gravity_fft_distributed.cpp#L111-L179
+Radiation,Bounded GR face channels and photon migration,17.22,71,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/GRRAD_PARALLEL.md#L98-L171
+Execution,Optional APEX counters and overlap,17.22,71,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/docs/apex.md#L37-L68
+Execution,HPX runtime memory controls,17.22,71,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/benchmark/hpx2_runtime/results.md#L1-L123
+Execution,Debug diagnostics and production checks,17.22,71,https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/benchmark/fpe_audit/README.md#L1-L30

@@ -1,0 +1,199 @@
+\newcommand{\physicscode}[2]{\href{https://github.com/dmarce1/octoII/blob/96873bd2f6dd763eea934ac58247f60f1852c1b3/#1}{#2}}
+\subsection{Local Time Intervals and Magnetic Diffusion}\label{sec:patchclock}
+\runin{Patch clocks}
+A small cell need not have the shortest stable step if signal speeds vary strongly.
+In the optional \physicscode{include/amr_patch_time.hpp}{patch schedule} for modal ADER, the limit on patch $p$ of spacing $h_p$ is
+\begin{equation}\label{eq:patchbound}
+ d_p=\frac{C_{\rm ADER}h_p}{(2N-1)\sum_j\max_{\vect{x}\in p}(|v_j(\vect{x})|+c_s(\vect{x}))}.
+\end{equation}
+The maxima use the hydro Courant samples. The synchronization interval spans at most eight times the shortest limit, in powers of two, subject to the longest limit and the remaining time.
+Each patch takes the longest dyadic subdivision allowed by its limit. The solver shortens steps to enforce a maximum ratio of two across the limiter and dual-energy stencils.
+A face flux integrated over the intersection of the two predictor intervals enters the two trial states with opposite signs and the appropriate spatial projections.
+A rejected interval halves all steps. Regridding and restart reconstruct the schedule at synchronization.
+
+The current option uses periodic ideal Euler flow with $N=3$ in two or three dimensions, spatial ratio two and one CPU locality. Species, split sources, frame motion and shadow tags are excluded.
+In \physicscode{benchmark/ader_patch_time/README.md}{eight alternating pairs} on one Sagan core, a stationary contact on a fixed two-level grid of base width 32 took 184,320 cell updates with level steps and 35,200 with patch steps through $t=0.012$.
+Median times fell from 547.54 to 102.82~ms. The median paired speed ratios were 5.320 for that case, 2.425 for a moving contact, 1.001 for Sod and 1.000 for uniform flow.
+The two control cases had identical update counts between schedules.
+
+\runin{Shock control}
+On fixed-width uniform grids, \physicscode{README.md\#L5040-L5055}{multidimensional Euler HLLC} uses a transverse shock flag for each element face in modal DG, WENO and SIMD nodal updates.
+An RK stage refreshes the flags. ADER on CPU and CUDA uses the old means once per step and shares each flag across the space--time face samples. The normal test still uses each Riemann pair.
+Patch and adaptive nodal updates use the normal test alone. The \physicscode{benchmark/movie_review/carbuncle.md}{Mach 20 bow-shock comparison} isolates shock control with first-order cells and forward Euler stepping.
+
+\runin{Ohmic diffusion}
+\citet{massonohmic} used diffusion and Alfv\'en wave tests for Ohmic dissipation on adaptive meshes.
+In OctoII the \physicscode{src/amr_mhd/ohmic.ipp}{modal CT solver} adds an antisymmetric induction flux $R_{ij}$ for component $B_j$ in direction $i$ and a corresponding energy flux,
+\begin{equation}\label{eq:ohmicvol}
+ R_{ij}=\eta(\partial_j B_i-\partial_i B_j),\qquad
+ F^{\rm res}_{E,i}=\sum_j B_j R_{ij}.
+\end{equation}
+The magnetic permeability is unity and $\eta$ is a constant magnetic diffusivity. The volume operator differentiates the field reconstructed from the CT potential and, in two dimensions, the transverse field in the fluid basis.
+At a mortar with normal in the positive $i$ direction, write $\{a\}=(a_L+a_R)/2$. For $j\ne i$ the added flux is
+\begin{equation}\label{eq:ohmicmortar}
+ \widehat R_{ij}=\{R_{ij}\}+\frac{\eta N^2(B_{j,L}-B_{j,R})}{\min(h_L,h_R)},\qquad
+ \widehat F^{\rm res}_{E,i}=\sum_{j\ne i}\{B_j\}\widehat R_{ij}.
+\end{equation}
+Shared electric fields and flux registers include these terms. Magnetic dissipation heats the gas at fixed total energy in a closed box. Adding Joule heating separately to the total would count it twice.
+For dimension $D$ and finest spacing $h$, the inverse step gains $4DN^4\eta/h^2$.
+Positive $\eta$ selects explicit RK on one CPU locality with periodic boundaries, HLL or HLLD and two- or three-dimensional CT. Ideal MHD remains the default.
+The \physicscode{docs/resistive_mhd.md}{wave reference} evolves both damped modes from the ideal traveling wave. In normalized units the complex transverse amplitudes obey $\dot b=ikv-\eta k^2 b$ and $\dot v=ikb$, with $v(0)=-b(0)$ and $k=2\pi\sqrt D$.
+
+\subsection{Conversion of Gas into Star Particles}\label{sec:starbirth}
+\citet{censtar} followed collapsing, cooling gas with collisionless particles. \citet{bryanenzo} describe the density, convergence, cooling and Jeans criteria in Enzo.
+The optional \physicscode{docs/star_formation.md}{OctoII prescription} follows the Method~0 implementation in \href{https://github.com/enzo-project/enzo-dev/blob/ff0939231ba3900ef579244f2084c6749da1e817/src/enzo/star_maker2.F\#L143-L283}{Enzo's source}.
+In periodic three-dimensional gas and particle runs on one locality, the solver tests all active leaf cells against the same state after an accepted coarse step, including when finer levels subcycle.
+
+Let $\rho_g$ be the gas density and $\rho_p$ the cloud-in-cell density of existing collisionless particles at the candidate resolution.
+The \physicscode{include/star_formation.hpp}{free-fall time and Jeans mass} use different densities,
+\begin{equation}\label{eq:starcriteria}
+ t_{\rm ff}=\sqrt{\frac{3\pi}{32G(\rho_g+\rho_p)}},\qquad
+ M_J=\frac{\pi}{6\sqrt{\rho_g}}\left(\frac{\pi c_{\rm iso}^2}{G}\right)^{3/2}.
+\end{equation}
+Here $c_{\rm iso}^2=1.3095\times10^8\,T$ in cgs units with $T$ in kelvin. For anonymous gas the temperature conversion gives $c_{\rm iso}^2=P/\rho_g$. Named species supply the molecular weight.
+A candidate must meet the density threshold and have strictly negative centered velocity divergence.
+The gas must also have $t_{\rm cool}\le t_{\rm ff}$ or $T\le T_{\rm cut}$. The prescribed cooling time affects eligibility alone. The gas evolution remains adiabatic.
+With the Jeans test enabled, the gas mass $M_g=\rho_g h^3$ must reach $M_J$.
+For efficiency $\epsilon$ and accepted interval $\Delta t$ the proposed mass and remaining fraction are
+\begin{equation}\label{eq:starmass}
+ M_\star=M_g\min\left(0.9,\frac{\epsilon\Delta t}{t_{\rm ff}}\right),\qquad
+ q=1-\frac{M_\star}{M_g}.
+\end{equation}
+A positive mass meeting the minimum creates a particle at the cell center with the cell velocity and metallicity.
+The stored dynamical time is $\max(t_{\rm ff},t_{\min})$. The lower bound does not enter Equation~(\ref{eq:starmass}).
+All modes of density, momentum, total gas energy and partial densities scale by $q$, and the entropy tracer scales by $q^{1/\gamma}$.
+This conserves combined mass and momentum. The particle carries no thermal energy, and redistribution can change the discrete binding energy. Stellar feedback is absent.
+An $8^3$ test with permissive thresholds created 249 particles in one step with the prescribed rapid cooling and none with the default adiabatic choice. The particle count tests the selection rules at these thresholds.
+
+\subsection{Multiple Condensates and Grain Formation}\label{sec:birthdust}
+The single-material model in Section~\ref{sec:phase} needs a surviving seed.
+The \physicscode{src/dust_phase_mixture.ipp}{local mixture solver} can start with no grains.
+Gas cells carry one vapor per material. Each grain population has one temperature and velocity. Its volume is the sum of its core and mantle volumes, and each vapor sees the full surface.
+The model does not resolve a sequence of layers. Optical efficiencies depend on size and temperature but currently ignore composition.
+
+For one condensate let $m$ be its monomer mass, $\rho_\bullet$ its solid density, $\sigma$ its surface tension and $\alpha$ its sticking probability.
+Put $v=m/\rho_\bullet$, $k_{\rm B}=m R_v$ and $S=P_v/P_s(T_g)$, with $P_s$ the saturation pressure.
+For $S>1$ the solver uses the single-vapor limit of the steady nucleation rate of \citet[][Equation~59]{nozawagrain}, with a user multiplier $f$,
+\begin{equation}\label{eq:mixturebirth}
+ r_*=\frac{2\sigma v}{k_{\rm B}T_g\ln S},\qquad
+ J=f\alpha v\sqrt{\frac{2\sigma}{\pi m}}\left(\frac{\rho_v}{m}\right)^2
+ \exp\left(-\frac{4\pi\sigma r_*^2}{3k_{\rm B}T_g}\right).
+\end{equation}
+At or below saturation $J=0$. The steady approximation can fail during rapid cooling.
+Each new grain takes mass $\max(m,4\pi\rho_\bullet r_*^3/3)$ and the velocity of the gas.
+The surface energy enters the barrier alone. The bulk energy balance generalizes Equation~(\ref{eq:grainbudget}) by summing the vapor offsets of the individual materials.
+Each nonlinear trial recomputes births once per gas cell and partitions them by overlap volume. The solve includes vapor depletion, evaporation, accretion, drag, heat and optional multigroup radiation.
+
+After convergence, the fixed pivots of \citet{kumarpivot} allow the solver to preserve number and mass during redistribution.
+For $V_0<V<V_1$, the upper fractions by number and by constituent mass are
+\begin{equation}\label{eq:pivot}
+ w_N=\frac{V-V_0}{V_1-V_0},\qquad w_M=w_N\frac{V_1}{V}.
+\end{equation}
+The lower fractions are $1-w_N$ and $1-w_M$. Merging converts lost relative kinetic energy to heat. End bins retain the true radius outside the pivot range.
+The mixed source uses independent gas and dust meshes. Its extra composition and number fields currently require separate storage for restart.
+
+\runin{Equilibrium chemistry}
+The optional \physicscode{src/saha_molecules.ipp}{Saha calculation} includes CH, CD, $\mathrm{CH}^+$ and $\mathrm{CD}^+$ in the common carbon and isotope balances, with competition from CO and formyl species when present.
+The positive ions form from $\mathrm{C}^+$ and neutral H or D. The ionization energy thus enters once.
+The rotor and oscillator sums terminate at dissociation. The deuterated thresholds include zero-point shifts.
+Only the ground electronic terms enter. This gives equilibrium abundances and omits kinetic production of $\mathrm{CH}^+$.
+
+\subsection{Stellar Spin and the Binary Frame}\label{sec:spin}
+\runin{Differential rotation}
+The \physicscode{SCF.md}{self-consistent field calculation} maps a MESA shell with mean specific angular momentum $j$ to $\alpha=3j(1-\mu^2)/2$ for uniform $\mu=\cos\theta$.
+This preserves the shell mean. The inverse cumulative mass distribution of $|\alpha|$ gives a signed rotation law for each component of one spin sign.
+For an isolated star the solver uses the fraction of mass inside cylinders as the coordinate \citep{liurotate}, giving $\omega(s)=\alpha(s)/s^2$ at cylindrical radius $s$.
+Excised core mass is removed from the table. Its spin is recorded separately.
+
+In a detached binary, let $X$ measure displacement along the line of centers from the stellar center, $D>0$ describe the ellipticity and $\Omega$ be the orbital rate.
+On cylinders of constant $\xi=DX^2+y^2/D$, the relative velocity $\vect u$ and enthalpy $H$ obey
+\begin{equation}\label{eq:ellspin}
+ \vect u=\left(\frac{\alpha(\xi)}{\xi}-\Omega\right)(-y,X,0)+\nabla\psi,\qquad
+ H=B(\alpha)-\Psi-\tfrac12|\vect u|^2 ,
+\end{equation}
+where $B$ is a Bernoulli function and $\Psi$ is the effective potential.
+Eight polynomial test functions $f$ enforce $\int \rho\vect u\cdot\nabla f\,\dif{V}=0$.
+This weak condition leaves pointwise continuity and the free surface approximate. Independent spin requires a resolved gap between the stars.
+On $128^3$ cells an equal-mass pair using all stellar zones and fill parameters of 0.96 converged in 32 iterations. The density defect was $\pow{9.50}{-6}$ and the virial error was $\pow{3.07}{-4}$. The full-zone run at 0.95 reached its time limit.
+
+\runin{Following the components}
+In the \physicscode{include/binary_components.hpp}{synchronized binary calculation}, an upwind donor tracer starts at the plane through the inner Lagrange point and follows the accepted mass flux.
+A majority vote by origin seeds the two components. Four passes update their centers, inertial velocities and orbital rate.
+Each star retains an inner region of one quarter of its Roche radius. Elsewhere the more negative radial component of the effective acceleration selects the star. Gas with neither projection negative belongs to the exterior reservoir.
+The angular momentum on the grid includes orbital motion, both spins and this exterior gas. Only boundary losses count as escape.
+
+The optional \physicscode{include/binary_rotation.hpp}{frame adjustment} follows the measured motion after each accepted step.
+For relative displacement and inertial velocity $\Delta\vect x$ and $\Delta\vect v$ of the two centers, and change $\delta\Omega$ of the frame rate about the fixed axis, the update is
+\begin{equation}\label{eq:framework}
+ \Omega_{\rm orb}=\frac{(\Delta\vect x\times\Delta\vect v)_z}{|\Delta\vect x|^2},\qquad
+ \delta\vect v_{\rm rot}=\delta\Omega(y,-x,0),\qquad
+ \delta E_{\rm rot}=-J_{{\rm grid},z}\delta\Omega .
+\end{equation}
+Coordinates here refer to the rotation axis. The energy includes the centrifugal potential. Inertial momentum and internal energy are fixed.
+An unresolved pair retains its last frame rate. Stages and retries use a common rate. The driving clock uses the initial period.
+
+\runin{Damping}
+In a separate \physicscode{benchmark/nodal_hermite_scaling/README.md}{one-turn rotating-star test}, the logarithm of the half-range of the rms radius was fitted by $a-\gamma t/T$, with period $T$.
+The full HLLC flux gave $\gamma=6.83047$, 1.81234 and 0.46151 on $8^3$, $12^3$ and $16^3$ grids.
+Halving the dense-interior HLLC correction reduced the finest-grid damping by 25.08\% but increased the coarsest-grid damping by 2.01\%.
+Equilibrium construction, gravity padding, filtering and timestep also vary between grids, so the fit measures the combined calculation.
+
+\subsection{Radiation Interfaces and Distributed Tests}\label{sec:fullconversion}
+\runin{Half currents at a diffusion boundary}
+The default MCFLD interface splits an incident packet. In the experimental \physicscode{src/mcfld/p1_interface.hpp}{$P_1$ treatment} the packet terminates and contributes its full energy to the incident half current.
+For one aperture of area $A$ over a flight interval $\Delta t$, denote the incident and outgoing energies by $I$ and $O$. At rest, with centroid-to-face optical depth $d$ and diffusion stage energy density $E_*$,
+\begin{equation}\label{eq:halfledger}
+ p=\frac{4}{3d+2},\qquad Q=\frac{c E_* A\Delta t}{3d+2},\qquad
+ O=Q+(1-p)I,\qquad I-O=pI-Q .
+\end{equation}
+For a uniform cell of optical thickness $\tau$, $d=\tau/2$ gives the original Marshak net current.
+The coefficient $p$ can exceed unity for a thin fragment. The algorithm samples only the combined outgoing energy.
+For $O>0$ the normalized crossing density in the outward direction cosine $\mu$ is
+\begin{equation}\label{eq:halfangle}
+ {\cal P}(\mu)=\frac{\mu}{2O}\left[2(O+I)+3\mu(O-I)\right],\qquad 0<\mu<1 .
+\end{equation}
+Integration gives unity. Reversing the sign of the linear intensity term interchanges the two half currents.
+The moving-medium treatment uses boosted normal currents and a transformed crossing cone. The reconstruction omits tangential flux.
+Replay preserves the first arrival-time moment in expectation. A negative intensity or an inadmissible energy or time moment returns the affected cell to packet transport for that interval.
+This option supports whole faces, cut cells and octree subfaces in the hybrid CPU solver on one locality.
+
+In the \physicscode{MCFLD.md}{pulse test} a 100~cm cube with $4^3$ cells and eight packets per cell evolved for two steps of $0.02L/c$, where $L$ is the box width.
+At seed 42 the gross incoming energies were 9.845208 and 189.520258~erg for splitting and full conversion, respectively. Both gave a net 9.342621~erg into diffusion.
+Over 64 paired seeds the mean net transfer was 11.0360244858~erg for both. The largest paired difference was below $\pow{1.64}{-13}$~erg.
+These short pulses test energy balance. Angular accuracy under sustained irradiation remains unmeasured.
+
+\runin{Adaptive slabs and shells}
+The \physicscode{benchmark/amr_coverage.json}{updated manifest} contains 219 common cases and ten dedicated checks.
+The 38 additions since the inventory in Section~\ref{sec:across} comprise 16 planar and 11 Cartesian optical tests, three radial shells, six Cartesian shells or blasts, one moving $P_1$ slab and one DG3 $\M{1}$ diffusion case.
+These counts describe assignments. The \physicscode{docs/amr_radiation_routes.md}{fixed-mesh runs} use synchronized steps, one $2{:}1$ refinement and no regridding.
+The periodic moving $P_1$ slab sends radiation energy and normal flux with gas resident on each owner.
+For adaptive gray $\M{1}$ the host can retain transport while CUDA batches implicit exchange with the moving gas. Each cell transfers four doubles in each direction. A failed trial returns the batch to the host.
+The dust pressure source retains small contributions to the work and accumulates opacity moments in grain order.
+
+Separate \physicscode{benchmark/ensman_paper.md}{single-mesh tests} extend the heating and cooling comparisons of Section~\ref{sec:rad}.
+They include adiabatic expansion, gravitational collapse, equilibrium and two-temperature diffusion, spherical shocks and explosions. The catalog distinguishes prescribed initial data from choices made for these realizations.
+
+\subsection{Cost of Relaxation and Communication}\label{sec:weights}
+\runin{Weighted full multigrid}
+The optional \physicscode{benchmark/gravity_compare/qb_mg_weighted/README.md}{weighted CPU cycle} uses one pre- and one post-sweep on the finest grid and two of each at intermediate levels.
+At widths of at least 16, the solver replaces the current value $u$ by $u+1.15(u_{\rm GS}-u)$ on both owned cells and replayed ghost cells, where $u_{\rm GS}$ is the red--black Gauss--Seidel update.
+For periodic boundaries it also multiplies the first restricted defect by 1.10. The physical source in nested iteration keeps its normalization.
+The default initialization remains zero.
+
+On four Queen Bee nodes, 64 HPX localities with four workers each solved $256^3$ problems at relative residual tolerance $10^{-11}$.
+For each source the study took the median of three warm solves, using the slowest locality for each solve.
+Averaged over four periodic sources, unweighted and weighted full multigrid took 71.59 and 46.79~ms. For four isolated sources the corresponding means were 92.23 and 60.76~ms.
+A fourth-order FFT comparison gave 14.63 and 46.60~ms, respectively, at different spatial accuracy. These times exclude setup and force readout.
+On an isolated sphere the \physicscode{benchmark/gravity_compare/qb_weighted_profile/README.md}{weighted policy} reduced the number of fine cycles from 14 to eight while the locality active on every level entered 136 face exchanges instead of 124. More intermediate smoothing can raise the number of exchanges even when the elapsed time falls.
+
+\runin{Device memory and owner communication}
+Two synchronous \physicscode{src/cuda_weno.cu}{WENO workspaces} per device limit storage when several workers share a GPU.
+In CUDA FLD, up to three coarse grids that fit in a single thread block share a launch with the coarsest solve. Two HPX owners exchange scalar pairs and ghost vectors directly. Larger groups retain collectives.
+Distributed FFT plans reuse fixed tags after completing each exchange.
+In \physicscode{GRRAD_PARALLEL.md}{relativistic transport}, alternating tags bound the face channels, and local readers share a received packet.
+In a two-locality test with one photon, migrating only on an ownership change reduced the migration count from 1024 to three and median time from 46.28 to 15.25~ms. The test measures latency for one photon.
+
+\runin{Diagnostics}
+Optional \physicscode{docs/apex.md}{APEX intervals} include overlapping computation and communication. Adding them can double count time.
+An \physicscode{benchmark/hpx2_runtime/results.md}{HPX runtime study} of the Release Sedov executable measured memory and initialization counts without timing the solver. The production runtime settings remain unchanged.
+Optimized builds omit diagnostic scans that do not affect accepted states. They retain input validation, admissibility checks, convergence tests and recovery paths.
