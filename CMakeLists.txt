@@ -802,6 +802,7 @@ include(cmake/amr_mhd_tube.cmake)
 include(cmake/amr_coupling.cmake)
 include(cmake/amr_coupled_checks.cmake)
 include(cmake/amr_coupled_options.cmake)
+include(cmake/amr_radiation_cli.cmake)
 
 if(OCTOII_BUILD_MMS)
   set_source_files_properties(src/problems.cpp PROPERTIES COMPILE_DEFINITIONS OCTOII_BUILD_MMS)
