@@ -38,7 +38,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # FLAGS
 # ------------------------------------------------------------------------------
 set(ALL_FLAGS -std=c++23 -Wall -Wno-comma-subscript -I${PROJECT_SOURCE_DIR}/include)
-set(CXX_FLAGS  ${ALL_FLAGS} -march=native)
+set(OCTOII_CPU_FLAGS -march=native)
+set(CXX_FLAGS ${ALL_FLAGS} ${OCTOII_CPU_FLAGS})
+
+# The C++ driver needs -pg for both compilation and the final link.
+string(APPEND CMAKE_CXX_FLAGS_PROFILE " -g -pg -O2 -DNDEBUG")
 
 # ------------------------------------------------------------------------------
 # DEPENDENCIES
@@ -863,7 +867,7 @@ endif()
 target_compile_options(octoII PUBLIC
   $<$<CONFIG:Release>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -O3>>
   $<$<CONFIG:Debug>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -O0 -g -fno-omit-frame-pointer -fsanitize=address>>
-  $<$<CONFIG:Profile>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -g -pg -O2 -DNDEBUG>>
+  $<$<CONFIG:Profile>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS}>>
 )
 
 target_link_options(octoII PUBLIC
@@ -2086,7 +2090,14 @@ if(BUILD_TESTING)
     tests/test_gravity_density.cpp tests/test_hermite_multipole.cpp tests/test_literature_gravity.cpp)
   target_link_libraries(gravity_tests PRIVATE gravity GTest::gtest_main)
   target_sources(gravity_tests PRIVATE tests/test_gravity_fft.cpp)
-  target_compile_options(gravity_tests PRIVATE
+  if(Python3_Interpreter_FOUND AND CMAKE_EXPORT_COMPILE_COMMANDS AND
+      CMAKE_GENERATOR MATCHES "^(Ninja|Unix Makefiles)$")
+    add_test(NAME Build.CmakeCoverage COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_cmake_coverage.py
+      ${CMAKE_BINARY_DIR}/compile_commands.json "$<CONFIG>" ${CMAKE_CXX_COMPILER}
+      $<TARGET_FILE:gravity_tests>)
+  endif()
+  target_compile_options(gravity_tests PRIVATE ${OCTOII_CPU_FLAGS}
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
   if(OCTOII_JAMES)
     target_sources(gravity_tests PRIVATE tests/test_nodal_gravity.cpp)
