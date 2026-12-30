@@ -51,6 +51,10 @@ negative center enthalpy. Pressure and density are cell averages there. For sync
 
 ## Importing a MESA profile
 
+For physical masses and thermal, isotope-resolved Helmholtz initial data,
+see [white dwarf initial conditions](WHITE_DWARF.md). The structural
+import below remains available without a nuclear network.
+
 Use a [MESA zone profile](https://docs.mesastar.org/en/latest/using_mesa/output.html)
 as the structural equation of state. A rotating single star, an unequal
 binary with a tabulated secondary, and a pair sharing a common table look

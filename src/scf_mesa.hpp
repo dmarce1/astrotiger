@@ -16,6 +16,7 @@
 #include "scf.hpp"
 #include "scf_cells.hpp"
 #include "scf_particle.hpp"
+#include "scf_physical.hpp"
 #include "scf_spin.hpp"
 
 namespace scf {
@@ -63,7 +64,7 @@ class MesaProfile {
         std::vector<detail::SpinFace> spin;
     };
 
-    Scales read(Star const& star) {
+    Scales read(Star const& star, detail::ThermalColumns* thermal) {
         auto const& file = star.mesaProfile;
         Scales scales{};
         scales.mass = star.mesaMass;
@@ -73,7 +74,7 @@ class MesaProfile {
         // Standard profile.data has separate metadata and zone headers.
         // OctoTiger's older exports start on physical line 14.
         Column rho, pressure, radius, mass;
-        int metadata = -1;
+        int metadata = -1, lastThermal = -1;
         double surface = -1;
         int lineNo = 0;
         bool named = false;
@@ -97,6 +98,7 @@ class MesaProfile {
                 }
                 if (!named && table.empty()) {
                     bool zone = false;
+                    std::vector<std::string> columns;
                     rho = pressure = radius = mass = {};
                     scales.j = scales.omega = scales.speed = scales.inertia = scales.weight = -1;
                     scales.faceWeight = false;
@@ -104,6 +106,11 @@ class MesaProfile {
                     do {
                         for (char& c : word)
                             c = char(std::tolower(static_cast<unsigned char>(c)));
+                        if (thermal) {
+                            columns.push_back(word);
+                            if (word == "mass")
+                                mass = {i, false};
+                        }
                         if (star.mesaRotation) {
                             if (word == "j_rot")
                                 scales.j = i;
@@ -149,7 +156,13 @@ class MesaProfile {
                     } while (fields >> word);
                     if (metadata >= 0)
                         continue;
-                    if (rho.position >= 0 && pressure.position >= 0 && radius.position >= 0) {
+                    if (rho.position >= 0 && (thermal || pressure.position >= 0) && radius.position >= 0) {
+                        if (thermal) {
+                            if (mass.position < 0)
+                                throw std::invalid_argument("thermal MESA requires a mass column");
+                            lastThermal = thermal->columns(columns);
+                            pressure = {};    // Rebuild with the evolution EOS.
+                        }
                         named = true;
                         continue;
                     }
@@ -158,6 +171,8 @@ class MesaProfile {
                             "expected density, pressure and radius columns");
                     if (lineNo <= 13)
                         continue;
+                    if (thermal)
+                        throw std::invalid_argument("thermal MESA requires named columns");
                     rho = {2, true};
                     pressure = {3, true};
                     radius = {4, true};
@@ -174,7 +189,7 @@ class MesaProfile {
                     throw std::invalid_argument("mesaRotation needs j_rot, omega or v_rot");
                 double zoneMass = 0;
                 int const last =
-                    std::max({rho.position, pressure.position, radius.position, mass.position,
+                    std::max({lastThermal, rho.position, pressure.position, radius.position, mass.position,
                         scales.j, scales.omega, scales.speed, scales.inertia, scales.weight});
                 for (int i = 0; i <= last; ++i) {
                     if (i && !(fields >> word))
@@ -195,7 +210,11 @@ class MesaProfile {
                         zoneMass = number(word, false);
                     if (i == radius.position)
                         z.radius = number(word, radius.log);
+                    if (thermal && thermal->uses(i))
+                        thermal->set(i, number(word, false));
                 }
+                if (thermal)
+                    z.pressure = thermal->pressure(z.rho, zoneMass);
                 if (!(z.rho > 0 && z.pressure > 0 && z.radius >= 0))
                     throw std::invalid_argument(
                         "expected positive density and pressure and nonnegative radius");
@@ -249,10 +268,12 @@ class MesaProfile {
     }
 
 public:
-    explicit MesaProfile(Star const& star)
+    explicit MesaProfile(Star const& star, detail::ThermalColumns* thermal = nullptr)
       : replaceCore(star.mesaCoreRadius > 0) {
-        auto scales = read(star);
+        auto scales = read(star, thermal);
         if (table.front().radius < table.back().radius) {
+            if (thermal)
+                thermal->reversed = true;
             std::reverse(table.begin(), table.end());
             std::reverse(scales.spin.begin(), scales.spin.end());
         }
@@ -260,6 +281,8 @@ public:
             throw std::invalid_argument(star.mesaProfile + ": " + why);
         };
         double const surface = table.front().radius;
+        if (thermal)
+            thermal->radiusCm = surface * (scales.cm ? 1. : 6.957e10);
         if (!(surface > 0))
             fail("invalid surface radius");
         for (auto& z : table)
@@ -316,6 +339,8 @@ public:
             }
             rhoUnit = b.rho * std::pow(1 + (hUnit - b.h) / hc, 3);
         }
+        if (thermal && star.mesaRotation)
+            scales.mass = scales.spin.front().mass;
         if (star.mesaRotation)
             rotation.build(scales.spin, scales.mass * 1.98847e33, scales.spin.front().radius,
                 particleFraction, scales.j >= 0, scales.omega < 0, scales.inertia >= 0,
