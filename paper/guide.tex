@@ -2,13 +2,13 @@
 \caption{Physical Systems and Numerical Methods in OctoII}\label{tab:scope}
 \small
 \setlength{\tabcolsep}{3pt}
-\renewcommand{\arraystretch}{1.02}
-\newcommand{\rowgap}{\addlinespace[1.6pt]}
+\renewcommand{\arraystretch}{0.98}
+\newcommand{\rowgap}{\addlinespace[0.85pt]}
 \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}Q{.188\linewidth}Q{.398\linewidth}Q{.376\linewidth}@{}}
 \toprule
 \lab{System} & \lab{Methods} & \lab{Physical or numerical scope}\\
 \midrule
-Gas dynamics\newline\S\ref{sec:fluids} & Newtonian Euler (HLLC, HLLE fallback) and special relativistic gas (HLLC or HLL) & Dual energy protects gas pressure. HLLC uses transverse shock flags.\\
+Gas dynamics\newline\S\ref{sec:fluids} & Newtonian Euler (HLLC, HLLE fallback) and special relativistic gas (HLLC or HLL) & Dual energy protects gas pressure. Shock flags modify the HLLC flux.\\
 \rowgap
 Spatial update\newline\S\ref{sec:modal}, \S\ref{sec:weno}, \S\ref{sec:across} & Modal Legendre and nodal Lobatto DG, subcell fluxes, finite-volume WENO & CWENOZ weights, FS2 detection, moment limiting and Bernstein bounds.\\
 \rowgap
@@ -22,6 +22,8 @@ Chemistry\newline\S\ref{sec:chemistry}, \S\ref{sec:phase}, \S\ref{sec:birthdust}
 \rowgap
 Nuclear burning\newline\S\ref{sec:chemistry}, \S\ref{sec:thermalwd} & \code{aprox13}, \code{he-burn-19am}, \code{cno_he_burn_34am}, \code{ase-iron}, and \code{net90} & One-zone or in-flow burning, 3D self-gravity, screening and neutrino losses.\\
 \rowgap
+Type Ia supernovae\newline\S\ref{sec:ignition}, \S\ref{sec:tracers} & Shock masking, limited burning, planar fronts and 160-isotope tracer replay & Ejecta yields, gray light curves and the 847~keV cobalt line.\\
+\rowgap
 Dust\newline\S\ref{sec:dust}, \S\ref{sec:phase}, \S\ref{sec:birthdust} & Pressureless grains, Epstein drag, gray and grouped $\M{1}$, heating and radiation pressure & Independent meshes, sublimation, condensation, nucleation and size redistribution.\\
 \midrule
 Radiation moments\newline\S\ref{sec:rad}, \S\ref{sec:morelight}, \S\ref{sec:grrad} & Gray and grouped $\M{0}$--$\M{4}$, gray and grouped $P_N$, reduced light speed & Relativistic transport includes grouped $\M{0}$ and $P_0$--$P_8$ with frequency shifts.\\
@@ -32,7 +34,7 @@ Photon packets\newline\S\ref{sec:morelight}, \S\ref{sec:fullconversion} & Gray i
 \rowgap
 Gas and radiation\newline\S\ref{sec:groups}, \S\ref{sec:twohierarchies} & Euler--$\M{1}$ on independent meshes, OPAL Rosseland and TOPS Planck and scattering opacities & Local Lax--Friedrichs, HLL or HLLC fluxes for $\M{1}$. Implicit exchange, radiation forces and Doppler shifts.\\
 \rowgap
-Pairs and light\newline\S\ref{sec:pairs}, \S\ref{sec:magconversion} & Compton scattering, pair creation and annihilation, positronium, lepton moments & Thermal or kinetic leptons, cascades and local magnetic pair creation.\\
+Pairs and light\newline\S\ref{sec:pairs}, \S\ref{sec:magconversion}, \S\ref{sec:pairflows} & Compton scattering, pair creation and annihilation, positronium, lepton moments & Thermal pairs in GRHD, separate $e^\pm$ flows, cascades and magnetic conversion.\\
 \midrule
 Gravity\newline\S\ref{sec:gravity}, \S\ref{sec:fields}, \S\ref{sec:weights} & Euler--Poisson, multigrid, weighted or ordinary FMG, FFT, fast multipoles, 3D P$^3$M and TreePM & Multipole boundaries, James screening, Hermite interpolation and scaled periodic sources.\\
 \rowgap
@@ -51,6 +53,6 @@ Relativistic matter\newline\S\ref{sec:valencia}, \S\ref{sec:grrad}, \S\ref{sec:r
 Execution\newline\S\ref{sec:simd}, \S\ref{sec:execution}, \S\ref{sec:execution_update} & SIMD, HPX patch and slab ownership, batched face work and CUDA kernels & Restart across localities, one locality per GPU and experimental block floating point.\\
 \bottomrule
 \end{tabular*}
-\par\raggedright\tablecomments{For supported combinations through \texttt{73013dab}, see the cited sections and Sections~\ref{sec:inventory}--\ref{sec:magconversion}.}
+\par\raggedright\tablecomments{Sections~\ref{sec:inventory}--\ref{sec:pairflows} cover updates through \texttt{66953d21}. Section~\ref{sec:fixedcases} gives the distributed AMR test coverage.}
 \end{table}
 \FloatBarrier

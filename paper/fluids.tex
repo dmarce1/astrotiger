@@ -32,7 +32,7 @@ For left and right bounds $S_L<0<S_R$, the two-wave fallback with these Einfeldt
 OctoII also uses this additional diffusion to control disturbances transverse to a strong grid-aligned shock.
 On uniform RK grids the multidimensional ideal-gas detector requires compression and an adjacent mean-pressure ratio above $\sqrt{2}$.
 Across a compression itself, the normal flux widens the acoustic bounds and blends in stabilization over pressure ratios $1.98$ to $2.02$.
-The normal test uses the two face states, while the transverse test uses neighboring cell means. Both require $v_L-v_R>0.06\max(a_L,a_R)$ along the tested axis, with $a$ the sound speed. The patch and uniform ADER paths keep the normal stabilization and omit the transverse flags.
+The normal test uses the two face states, while the transverse test uses neighboring cell means. Both require $v_L-v_R>0.06\max(a_L,a_R)$ along the tested axis, with $a$ the sound speed. At \releasecode{} the patch and uniform ADER paths kept the normal stabilization and omitted the transverse flags. Section~\ref{sec:patchclock} describes the extended treatment.
 
 The periodic driver includes Sod, Sedov, Kelvin--Helmholtz, and Gresho initial data.
 The cylindrical Noh implosion prescribes inflow on all four faces, with $\rho=1+t/r_{\rm cyl}$, inward unit speed, and $p=10^{-6}$.

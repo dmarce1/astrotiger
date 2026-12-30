@@ -114,7 +114,7 @@ The partition uses the photon momentum in units of the inverse bound-state lengt
 Measured ground-state lifetimes set the annihilation scale. The model omits triplet tensor forces, hyperfine splittings, and retardation.
 
 \runin{Directional transport}
-Each lepton shell carries number and angular moments through the chosen photon rank.
+In the shared distribution each lepton shell carries number and angular moments through the chosen photon rank. Section~\ref{sec:pairflows} separates the two signs.
 The \sourceguide{include/lepton_dg.hpp}{streaming operator} supports a low-order conservative update, limited piecewise-linear reconstruction, and modal DG.
 The higher-order step uses SSPRK3 and checks angular closure at Lobatto nodes. A common factor contracts nonconstant modes toward a realizable mean.
 The collision model includes kinetic Compton cooling and pitch-angle relaxation.

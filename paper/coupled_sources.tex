@@ -1,0 +1,206 @@
+\newcommand{\coupledcode}[2]{\href{https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/#1}{#2}}
+\subsection{Distributed Tests on Fixed Meshes}\label{sec:fixedcases}
+The \coupledcode{docs/amr_benchmark_routes.md}{nine additional benchmarks} exercise one fixed level of $2{:}1$ refinement on CPUs.
+The owners advance in synchrony. These tests exclude mesh motion, regridding, level subcycling and checkpoint restart.
+
+\runin{Fields and particles}
+Four static tests cover the gravity driver, a binary potential, a prism and a Maclaurin spheroid.
+For base width $N$ the isolated multigrid solve uses an auxiliary grid of width $2N$.
+A coarse source supplies a constant density to eight fine cells. Averaging their potentials and accelerations returns the fields to the coarse leaf.
+In the periodic particle test the two cloud transfers are adjoints. A coarse stencil weight reaching a refined cell distributes mass equally over its eight children and samples their mean force. A fine weight reaching one coarse leaf uses that leaf directly.
+A five-step check followed 216 identifiers through 18 migrations and 36 periodic crossings.
+This driver omits expansion, second-order initial displacements, light cones and halo searches.
+
+In the separate \coupledcode{src/rockstar.cpp}{halo finder}, a spatial link requires a squared separation strictly below the squared linking length.
+Across a periodic face, adding the distance from the higher coordinate to the boundary to the lower coordinate avoids rounding the long separation first.
+The \coupledcode{tests/test_rockstar.cpp}{boundary tests} distinguish a spatial link from the subsequent phase-space classification.
+
+\runin{Transport and reactions}
+The manufactured hydro, radiation and coupled problems use periodic three-dimensional finite volumes with first-order spatial reconstruction and RK stepping.
+The two sides of an interface use the same fine flux. A failed trial halves the step collectively.
+Measured orders ranged from 0.948 to 0.996 at widths 8, 16 and 32.
+The one-dimensional nuclear test evolves constant-density, self-heating \code{aprox13} parcels on the leaves before restricting heat and isotope abundances by mass. Independent one-zone calculations check the restriction from 32 leaves to 24 cells.
+
+\runin{Scope of the comparison}
+At \texttt{b6a67a12}, a name in the \coupledcode{benchmark/amr_coverage.json}{catalog} counted once if at least one distributed configuration passed.
+The checks used one, two and three HPX localities on a single host, MrCharlie.
+The optimized and diagnostic builds covered 237 and five names, respectively, with four in common. The tests rejected 314 invalid configurations.
+Coverage rose from 229 to 238 of the original 264 names, reaching 90.2\%. Adding 36 Ensman cases and one rotating star enlarged the denominator to 301, giving 79.1\% for the same 238 successes.
+These counts measure functional coverage. They give no multi-node scaling or GPU result.
+
+For the five-field planar finite-volume solver, strong normal compression takes precedence over a transverse flag (Section~\ref{sec:patchclock}).
+The normal pressure blend then determines the flux. A flagged contact with equal normal velocities still uses HLLE.
+At width 128 and $t=0.6$ the Noh corner plateau speed fell from 0.122312 to 0.112676, below the fixed limit of 0.12.
+The density $L^1$ error increased from 0.117809 to 0.119467. One resolution cannot establish a convergence rate.
+For six Cartesian shell tests the independent comparison now includes the shock masks exchanged between owners.
+
+APEX screen output left the particle, nuclear and manufactured-solution results unchanged in the checks performed.
+The static gravity action lacked a runtime profiling check. A floating-point exception during shutdown of an earlier APEX run with CSV output remains unresolved.
+
+\subsection{Ignition Controls and Planar Reaction Fronts}\label{sec:ignition}
+\citet{seithot} suppressed reactions inside numerically broadened shocks and studied the resolution dependence of initiation by a temperature gradient.
+\citet{kklimit} limited the rates using energy and grouped abundance changes over a sound crossing.
+OctoII distinguishes a request for finer cells from evidence for a propagating front.
+
+\runin{Adaptive sources}
+The optional \coupledcode{include/detonation_amr.hpp}{refinement and reaction controls} apply to an unpartitioned, reactive Helmholtz mesh on the CPU.
+A cell with at least 1\% helium by mass at $T\ge0.3$~GK or at least 1\% carbon at $T\ge1.5$~GK meets the default thermal refinement criterion.
+Across each oriented face, including coarse--fine contacts, the simultaneous conditions $u_L>u_R$ and $3|P_R-P_L|>\min(P_L,P_R)$ flag both cells for refinement and suppress the nuclear update.
+Here $u$ is the normal velocity. A smooth compression can evade the test, and a flag can suppress real burning.
+
+Each Strang half-step uses a fresh snapshot of the mean sound speed $c_s$ and shock flags.
+Let $\Delta t_s$ be the scheduled source interval, $\Delta x$ the cell width, $e$ the initial specific internal energy and $X_i$ the isotope mass fractions.
+At each unmasked quadrature point the \coupledcode{include/detonation.hpp}{network update} must satisfy
+\begin{equation}\label{eq:burncap}
+ C=\max\left(\frac{|\Delta e|}{e},\frac12\sum_i|\Delta X_i|\right)
+ \le B=f\min\left(1,\frac{c_s\Delta t_s}{\Delta x}\right).
+\end{equation}
+The first trial spans $\Delta t_s$. After a violation, the solver restores the initial composition and multiplies the trial duration by $\min(0.8,0.95B/C)$.
+One accepted solve supplies both the heat and the composition. The hydrodynamic clock advances through the full interval, discarding unused reaction time.
+This procedure delays burning. The composition term measures net conversion and can miss rapid forward and reverse reactions. The default $f=0.1$ has no calibration as an ignition threshold.
+A \coupledcode{tests/detonation/amr.cpp}{synthetic stellar test} with periodic gravity checks refinement and the gas plus binding energy change against the released heat to within $\pow{2}{-11}$ in code units.
+
+\runin{Free propagation}
+A separate \coupledcode{include/planar_detonation.hpp}{planar test} uses a first-order Godunov step with HLLC followed by the network.
+One synchronized time step advances the adaptive mesh. A reflecting plane bounds a hot slab of half-width $R$ on one side. The far boundary at $12R$ transmits the flow.
+The driver tracks the outermost crossing of twice the ambient pressure through $4R$, $6R$, $8R$ and $10R$.
+The \coupledcode{tests/detonation/planar.cpp}{propagation test} requires a nearby compressive jump at each passage, three interval speeds above 1.5 ambient sound speeds and a ratio of maximum to minimum speed below 1.15.
+It also checks heat per swept mass, depletion near the front and burning in material initially outside the slab. Inert helium can reach the last probe, so arrival alone is insufficient.
+
+\begin{table}[!ht]
+\caption{Propagation of Prescribed Hot Slabs}\label{tab:burncontrol}
+\centering
+\begin{tabular}{@{}rrlrrl@{}}
+\toprule
+Cells per $R$ & $f$ & Reactions & C/O speed & He speed & Passing fuels\\
+\midrule
+12 & 1.0 & On & 1.0252 & 1.0805 & Both\\
+24 & 1.0 & On & 1.0753 & 1.1197 & Both\\
+48 & 1.0 & On & 1.1026 & 1.1429 & Both\\
+12 & 0.2 & On & 0.5732 & 0.8420 & Neither\\
+24 & 0.2 & On & 0.5888 & 1.1446 & He\\
+24 & 0.1 & On & 0.5537 & 0.6589 & Neither\\
+12 & 1.0 & Through $4R$ & 0.6439 & 0.6632 & Neither\\
+\bottomrule
+\end{tabular}
+\par\raggedright\tablecomments{Speeds from $4R$ to $10R$ in $10^9$~cm~s$^{-1}$, from the \coupledcode{DETONATION.md}{Sagan slab study} with \code{aprox13} and Courant number 0.7. The equal-mass C/O and pure He runs use densities $10^7$ and $10^6$~g~cm$^{-3}$, $R=2\times10^5$ and $2\times10^7$~cm, and slab temperatures 3.5 and 2~GK, respectively. Both start at rest with ambient temperature 0.2~GK.}
+\end{table}
+
+Table~\ref{tab:burncontrol} separates the effect of resolution from that of the source limit.
+Both fuels pass at $f=1$ and fail at the default fraction at 24 cells per $R$. Turning off the reactions just after the first probe also changes the outcome.
+With a linear C/O temperature gradient and spacing 2500~cm, the $R=40000$~cm case passes at Courant number 0.7 and fails at 0.35.
+For the same peak and ambient temperatures of 2.4 and 1~GK, Table~3 of \citet{seithot} gives a bracket of 100000--110000~cm at spacings of 1.7~cm and below. The coarse tests cannot establish a critical radius.
+
+\runin{Prescribed shock speed}
+The \coupledcode{tests/detonation/steady.cpp}{steady test} instead follows the early subsonic reaction layer at a specified shock speed $D_s$.
+With upstream quantities labeled 0, cumulative specific heat release $q$ and $y=\rho_0/\rho$, the shock-frame speed is $D_s y$ \citep{kushstructure}. Conservation of momentum and energy gives
+\begin{equation}\label{eq:reactjump}
+ P=P_0+\rho_0D_s^2(1-y),\qquad
+ e=e_0+q+\frac{(P+P_0)(1-y)}{2\rho_0}.
+\end{equation}
+After each network interval at the starting density, the code solves these constraints with the Helmholtz EOS and integrates distance by the trapezoid rule.
+At $10^7$~g~cm$^{-3}$ and $D_s=\pow{1.432}{9}$~cm~s$^{-1}$, the distance to half the initial helium abundance is 75841~cm with \code{aprox13} and 89842~cm with \code{he-burn-19am} at the finest tested increment limit.
+This calculation prescribes the speed. Neither planar test demonstrates ignition in a binary merger.
+\FloatBarrier
+
+\subsection{Type Ia Supernova Tracers and Radiation Diagnostics}\label{sec:tracers}
+\citet{snmerger} followed a million tracer histories through a 384-isotope network and used three-dimensional radiation transport to predict observables from a white dwarf merger.
+The \coupledcode{SUPERNOVA.md}{OctoII workflow} separates the hydrodynamic history, nuclear yields and radiation calculation. Its tests use prescribed profiles and short reactive flows.
+
+\runin{Recording the trajectories}
+The CPU driver places a tracer of fixed mass $\rho\Delta x^3$ at the center of each selected leaf cell on a stationary, unpartitioned three-dimensional Helmholtz mesh with reactions and isolated gravity.
+At a synchronized step of length $\Delta t$ let $\vect{v}^n$ denote the velocity at the current position. The predictor and corrector are
+\begin{equation}\label{eq:tracerstep}
+ \vect{x}^*=\vect{x}^n+\Delta t\,\vect{v}^n,\qquad
+ \vect{x}^{n+1}=\vect{x}^n+\frac{\Delta t}{2}
+ \left[\vect{v}^n+\vect{v}^{n+1}(\vect{x}^*)\right].
+\end{equation}
+The driver samples the final thermodynamic state at the corrected position. Each sample uses the containing leaf mean, so the time centering does not imply second-order spatial accuracy. Restart requires a matching history up to the checkpoint.
+
+\runin{Abundance replay}
+The offline \coupledcode{tools/supernova/network.py}{network} follows 160 isotopes through 1442 strong and electromagnetic channels.
+Write $Y_i=X_i/A_i$ for mass number $A_i$, $\nu_{jr}$ for the number of reactants of species $j$ in reaction $r$, and $S_{ir}$ for the net number of nuclei of species $i$ produced. With molar rate coefficients $\lambda_r$,
+\begin{equation}\label{eq:tracernet}
+ \frac{\mathrm{d}Y_i}{\mathrm{d}t}
+ =\sum_r S_{ir}\lambda_r(T)\rho^{\sum_j\nu_{jr}-1}
+ \prod_j\frac{Y_j^{\nu_{jr}}}{\nu_{jr}!}.
+\end{equation}
+A backward differentiation formula with an analytic Jacobian starts anew on each interval, with density and temperature interpolated linearly.
+The default domain is $10^7\le T\le6\times10^9$~K and $0<\rho\le10^8$~g~cm$^{-3}$.
+Baryon number and charge are conserved. The replay omits screening, weak reactions and feedback on the flow. The fixed electron fraction precludes following neutronization.
+
+\runin{Selecting the ejecta}
+In a specified inertial frame the \coupledcode{tools/supernova/ejecta.py}{remapping step} selects outward material with $v^2/2+\Phi>0$, with $\Phi=0$ at infinity. The bound remnant retains its own isotope inventory.
+At final age $t$ the code compares the flow with the latest sample of positive age $s\le0.9t$.
+The default 5\% limits test the rms departures from $\vect{v}=\vect{r}/t$, the change in velocity, deviations from constant $\rho t^3$, internal and gravitational energies relative to kinetic energy, and the mass fractions with changing or uncertain binding.
+Spherical velocity bins preserve the assigned masses and isotope inventories but can change the kinetic energy.
+For a uniform sphere of one solar mass with $X_{56}=(v/v_{\max})^2$, volume integration gives $0.6\,M_\odot$ of $^{56}$Ni.
+The \coupledcode{tests/check_supernova.py}{sampling errors} for 4, 8 and 16 radial tracers were 0.02578, 0.00649 and $0.00163\,M_\odot$, respectively.
+
+\runin{Radioactive heating and escape}
+The $^{56}$Ni--$^{56}$Co--$^{56}$Fe chain supplies gamma rays and locally deposited positron energy.
+A uniformly emitting segment of optical depth $d$ behind a column of depth $a$ contributes an escaping fraction $e^{-a}(1-e^{-d})/d$.
+The \coupledcode{tools/supernova/transport.py}{gray calculation} adopts the fixed spatial profile approximation discussed by \citet{sndiff}.
+For ejecta mass $M$, binned kinetic energy $K$, optical opacity $\kappa$ and deposition rate $\dot Q_{\rm dep}$, the stored radiation energy $E$ and luminosity $L$ satisfy
+\begin{equation}\label{eq:tracerdiff}
+ \frac{\mathrm{d}E}{\mathrm{d}t}=\dot Q_{\rm dep}-\frac{E}{t}-L,\qquad
+ L=\frac{tE}{t_d^2},\qquad
+ t_d^2=\frac{9\kappa M}{4\pi^3 c v_*},\qquad
+ v_*^2=\frac{10K}{3M}.
+\end{equation}
+The code centers the losses in time. After startup it treats them implicitly when $\Delta t(1/t+t/t_d^2)>2$ at the midpoint. Here $E(0)=0$ and $v_*$ matches a uniform homologous sphere to the shell energy.
+The continuum estimate requires a photosphere at optical depth $2/3$. A separate calculation counts unscattered 847~keV line photons.
+An optional export prepares one-dimensional ARTIS inputs. These diagnostics alone give no light curve for a simulated binary explosion.
+
+\subsection{Separate Lepton Distributions and Comoving Thermal Pairs}\label{sec:pairflows}
+Two first-order finite-volume formulations distinguish the transport of charge from the advection of a neutral mixture.
+Both use CPU solvers. Their number densities refer to different frames.
+
+\runin{Independent signs}
+As in the kinetic description of \citet{signgap}, a neutral population can carry a current.
+The \coupledcode{include/separate_lepton_transport.hpp}{periodic solver} evolves separate positron and excess electron moments in one to three dimensions with $\M{1}$--$\M{4}$ closures.
+For fixed lab-frame mass density $D$ and pair-free molecular weight $\mu$, singly charged background ions and thermal electrons each have number density $n_0=D/(2\mu m_u)$.
+Let $N_{\pm,k}$ and $\vect{H}_{\pm,k}$ be the angular integral and first angular moment of number per ion in shell $k$.
+Write $p_k=(\gamma_k^2-1)^{1/2}$ in units of $m_e c$, $\beta_k=p_k/\gamma_k$ and $b=m_e/(2\mu m_u)$.
+For positive elementary charge $e$, the charge density and electric current use differences,
+\begin{equation}\label{eq:paircurrent}
+ \frac{\rho_q}{e n_0}=\sum_k(N_{+,k}-N_{-,k}),\qquad
+ \frac{\vect{J}}{e n_0 c}=\sum_k\beta_k(\vect{H}_{+,k}-\vect{H}_{-,k}),
+\end{equation}
+whereas the lepton momentum and energy densities use sums,
+\begin{equation}\label{eq:pairmaterial}
+ \frac{\vect{S}_\ell}{Dc}=b\sum_k p_k(\vect{H}_{+,k}+\vect{H}_{-,k}),\qquad
+ \frac{E_\ell}{Dc^2}=b\sum_k\gamma_k(N_{+,k}+N_{-,k}).
+\end{equation}
+A reduced light speed applies only to the photons. After streaming, the implicit number solve has $G+2K$ unknowns for $G$ photon groups and $K$ lepton shells.
+Every kinetic electron shell can annihilate with every positron shell through an angle-averaged kernel that loses relative beam correlations.
+Annihilation on a thermal electron requires a replacement electron from the excess population in the same shell as the positron.
+The available number is therefore $\min(N_{-,k},N_{+,k})$. This approximation keeps the background neutral and suppresses that channel for unmatched positrons.
+The model omits electromagnetic feedback, curved spacetime, bound states and three-photon reactions.
+
+In the \coupledcode{docs/separate_lepton_transport.md}{32-cell counterstream test}, the initial charge vanished in every cell and the current peaked at $0.03380553\,e n_0 c$.
+After six collisionless steps both abundance profiles agreed with an independent discrete upwind calculation to within $3.5\times10^{-18}$. This comparison tests the stencil at one resolution.
+
+\runin{One thermal velocity}
+\citet{thermshock} evolved a positron current with baryons and radiation in a steady relativistic shock.
+The time-dependent \coupledcode{GRRAD_SPECTRUM.md}{Valencia solver} uses a common velocity in a fixed metric or with FO-CCZ4.
+Now $c=1$ and $n_0=\rho_b/(2\mu m_u)$ uses the proper baryon density $\rho_b$. Define $z=n_+/n_0$, so neutrality fixes $n_-=(1+z)n_0$.
+With spatial metric determinant $\gamma$, Lorentz factor $W$, lapse $\alpha$ and shift $\beta^i$, the densitized mass $D$, pair variable $Q$ and pair flux are
+\begin{equation}\label{eq:pairvalencia}
+ D=\sqrt{\gamma}\rho_b W,\qquad Q=Dz,\qquad F_Q^i=Q(\alpha v^i-\beta^i).
+\end{equation}
+The gas pressure, proper enthalpy density and conserved energy excluding baryonic rest mass are
+\begin{equation}\label{eq:pairenthalpy}
+ P=2n_0(1+z)k_{\rm B}T,\qquad
+ w=\rho_b(1+2bz)+\frac{\Gamma P}{\Gamma-1},\qquad
+ \tau=\sqrt{\gamma}(w W^2-P)-D.
+\end{equation}
+Primitive recovery passes $D+2bQ$ and $\tau-2bQ$ to the constant-$\Gamma$ inversion, leaving their sum unchanged.
+The flux update uses baryonic $D$ and the same local Lax--Friedrichs speeds for $D$ and $Q$.
+An HPX face exchange adds two doubles per face cell without another message.
+
+The implicit collision update holds $D$ fixed during $\alpha\Delta t$ and includes pair rest energy in the material energy. Adding another mass source to $\tau$ would count this energy twice.
+Pairs multiply the prescribed Compton opacity by $1+2z$. Failed iterations permit up to four local interval halvings without repeating transport.
+With only two-photon conversion, no true absorption, thermal emission or frequency work, the periodic sum of $2bQ+\sum_g\sqrt{\gamma}E_g/\epsilon_g$ is conserved for photon group energies $\epsilon_g$ in electron rest units.
+An optional free three-photon channel changes this count. This thermal update excludes bound pairs and the independent kinetic distributions above.
+Local checks cover $\M{1}$--$\M{4}$. The \coupledcode{tests/grrad_parallel_spectrum.cpp}{distributed checks} used $\M{1}$ in fixed and evolving metrics.
