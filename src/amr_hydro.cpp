@@ -93,6 +93,8 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
     auto const initial = omega_.rotating() ? solverOmega(start.a) : omega_;
     bool distributedGpu = false;
     bool const saveFluxes = kick.recordMass || speciesCount_ > 1;
+    bool const reactions = reacting();
+    bool const weno = getOptions().hydro.weno();
     auto const beginMassFluxes = [&] {
         interfaceMass_.assign(exchange_.interfaces.size(), 0.);
         // Allocate within the first checked phase. An owner that cannot fit
@@ -111,10 +113,19 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
             }
         }
         onOwners([&](size_t p) {
-            grids_[p].species_.begin(D, 0, region(p).box.volume());
+            using Scratch = species::Block::Scratch;
+            auto plan = Scratch::full;
+#ifndef OCTOII_CUDA
+            if constexpr (isHelmholtz && D == 3 && order == 3) {
+                // The split source saves the complete polynomial for retry.
+                // Keep both predictor increments on every waiting level.
+                if (reactions && !partition_ && !weno)
+                    plan = !local || region(p).level == finest ? Scratch::leaf : Scratch::parent;
+            }
+#endif
+            grids_[p].species_.begin(D, 0, region(p).box.volume(), plan);
         });
     };
-    bool const reactions = reacting();
     auto const fraction = [&]() -> double {
 #ifdef OCTOII_REACTIVE_HYDRO
         if constexpr (isHelmholtz)
@@ -140,7 +151,6 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
     bool const split = kick.apply || reactions;
     // WENO evolves means. Rebuild the polynomial before computing the CFL
     // rate, including after a restart or an external source update.
-    bool const weno = getOptions().hydro.weno();
     bool const saveSpeeds = isHelmholtz && carry && !split && !weno && order > 1;
     bool const reuse = carry && std::exchange(*carry, false) && saveSpeeds;
 #ifdef OCTOII_CUDA
