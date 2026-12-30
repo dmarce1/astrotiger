@@ -22,7 +22,8 @@
 #include <hpx/collectives/create_communicator.hpp>
 #include <hpx/modules/runtime_local.hpp>
 #include <hpx/modules/threading_base.hpp>
-#include <hpx/serialization/serialize_buffer.hpp>
+#include <hpx/parallel/algorithms/for_loop.hpp>
+#include <hpx/serialization/vector.hpp>
 
 #include "amr_collectives.hpp"
 #ifdef OCTOII_CUDA
@@ -129,9 +130,7 @@ struct DistributedFft::Impl {
     template <class Map, class Pack, class Unpack>
     void transfer(c::tag_arg tag, Partition from, Partition to, int halo, std::size_t size,
         Map map, Pack pack, Unpack unpack, int maxPlanes = std::numeric_limits<int>::max()) {
-        // HPX copies the channel value from a const reference. Share the
-        // owned array through that copy and fill each send buffer once.
-        using Packet = hpx::serialization::serialize_buffer<double>;
+        using Packet = std::vector<double>;
         std::vector<hpx::future<Packet>> incoming(sites);
         std::vector<hpx::future<void>> outgoing;
         std::vector<double> local;
@@ -157,9 +156,8 @@ struct DistributedFft::Impl {
                 visit(dst, [&](int origin, int, int) { count += origin == rank; });
                 if (!count)
                     continue;
-                out = Packet(count * size);
+                out.reserve(count * size);
             }
-            auto *next = out.data();
             visit(dst, [&](int origin, int src, int target) {
                 if (origin != rank)
                     return;
@@ -168,11 +166,12 @@ struct DistributedFft::Impl {
                     pack(src - from.begin(rank), local.data());
                     unpack(target, local.data());
                 } else {
-                    pack(src - from.begin(rank), next);
-                    next += size;
+                    auto const start = out.size();
+                    out.resize(start + size);
+                    pack(src - from.begin(rank), out.data() + start);
                 }
             });
-            if (out.size()) {
+            if (!out.empty()) {
                 bytes += out.size() * sizeof(double);
                 ++packets;
                 outgoing.push_back(c::set(channels, c::that_site_arg(dst), std::move(out), tag));
@@ -405,25 +404,38 @@ struct DistributedFft::Impl {
         return std::ldexp(1., std::clamp(-exponent, -1022, 1023));
     }
 
+    // Keep small slabs serial. Each worker owns complete, contiguous
+    // planes, and the loop finishes before the next HPXFFT transform.
+    void forPlanes(int planes, std::size_t samples, auto const &rowBlock) const {
+        if (planes < 2 || planes * samples < 65536 || !hpx::threads::get_self_ptr() ||
+            hpx::this_thread::get_pool()->get_os_thread_count() == 1) {
+            for (int i = 0; i < planes; ++i)
+                rowBlock(i);
+        } else {
+            hpx::experimental::for_loop(hpx::execution::par, 0, planes, rowBlock);
+        }
+    }
+
     void load(double scale) {
         std::size_t const pitch = m + 2;
         if (pruned) {
             pruned->load(rho.data(), scale);
             return;
         }
-        auto *dest = work.get();
-        auto const *src = rho.data();
-        for (int i = 0; i < count; ++i)
+        forPlanes(count, area(n), [&](int i) {
+            auto *dest = work.get() + std::size_t(i) * rows(n) * pitch;
+            auto const *src = rho.data() + i * area(n);
             for (int j = 0; j < rows(n); ++j, src += n, dest += pitch)
                 for (int k = 0; k < n; ++k)
                     dest[k] = src[k] * scale;
+        });
     }
 
     void multiplyHost(bool correction) {
-        auto *p = reinterpret_cast<fftw_complex *>(work.get());
         int const strip = rows(r);
         double const factor = -double(n) * n / (detail::pi * volume(n));
-        for (int i = 0; i < modes.count(rank); ++i) {
+        forPlanes(modes.count(rank), std::size_t(m) * strip, [&](int i) {
+            auto *p = reinterpret_cast<fftw_complex *>(work.get()) + std::size_t(i) * m * strip;
             int const y = fold(i + modes.begin(rank));
             for (int j = 0; j < m; ++j, p += strip) {
                 int const x = fold(j);
@@ -454,7 +466,7 @@ struct DistributedFft::Impl {
                     }
                 }
             }
-        }
+        });
     }
 
     void multiply(bool correction) {
