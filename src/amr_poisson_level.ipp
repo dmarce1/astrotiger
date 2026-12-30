@@ -16,7 +16,7 @@ struct Level {
     // A paired sweep reuses the neighbor's odd-color source until the
     // next fine solve or coarse restriction. No storage on unused faces.
     std::array<std::vector<double>, 2> black;
-    bool refresh = true;
+    bool refresh = true, weighted = false;
     size_t workers = 1;
 
     Level(Slabs layout, int me, bool host = true)
@@ -119,24 +119,37 @@ struct Level {
         });
     }
 
+    // Both owner and neighboring replay must use the same old center
+    // and arithmetic. Keep the unweighted point update exact.
+    double update(double old, double stencilValue) const {
+        double const value = stencilValue * (1. / 6.);
+        return weighted ? old + 1.15 * (value - old) : value;
+    }
+
+    template <bool isolated>
+    void relaxRows(int i, int begin, int last, int color) {
+        for (int j = begin; j < last; ++j) {
+            for (int k = (x.first + i + j + color) & 1; k < slabs.n; k += 2) {
+                auto const p = at(i, j, k);
+                phi[p] = update(phi[p], stencil<isolated>(i, j, k, p));
+            }
+        }
+    }
+
     // Negative starts join both boundary bands into one local phase.
     template <bool isolated>
     void relax(int first, int end, int color) {
         rows(end - first, [&](int index, int begin, int last) {
             int const i = first + index + (first + index < 0 ? x.size() : 0);
-            for (int j = begin; j < last; ++j) {
-                for (int k = (x.first + i + j + color) & 1; k < slabs.n; k += 2) {
-                    auto const p = at(i, j, k);
-                    phi[p] = stencil<isolated>(i, j, k, p) * (1. / 6.);
-                }
-            }
+            relaxRows<isolated>(i, begin, last, color);
         });
     }
 
     // One pass serves both restriction and the final residual check.
     // The sum may continue a preceding slab's serial floating-point fold.
     template <bool isolated, bool sourceOnly = false>
-    double residual(Write coarse = {}, double sum = 0., double limit = 0.) const {
+    double residual(Write coarse = {}, double sum = 0., double limit = 0.,
+        double factor = .5) const {
         int const n = slabs.n;
         auto const restrictRows = [&](int pair, int begin, int end) {
             int const i = 2 * pair;
@@ -161,7 +174,7 @@ struct Level {
                         }
                     }
                     if (!coarse.empty()) {
-                        coarse[out++] = 0.5 * block;
+                        coarse[out++] = factor * block;
                     }
                 }
             }

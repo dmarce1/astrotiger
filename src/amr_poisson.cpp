@@ -147,7 +147,8 @@ struct PeriodicPoisson::Impl {
     enum class Smoothing { full, fine, one };
     Smoothing smoothing = Smoothing::full;
     bool pairColors = false, prefix = false, nested = false;
-    int coarseLimit = 0;
+    bool weighted = false, parallelFaces = false, wideSlabs = false;
+    int coarseLimit = 0, firstCheck = 1;
     double background = 0;
     std::vector<Level> levels;
     std::vector<double> scratch;
@@ -194,7 +195,9 @@ struct PeriodicPoisson::Impl {
     void allocate(int threshold) {
         size_t workspace = 0;
         for (int m = n / 2; m >= 2; m /= 2) {
-            int const active = m <= threshold ? 1 : std::min(count, m / 2);
+            // Only the coarse layouts can change. External deposition and
+            // interpolation rely on the original finest slab partition.
+            int const active = m <= threshold ? 1 : std::min(count, m / (wideSlabs ? 4 : 2));
             Slabs layout{m, active};
             if (spreadOwners)
                 layout.spread(levels.front().slabs.active);
@@ -482,7 +485,10 @@ struct PeriodicPoisson::Impl {
         if (fixed) {
             restrictAdjoint(level, output);
         } else {
-            level.residual<isolated>(output);
+            // Scale only the finest periodic defect, never the physical
+            // source used by nested iteration or the norm being tested.
+            double const factor = weighted && !isolated && !depth ? .55 : .5;
+            level.residual<isolated>(output, 0., 0., factor);
         }
         if (!local) {
             redistribute(coarse, false);
@@ -723,8 +729,20 @@ struct PeriodicPoisson::Impl {
                 if (!gpu && !fixed) {
                     if (select("OCTOII_POISSON_NORM", "prefix", "full", true))
                         flags |= 16;
-                    if (select("OCTOII_POISSON_START", "fmg", "zero", false))
+                    auto const *start = std::getenv("OCTOII_POISSON_START");
+                    bool const tune = start && std::string_view(start) == "weighted";
+                    if (tune)
+                        flags |= 32 | 64;
+                    else if (start && std::string_view(start) == "fmg")
                         flags |= 32;
+                    else if (start && std::string_view(start) != "zero")
+                        throw std::invalid_argument("OCTOII_POISSON_START must be zero, fmg or weighted");
+                    if (select("OCTOII_POISSON_PACK", "parallel", "serial", tune))
+                        flags |= 128;
+                    if (select("OCTOII_POISSON_CHECK", "defer", "each", tune))
+                        flags |= 256;
+                    if (select("OCTOII_POISSON_SLAB", "wide", "paired", false))
+                        flags |= 512;
                     if (select("OCTOII_POISSON_HALO", "paired", "color", true))
                         flags |= 2;
                     if (auto const *mode = std::getenv("OCTOII_POISSON_SMOOTH")) {
@@ -735,6 +753,8 @@ struct PeriodicPoisson::Impl {
                             flags |= 8;
                         else if (name != "full")
                             throw std::invalid_argument("OCTOII_POISSON_SMOOTH must be full, fine or one");
+                    } else if (tune) {
+                        flags |= 4; // one finest sweep, two on intermediate grids
                     }
                 }
                 control[2] = flags;
@@ -757,6 +777,12 @@ struct PeriodicPoisson::Impl {
         smoothing = static_cast<Smoothing>((flags >> 2) & 3);
         prefix = flags & 16;
         nested = flags & 32;
+        weighted = flags & 64;
+        parallelFaces = flags & 128;
+        // A short initial block amortizes global votes on larger grids.
+        // Zero sources return immediately. No cycle can accept a partial norm.
+        firstCheck = (flags & 256) && n >= 64 ? 4 : 1;
+        wideSlabs = flags & 512;
     }
 
     void prepareCoarse() {
@@ -824,8 +850,10 @@ struct PeriodicPoisson::Impl {
         fine.refresh = true;
         if (!fixed && !gpu) {
             auto const workers = patchWorkers();
-            for (auto &level : levels)
+            for (auto &level : levels) {
                 level.workers = workers;
+                level.weighted = weighted && level.slabs.n >= 16;
+            }
         }
         if (nested && n > 2)
             initialize<isolated>(0);
@@ -841,7 +869,7 @@ struct PeriodicPoisson::Impl {
             {
                 cycle<isolated>(0);
             }
-            if (step < fixed) {
+            if (step < fixed || step < firstCheck) {
                 continue;
             }
             double const error = residual<isolated>(tolerance, step == 50);
