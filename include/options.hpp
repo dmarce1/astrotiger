@@ -27,6 +27,7 @@
 #include "riemann_solver.hpp"
 #include "rockstar_settings.hpp"
 #include "scf.hpp"
+#include "star_formation.hpp"
 
 enum class RotationClock : int { physical, supercomoving };
 
@@ -243,6 +244,8 @@ struct Options {
         int dimensions = 3;
     } gravity;
 
+    star_formation::Parameters starFormation;
+
     scf::Parameters scf;
 
     struct Output {
@@ -364,6 +367,7 @@ struct Options {
            & radiation.pairGammas & radiation.pairWeights;
         ar & gravity.multipoleDegree & gravity.selfGravity & gravity.darkMatter;
         ar & gravity.solver & gravity.dimensions;
+        ar & starFormation;
         if (run.problem == "scf")
             ar & scf;
         ar & output.enabled & output.interval;
