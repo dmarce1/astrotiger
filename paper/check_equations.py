@@ -30,7 +30,7 @@ def inventory(name="octoII"):
 def index():
     audit = (HERE / "equation_audit.md").read_text()
     rows = re.findall(r"^\| \[(\d+)\]\((.+?)\) \| (.+)$", audit, re.M)
-    assert len(rows) == 113
+    assert len(rows) == 122
     assert [(int(n), link) for n, link, _ in rows] == list(enumerate(inventory(), 1))
     assert all(re.search(r"/blob/[a-f0-9]{40}/.+#L\d+-L\d+", text) for _, _, text in rows)
 
@@ -372,6 +372,38 @@ def patch_and_material_checks():
         assert (a/2-b/3)/2 == incident
 
 
+def stellar_checks():
+    # Sum the work on unequal volumes and compare to the binding energy
+    # change from moving mass through a fixed potential difference.
+    vl, vr, dm = F(1, 8), F(1, 27), F(2, 7)
+    left, right = F(-5, 2), F(-7, 4)
+    half = dm * (left - right) / 2
+    assert vl * (half / vl) + vr * (half / vr) + dm * (right - left) == 0
+
+    # Verify the first integral and the compactified dragging operator.
+    for speed in (-0.6, 0., 0.8):
+        hc, nc, n = 1.3, 0.7, 0.8
+        log_h = math.log(hc) + math.log(nc / n) - 0.5 * math.log1p(-speed**2)
+        assert math.isclose(math.exp(log_h) * n * math.sqrt(1 - speed**2), hc * nc)
+    for x in (F(1, 10), F(1, 2), F(9, 10)):
+        z, a = 1 - x, x * (1 - x)
+        v, dv, ddv = 1 + x + 3*x*x, 1 + 6*x, 6
+        u, du = z*z*v, z*z*dv - 2*z*v
+        ddu = z*z*ddv - 4*z*dv + 2*v
+        for ell in (0, 2, 4):
+            angular = ell * (ell + 3)
+            direct = a*a*ddu + a*(4 - 2*x)*du - angular*u
+            scaled = a*a*ddv + a*(4 - 6*x)*dv + (x*(6*x - 8) - angular)*v
+            assert direct == z*z*scaled
+
+    # Resolve a removed impulse into the material and external field parts.
+    axis, dp = (F(3, 5), F(4, 5), 0), (2, -5, 4)
+    along = sum(b*p for b, p in zip(axis, dp))
+    recoil = [p - b*along for b, p in zip(axis, dp)]
+    assert sum(b*p for b, p in zip(axis, recoil)) == 0
+    assert sum(p*p for p in dp) == along**2 + sum(p*p for p in recoil)
+
+
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Enable Python assertions to run equation checks.")
@@ -388,4 +420,5 @@ if __name__ == "__main__":
     treepm_checks()
     phase_checks()
     patch_and_material_checks()
-    print("113 indexed equations and selected independent algebra checks passed.")
+    stellar_checks()
+    print("122 indexed equations and selected independent algebra checks passed.")

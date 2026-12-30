@@ -3,12 +3,12 @@
 \small
 \setlength{\tabcolsep}{3pt}
 \renewcommand{\arraystretch}{1.02}
-\newcommand{\rowgap}{\addlinespace[2pt]}
+\newcommand{\rowgap}{\addlinespace[1.6pt]}
 \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}Q{.188\linewidth}Q{.398\linewidth}Q{.376\linewidth}@{}}
 \toprule
 \lab{System} & \lab{Methods} & \lab{Physical or numerical scope}\\
 \midrule
-Gas dynamics\newline\S\ref{sec:fluids} & Newtonian Euler (HLLC, HLLE fallback) and special relativistic gas (HLLC or HLL) & A dual-energy tracer protects pressure recovery in the ideal Newtonian gas.\\
+Gas dynamics\newline\S\ref{sec:fluids} & Newtonian Euler (HLLC, HLLE fallback) and special relativistic gas (HLLC or HLL) & Dual energy protects gas pressure. HLLC uses transverse shock flags.\\
 \rowgap
 Spatial update\newline\S\ref{sec:modal}, \S\ref{sec:weno}, \S\ref{sec:across} & Modal Legendre and nodal Lobatto DG, subcell fluxes, finite-volume WENO & CWENOZ weights, FS2 detection, moment limiting and Bernstein bounds.\\
 \rowgap
@@ -18,9 +18,9 @@ Magnetism\newline\S\ref{sec:idealmhd}, \S\ref{sec:amrmhd}, \S\ref{sec:patchclock
 \rowgap
 Material\newline\S\ref{sec:matter}, \S\ref{sec:cold} & Ideal gas, Helmholtz and BSk24 equations of state, Saha ionization and molecular equilibrium & BSk24 combines a cold neutron-star equation of state with thermal pressure.\\
 \rowgap
-Chemistry\newline\S\ref{sec:chemistry}, \S\ref{sec:phase}, \S\ref{sec:birthdust} & Conservative species fluxes, nine- and twelve-species primordial networks & Kinetics, cooling, shielding, isotopes, formyl isomers, CH, CD and their ions.\\
+Chemistry\newline\S\ref{sec:chemistry}, \S\ref{sec:phase}, \S\ref{sec:birthdust} & Conservative species fluxes, nine- and twelve-species primordial networks & Cooling, shielding, formyl isomers, CH, $\mathrm{CH}_2$, isotopes and ions.\\
 \rowgap
-Nuclear burning\newline\S\ref{sec:chemistry} & \code{aprox13}, \code{he-burn-19am}, \code{cno_he_burn_34am}, \code{ase-iron}, and \code{net90} & One-zone or in-flow burning with screening, energy release and neutrino losses.\\
+Nuclear burning\newline\S\ref{sec:chemistry}, \S\ref{sec:thermalwd} & \code{aprox13}, \code{he-burn-19am}, \code{cno_he_burn_34am}, \code{ase-iron}, and \code{net90} & One-zone or in-flow burning, 3D self-gravity, screening and neutrino losses.\\
 \rowgap
 Dust\newline\S\ref{sec:dust}, \S\ref{sec:phase}, \S\ref{sec:birthdust} & Pressureless grains, Epstein drag, gray and grouped $\M{1}$, heating and radiation pressure & Independent meshes, sublimation, condensation, nucleation and size redistribution.\\
 \midrule
@@ -32,7 +32,7 @@ Photon packets\newline\S\ref{sec:morelight}, \S\ref{sec:fullconversion} & Gray i
 \rowgap
 Gas and radiation\newline\S\ref{sec:groups}, \S\ref{sec:twohierarchies} & Euler--$\M{1}$ on independent meshes, OPAL Rosseland and TOPS Planck and scattering opacities & Local Lax--Friedrichs, HLL or HLLC fluxes for $\M{1}$. Implicit exchange, radiation forces and Doppler shifts.\\
 \rowgap
-Pairs and light\newline\S\ref{sec:pairs} & Compton scattering, pair creation and annihilation, positronium, lepton moments & Thermal or kinetic populations, angular transport and bound-state cascades.\\
+Pairs and light\newline\S\ref{sec:pairs}, \S\ref{sec:magconversion} & Compton scattering, pair creation and annihilation, positronium, lepton moments & Thermal or kinetic leptons, cascades and local magnetic pair creation.\\
 \midrule
 Gravity\newline\S\ref{sec:gravity}, \S\ref{sec:fields}, \S\ref{sec:weights} & Euler--Poisson, multigrid, weighted or ordinary FMG, FFT, fast multipoles, 3D P$^3$M and TreePM & Multipole boundaries, James screening, Hermite interpolation and scaled periodic sources.\\
 \rowgap
@@ -40,17 +40,17 @@ Dark matter\newline\S\ref{sec:particles}, \S\ref{sec:treepm} & Cloud-in-cell, ki
 \rowgap
 Cosmology\newline\S\ref{sec:particles}, \S\ref{sec:sky} & Friedmann expansion, Einstein--Boltzmann transfer functions and second-order displacements (2LPT) & Photon and massless neutrino hierarchies, correlated initial fields, light cones and HEALPix sky maps.\\
 \rowgap
-Stellar structure\newline\S\ref{sec:stars}, \S\ref{sec:materials_update}, \S\ref{sec:spin} & Self-consistent fields for polytropes, bipolytropes and MESA profiles & Single stars, detached and contact binaries, softened cores and differential rotation.\\
+Stellar structure\newline\S\ref{sec:stars}, \S\ref{sec:spin}, \S\ref{sec:thermalwd} & Self-consistent fields for polytropes, bipolytropes and MESA profiles & Single and binary stars, thermal white dwarfs and differential rotation.\\
 \rowgap
-Star formation\newline\S\ref{sec:starbirth} & Collapse tests on gas leaves, conversion to collisionless star particles & Periodic 3D gas and particles on one locality. No stellar feedback.\\
+Star formation\newline\S\ref{sec:starbirth} & Collapse tests on gas leaves, conversion to collisionless star particles & Periodic 3D gas and particles across HPX localities. No stellar feedback.\\
 \rowgap
 Spacetime\newline\S\ref{sec:relativity}, \S\ref{sec:balance} & Harmonic 1PM, two-potential and scalar--vector--tensor gravity, FO-CCZ4 & Weak fields, Schwarzschild and Kerr tests, single and binary punctures.\\
 \rowgap
-Relativistic matter\newline\S\ref{sec:valencia}, \S\ref{sec:grrad} & Valencia GRHD and GRMHD, well-balanced stellar evolution, relativistic radiation & FLRW gas, hydrostatic (TOV) stars, tapered poloidal fields and null geodesics.\\
+Relativistic matter\newline\S\ref{sec:valencia}, \S\ref{sec:grrad}, \S\ref{sec:rotgr} & Valencia GRHD and GRMHD, well-balanced stellar evolution, relativistic radiation & FLRW gas, TOV and rotating stars, poloidal fields and null geodesics.\\
 \rowgap
 Execution\newline\S\ref{sec:simd}, \S\ref{sec:execution}, \S\ref{sec:execution_update} & SIMD, HPX patch and slab ownership, batched face work and CUDA kernels & Restart across localities, one locality per GPU and experimental block floating point.\\
 \bottomrule
 \end{tabular*}
-\par\raggedright\tablecomments{For supported combinations through \texttt{96873bd2}, see the cited sections and Sections~\ref{sec:inventory}--\ref{sec:weights}.}
+\par\raggedright\tablecomments{For supported combinations through \texttt{bab497eb}, see the cited sections and Sections~\ref{sec:inventory}--\ref{sec:magconversion}.}
 \end{table}
 \FloatBarrier

@@ -392,7 +392,9 @@ The simultaneous changes prevent attributing this improvement to viscosity alone
 \input{inventory}
 \input{transport_update}
 \input{tree_phase}
+\newcommand{\newphysics}[2]{\href{https://github.com/dmarce1/octoII/blob/bab497eb50de326b30542f0f4b77cef2857b1abf/#1}{#2}}
 \input{recent_methods}
+\input{stellar_sources}
 \section{Discussion and Conclusions}
 The largest benefit of adaptive resolution in the relativistic tube was the reduction in work needed to reach a given error. At $G=0.005$ either flux required about half the uniform-grid time.
 The blast calculations illustrate a different tradeoff. In the rotating calculation the shock sharpened with refinement, but matching the stationary peak location still left a 1.49\% amplitude deficit at $h_{\min}=1/256$.
@@ -425,7 +427,7 @@ The \href{https://github.com/dmarce1/octoII/tree/main/paper}{public manuscript a
 The \href{https://github.com/dmarce1/octoII/blob/main/paper/octoII-source.zip}{source package} also includes the input records for independent reductions.
 The \href{https://github.com/dmarce1/octoII/blob/main/paper/methods.csv}{methods index} links each implementation to its description and the corresponding revision of the code or documentation.
 
-Table~\ref{tab:scope} and Sections~\ref{sec:across}--\ref{sec:weights} describe the implementation through \href{https://github.com/dmarce1/octoII/tree/96873bd2f6dd763eea934ac58247f60f1852c1b3}{\texttt{96873bd2}}. Section~\ref{sec:inventory} records the intermediate state at \texttt{51f470a6}. The first six subsections of Section~\ref{sec:adaptive} cover the solver through
+Table~\ref{tab:scope} and Sections~\ref{sec:across}--\ref{sec:magconversion} describe the implementation through \href{https://github.com/dmarce1/octoII/tree/bab497eb50de326b30542f0f4b77cef2857b1abf}{\texttt{bab497eb}}. Section~\ref{sec:inventory} records the intermediate state at \texttt{51f470a6}. The first six subsections of Section~\ref{sec:adaptive} cover the solver through
 \href{https://github.com/dmarce1/octoII/tree/15415489f61067a7bbdd18a6757ad9a474618b92}{\texttt{15415489f61067a7bbdd18a6757ad9a474618b92}}.
 The distributed and compact-object extensions in Section~\ref{sec:extensions} use
 \href{https://github.com/dmarce1/octoII/tree/4bce3ccb259fa1e42477912c417e7ac4f96ce33f}{\texttt{4bce3ccb259fa1e42477912c417e7ac4f96ce33f}}.
