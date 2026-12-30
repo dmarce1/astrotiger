@@ -92,7 +92,9 @@ inline void checkBenchmark(std::string const &name, Options const &options) {
         throw std::invalid_argument(name + " AMR requires default radiation settings");
     Mesh const mesh = benchmarkMesh(name);
     int const width = g.cellsPerAxis ? g.cellsPerAxis : mesh.width;
-    if (g.order && g.order != mesh.order)
+    if (mms && (g.order < 0 || g.order > 4))
+        throw std::invalid_argument(name + " AMR requires grid.order 1-4");
+    if (!mms && g.order && g.order != mesh.order)
         throw std::invalid_argument(name + " AMR requires grid.order=" + std::to_string(mesh.order));
     int const block = a.blockSize;
     if (block < 2 || block % 2 || width % block || (!burn && block > 4))

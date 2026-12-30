@@ -1,6 +1,6 @@
-// Periodic FV1 manufactured solutions on a fixed two-level hierarchy.
+// Periodic FV1 and DG orders 2-4 manufactured solutions on a fixed two-level hierarchy.
 // Same solver/forcing and independent L2 rule as mms_run.cpp. Only the
-// partition of the unit cube and the face areas change at a level jump.
+// partition and conservative mortar projections change at a level jump.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -14,6 +14,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -23,6 +24,7 @@
 #include "amr_distribution.hpp"
 #include "amr_mms.hpp"
 #include "amr_mms_physics.hpp"
+#include "amr_mms_stages.hpp"
 #include "amr_workers.hpp"
 #include "mms_study.hpp"
 #include "options.hpp"
@@ -83,16 +85,18 @@ namespace {
 enum Metric { firstDt, retries, ghosts, remote, periodic, mixed, active, metricCount };
 enum Status { accepted, retry, failed };
 
-template <Mode M>
+template <Mode M, int O>
 class Grid {
-    using Physics = mms_physics::Physics<M>;
+    using Physics = std::conditional_t<O == 1, mms_physics::Physics<M>, mms_physics::Dg<M, O>>;
+    struct Empty {};
+    [[no_unique_address]] std::conditional_t<O == 1, Empty, Stages<Physics>> stages_;
     using State = typename Physics::State;
     using Speeds = typename Physics::Speeds;
     static constexpr int first = M == Mode::radiation ? 5 : 0;
     static constexpr int last = M == Mode::hydro ? 5 : 9;
     static constexpr int fields = last - first;
     static constexpr int header = metricCount + 2 * fields;
-    static constexpr int count = int(State{}.size());
+    static constexpr int count = int(State{}.size()) * kModeSize<3, O>;
 
     Job job_;
     int finest_;
@@ -160,7 +164,8 @@ class Grid {
         }
         state_.resize(local);
         trial_.resize(local);
-        halo_.resize(extra);
+        if constexpr (O == 1) halo_.resize(extra);
+        else stages_.allocate(local, extra, part_, faces_, [&](Cell c) { return index(c); });
         metrics_[ghosts] = extra;
         for (int p = 0; p < patches(); ++p) {
             if (!owns(p)) continue;
@@ -254,6 +259,94 @@ class Grid {
         return accepted;
     }
 
+    template <class Visit>
+    void cells(Visit const &visit) const {
+        for (int p = 0; p < patches(); ++p) {
+            if (!owns(p)) continue;
+            auto const &[l, box] = layout_[p];
+            int at = offsets_[p];
+            forEach(box, [&](PointD<3> const &x) { visit(at++, physics_[l], x); });
+        }
+    }
+
+    std::size_t derivative(int s, double dt) {
+        auto &du = stages_.derivative(s);
+        auto const interiorWork = [&] {
+            cells([&](int i, auto const &p, auto const &) { p.volume(du[i], trial_[i], dt); });
+            for (int p = 0; p < patches(); ++p) {
+                if (!owns(p)) continue;
+                auto const &[l, box] = layout_[p];
+                auto const &physics = physics_[l];
+                auto const stride = box.strides();
+                int at = offsets_[p];
+                forEach(box, [&](PointD<3> const &x) {
+                    int const i = at++;
+                    for (int a = 0; a < 3; ++a) {
+                        if (x[a] + 1 == box.upperBound(a)) continue;
+                        int const j = i + int(stride[a]);
+                        auto const flux = physics.flux(Physics::trace(trial_[i], a, 1),
+                            Physics::trace(trial_[j], a, -1), a, -1, -1);
+                        physics.lift(du[i], flux, a, 1, -1, dt);
+                        physics.lift(du[j], flux, a, -1, -1, dt);
+                    }
+                });
+            }
+        };
+        typename Stages<Physics>::Packets input;
+        if (part_) input = stages_.halos(*part_, trial_, d::InteriorWork(interiorWork));
+        else interiorWork();
+        std::size_t used = 0;
+        for (auto const &e : faces_) {
+            auto const edge = [&](Cell c, int side) {
+                int const i = index(c);
+                if (owns(c.patch)) return Physics::trace(trial_[i], e.axis, side);
+                return stages_.read(input[owner(c.patch)], i, e.axis, side);
+            };
+            auto const a = edge(e.left, 1);
+            auto const b = edge(e.right, -1);
+            int const p = e.left.patch, q = e.right.patch;
+            int const l = layout_[p].level, r = layout_[q].level;
+            int const lc = l < r ? e.half : -1, rc = r < l ? e.half : -1;
+            auto const flux = physics_[std::max(l, r)].flux(a, b, e.axis, lc, rc,
+                l != r && owns(p) && !owns(q) ? &used : nullptr);
+            if (owns(p)) physics_[l].lift(du[index(e.left)], flux, e.axis, 1, lc, dt);
+            if (owns(q)) physics_[r].lift(du[index(e.right)], flux, e.axis, -1, rc, dt);
+        }
+        double const time = time_ + Physics::RK::c(s) * dt;
+        cells([&](int i, auto const &p, auto const &x) {
+            p.force(du[i], x[0], x[1], x[2], time, dt);
+            stages_.complete(s, i, p);
+        });
+        return used;
+    }
+
+    // A failed derivative and the following local solve share one vote
+    // before the next halo. Keep the accepted snapshot intact until every
+    // owner has certified its final state, including the last partial step.
+    Status integrate(double dt, Speeds &next, bool final, std::size_t &used) {
+        constexpr int n = Physics::RK::stageCount();
+        Status status = accepted;
+        for (int s = 0; s <= n; ++s) {
+            try {
+                if (s) used += derivative(s - 1, dt);
+                cells([&](int i, auto const &p, auto const &) {
+                    auto &u = trial_[i];
+                    if (!stages_.combine(s, i, u, state_[i], p, dt) ||
+                        (s == n && !p.finish(u, final ? nullptr : &next)))
+                        status = retry;
+                });
+            } catch (...) {
+                if (!part_) throw;
+                status = failed;
+            }
+            if (s == n) break;
+            if (part_ && (s || M != Mode::hydro))
+                status = Status(int(d::maximum({double(status), 0., 0., 0.})[0]));
+            if (status != accepted) break;
+        }
+        return status;
+    }
+
     void advance() {
         if (steps_ == std::numeric_limits<int>::max())
             throw std::overflow_error("MMS cycle limit");
@@ -267,8 +360,12 @@ class Grid {
             std::size_t used = 0;
             bool const final = dt == left;
             try {
-                used = transport(dt, refresh);
-                status = update(dt, next, final);
+                if constexpr (O == 1) {
+                    used = transport(dt, refresh);
+                    status = update(dt, next, final);
+                } else {
+                    status = integrate(dt, next, final, used);
+                }
             } catch (...) {
                 if (!part_) throw;
             }
@@ -289,6 +386,15 @@ class Grid {
             return;
         }
         throw std::runtime_error("MMS time step stalled");
+    }
+
+    static void pack(State const &u, auto const &visit) {
+        if constexpr (O == 1) {
+            for (double x : u) visit(x);
+        } else {
+            for (int m = 0; m < kModeSize<3, O>; ++m)
+                for (auto const &field : u) visit(field[m]);
+        }
     }
 
     // Return norm partials with the action reply. Only explicit CSV output
@@ -318,7 +424,7 @@ class Grid {
             forEach(box, [&](PointD<3> const &x) {
                 auto const &u = state_[at++];
                 physics_[l].measure(u, x[0], x[1], x[2], time_, error, reference);
-                if (send) data.insert(data.end(), u.begin(), u.end());
+                if (send) pack(u, [&](double x) { data.push_back(x); });
             });
             for (int f = first; f < last; ++f) {
                 err[f - first] += error[f];
@@ -339,8 +445,16 @@ class Grid {
         out.open(pending.path, std::ios::noreplace);
         pending.owned = true;
         out << std::setprecision(17) << "level,i,j,k";
-        if constexpr (M != Mode::radiation) out << ",mx,my,mz,rho,Eg,tau";
-        if constexpr (M != Mode::hydro) out << ",Fx,Fy,Fz,Er";
+        for (int m = 0; m < kModeSize<3, O>; ++m) {
+            auto const field = [&](char const *key) {
+                out << ',' << key;
+                if (m) out << "_m" << m;
+            };
+            if constexpr (M != Mode::radiation)
+                for (auto key : {"mx", "my", "mz", "rho", "Eg", "tau"}) field(key);
+            if constexpr (M != Mode::hydro)
+                for (auto key : {"Fx", "Fy", "Fz", "Er"}) field(key);
+        }
         out << '\n';
         std::vector<std::size_t> pos(reports.size(), header);
         for (int p = 0; p < patches(); ++p) {
@@ -350,7 +464,7 @@ class Grid {
             forEach(box, [&](PointD<3> const &x) {
                 out << l << ',' << x[0] << ',' << x[1] << ',' << x[2];
                 if (!site) {
-                    for (auto value : state_[at++]) out << ',' << value;
+                    pack(state_[at++], [&](double value) { out << ',' << value; });
                 } else {
                     auto const &buffer = reports[site].values;
                     for (int f = 0; f < count; ++f) out << ',' << buffer[pos[site]++];
@@ -422,6 +536,8 @@ public:
             throw std::runtime_error("Invalid MMS norms");
         if (job_.output) write(std::string(name) + ".csv", reports);
 
+        if constexpr (O > 1)
+            std::printf("dg_order=%d modes=%d stages=%d\n", O, int(kModeSize<3, O>), Physics::RK::stageCount());
         std::size_t const peers = reports.size() - 1;
         std::size_t const other = cells - owned.front();
         std::printf("steps=%d relative_l2=%.17g time=%.17g dt_first=%.17g retries=%.0f\n",
@@ -441,16 +557,29 @@ public:
 };
 
 template <Mode M>
+decltype(auto) dispatch(int order, auto const &call) {
+    switch (order) {
+    case 1: return call.template operator()<Grid<M, 1>>();
+    case 2: return call.template operator()<Grid<M, 2>>();
+    case 3: return call.template operator()<Grid<M, 3>>();
+    case 4: return call.template operator()<Grid<M, 4>>();
+    default: throw std::invalid_argument("Invalid MMS order");
+    }
+}
+
+template <Mode M>
 d::WorkerReply remoteSolve(Job const &job) {
-    std::optional<Grid<M>> grid;
-    return Grid<M>::solve(job, grid);
+    return dispatch<M>(1 + (job.mode >> 2), [&]<class G> {
+        std::optional<G> grid;
+        return G::solve(job, grid);
+    });
 }
 
 }    // namespace
 
 d::WorkerReply worker(Job job) {
     OCTOII_APEX_SCOPE(timer, "action.amrMmsWorker_action");
-    switch (Mode(job.mode)) {
+    switch (Mode(job.mode & 3)) {
     case Mode::hydro: return remoteSolve<Mode::hydro>(job);
     case Mode::radiation: return remoteSolve<Mode::radiation>(job);
     case Mode::coupled: return remoteSolve<Mode::coupled>(job);
@@ -466,15 +595,20 @@ namespace amr::manufactured {
 
 template <Mode M>
 void launch(problems::Run const &run) {
-    Job const job{run.width, run.finalTime, std::uint8_t(M), run.output};
-    std::optional<Grid<M>> grid;
-    auto const local = [&](Job const &input) { return Grid<M>::solve(input, grid); };
-    std::vector<d::WorkerReply> replies;
-    if (d::sites() == 1)
-        replies.push_back(local(job));
-    else
-        replies = d::execute<amrMmsWorker_action>(std::vector<Job>(d::sites(), job), local);
-    grid->finish(run.name, replies);
+    // The low two bits select the equation set. Keep the 14-byte FV1
+    // launch payload unchanged and make stage counts explicit on peers.
+    auto const code = std::uint8_t(int(M) + 4 * (run.order - 1));
+    Job const job{run.width, run.finalTime, code, run.output};
+    dispatch<M>(run.order, [&]<class G> {
+        std::optional<G> grid;
+        auto const local = [&](Job const &input) { return G::solve(input, grid); };
+        std::vector<d::WorkerReply> replies;
+        if (d::sites() == 1)
+            replies.push_back(local(job));
+        else
+            replies = d::execute<amrMmsWorker_action>(std::vector<Job>(d::sites(), job), local);
+        grid->finish(run.name, replies);
+    });
 }
 
 }    // namespace amr::manufactured
@@ -484,7 +618,7 @@ namespace problems {
 void amrMms(Run const &run) {
     namespace mm = amr::manufactured;
     auto const &a = getOptions().amr;
-    if ((run.width != 8 && run.width != 16 && run.width != 32) || run.order != 1 ||
+    if ((run.width != 8 && run.width != 16 && run.width != 32) || run.order < 1 || run.order > 4 ||
         run.integrator != "rk" || !(run.finalTime > 0 && std::isfinite(run.finalTime)) ||
         (a.blockSize != 2 && a.blockSize != 4) || (a.layout != "patch" && a.layout != "octree") ||
         a.levels != 1 || a.ratio != 2 || a.subcycle || a.regridInterval || a.regridByFineStep ||

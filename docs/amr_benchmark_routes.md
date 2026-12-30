@@ -59,9 +59,23 @@ coarse mesh for comparison.
 
 ## Manufactured solutions
 
-`mms_hydro`, `mms_radiation` and `mms_coupled` use periodic first-order
-finite volumes on the unit cube with RK time integration. Choose 8, 16
-or 32 cells per axis. The adaptive default is 16 cells and order 1.
+`mms_hydro`, `mms_radiation` and `mms_coupled` use the periodic unit cube.
+Choose 8, 16 or 32 base cells per axis. The adaptive default is 16 cells
+and first-order finite volumes. Set `--grid.order=2`, `3` or `4` for a
+discontinuous Galerkin solution with total polynomial degree one less
+than the order. Use the same mesh flags as in the example above.
+All levels advance together with explicit Runge–Kutta transport. The
+coupled solver uses the native IMEX stages for local gas–radiation exchange.
+Each coarse face receives the area-weighted projections of the four fine
+fluxes. Owners exchange traces or, for several sides, one donor polynomial.
+
+CSV columns start with the cell location and means. Higher orders append
+the same fields with suffixes `_m1`, `_m2` and so on in graded Legendre
+order. The reported relative L2 norm integrates the polynomial on each
+leaf using independent five-point Gauss quadrature per axis. It excludes
+the auxiliary entropy tracer. Silent runs return norm sums and counters
+without gathering the solution.
+
 Use `--run.problem=mms --run.mode=hydro` to select the hydro case by alias.
 The alias defaults to coupled evolution with RK. The uniform solver retains
 orders 1 through 4 and the hydro default with ADER.
