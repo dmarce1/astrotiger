@@ -385,6 +385,8 @@
                     return;
                 }
             }
+            constexpr bool reuseSpecies = kSpecies && kHelmholtz && kDimensionCount == 3 &&
+                kModeCount == 3 && degree == Degree::total;
             // Reuse the nonlinear SRHD pressure solve across all directions.
             std::array<V, kSRHD ? kNodeVolume : 0> pressure;
             if constexpr (kSRHD) {
@@ -423,7 +425,7 @@
                 if constexpr (kSpecies) {
                     if (species_.started) {
                         auto& out = species_.increments[species_.stage];
-                        int hostCount = species_.count;
+                        int hostCount = reuseSpecies ? 0 : species_.count;
 #ifdef OCTOII_CUDA
                         if constexpr (kSpeciesDevice) {
                             if (deviceSpecies_.active) {
@@ -455,6 +457,37 @@
                         continue;
                     }
                     project(dim, field, flux[field]);
+                }
+            }
+            if constexpr (reuseSpecies) {
+                if (species_.started
+#ifdef OCTOII_CUDA
+                    && !deviceSpecies_.active
+#endif
+                ) {
+                    // Helmholtz mass flux is the normal momentum. The gas
+                    // rows are dead, so use them for velocity, synthesis and
+                    // the derivative transform without a second nodal array.
+                    for (int d = 0; d < kDimensionCount; ++d)
+                        for (int q = 0; q < kNodeVolume; ++q)
+                            flux[d][q] = nodes[d][q] / nodes[kDimensionCount][q];
+                    auto &out = species_.increments[species_.stage];
+                    auto &partial = flux[kDimensionCount];
+                    auto &values = flux[kDimensionCount + 1];
+                    for (int s = 0; s < species_.count; ++s) {
+                        DgKernels<V, kDimensionCount, kModeCount, kSolverQuadrature, degree>::synthesize(
+                            species_.trial.template load<V, kModeVolume>(s, i), partial);
+                        auto terms = out.template load<V, kModeVolume>(s, i);
+                        for (int d = 0; d < kDimensionCount; ++d) {
+                            for (int q = 0; q < kNodeVolume; ++q)
+                                values[q] = partial[q] * flux[d][q];
+                            dgAnalyzeDerivativeInPlace<V, kDimensionCount, kModeCount,
+                                kSolverQuadrature, degree>(d, values);
+                            for (int low = 0; low < kLowerModes; ++low)
+                                terms[ModeTable::pairs[d][low].high] += scale * values[low];
+                        }
+                        out.store(s, i, terms);
+                    }
                 }
             }
         }

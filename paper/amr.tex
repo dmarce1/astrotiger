@@ -1,6 +1,6 @@
 \section{Adaptive Evolution on Cartesian Patches}\label{sec:amr}
 \subsection{Two Ways to Cover the Same Domain}
-OctoII uses block-structured adaptive mesh refinement (AMR) \citep{bergercolella} on periodic domains.
+The tests here use block-structured adaptive mesh refinement (AMR) \citep{bergercolella} on periodic domains. Section~\ref{sec:layeredwd} describes isolated stellar boundaries.
 A patch stores the solution only where it is active. In units of the box length its cell width at level $\ell$ is $h_\ell=r^{-\ell}/N_0$ for base width $N_0$ and integer refinement ratio $r\geq2$.
 The ratio is common to all directions and levels. The comparisons below use the default $r=2$ unless specified.
 The disjoint leaves cover the domain once, including regions where a fine box crosses several parent boxes.
@@ -127,7 +127,7 @@ For the latter, the signed variable $u=a\dot a/H_0$ satisfies
 \end{equation}
 At $a=1$, $H_0$ sets the expansion rate scale and the radiation, matter, curvature, and vacuum terms sum to unity.
 Adaptive Dormand--Prince integration of $a$ and $u$ permits expansion, contraction, and turnaround.
-This driver omits the gravity of density perturbations.
+This test omits the gravity of density perturbations. Section~\ref{sec:abelgravity} includes that force for a chemically reacting gas.
 
 The supercomoving transformation removes the expansion source in the energy equation for $\gamma=5/3$ \citep{martel}. OctoII restricts this mode to that value.
 With physical momentum and gas energy defined using the peculiar velocity, excluding the Hubble flow, the solver uses
