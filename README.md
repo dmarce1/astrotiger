@@ -54,7 +54,8 @@ CTest uses an installed GoogleTest package or downloads the pinned release.
 For an offline build, set `FETCHCONTENT_SOURCE_DIR_GOOGLETEST` to a GoogleTest
 source checkout. Use `-DBUILD_TESTING=OFF` to skip the test dependency or
 `-DCMAKE_BUILD_TYPE=Debug` for AddressSanitizer and UndefinedBehaviorSanitizer
-on the test executables. CTest turns off APEX profiling during tests.
+on the test executables. Standard tests disable APEX profiling. The optional
+[AMR profiling checks](docs/apex.md) run with APEX both disabled and enabled.
 
 ## Floating-point arithmetic
 

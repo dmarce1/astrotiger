@@ -16,6 +16,7 @@
 #include <hpx/serialization/array.hpp>
 #include <hpx/serialization/vector.hpp>
 
+#include "amr_apex.hpp"
 #include "amr_collectives.hpp"
 #include "amr_profile.hpp"
 
@@ -92,9 +93,11 @@ static std::vector<std::vector<T>> transfer(std::vector<std::vector<T>> &&outgoi
     // Self traffic must never pass through the communicator's root.
     std::vector<T> local;
     local.swap(outgoing[me]);
+    OCTOII_APEX_PHASE(transferTime, "exchange.post");
     auto pending = c::all_to_all(seq.comm, std::move(outgoing), c::this_site_arg{me},
         c::generation_arg{++seq.generation});
     if constexpr (std::is_same_v<Work, InteriorWork>) {
+        OCTOII_APEX_NEXT(transferTime, "exchange.interior");
         auto const begin = profile::now();
         std::exception_ptr failure;
         try {
@@ -110,10 +113,12 @@ static std::vector<std::vector<T>> transfer(std::vector<std::vector<T>> &&outgoi
         if (failure) {
             // Finish this generation before voting. An HPX suspension can
             // migrate this task, so never wait inside an active catch.
+            OCTOII_APEX_NEXT(transferTime, "exchange.wait");
             pending.wait();
             std::rethrow_exception(failure);
         }
     }
+    OCTOII_APEX_NEXT(transferTime, "exchange.wait");
     auto incoming = pending.get();
     incoming[me].swap(local);
     return incoming;
@@ -138,6 +143,7 @@ std::array<double, 4> maximum(std::array<double, 4> local) {
     }
     profile::Measure measure{profile::limits};
     auto &seq = collectives().limits;
+    OCTOII_APEX_PHASE(reduceTime, "maximum");
     return c::all_reduce(seq.comm, std::move(local), ComponentMaximum{}, c::this_site_arg{rank()},
         c::generation_arg{++seq.generation}).get();
 }

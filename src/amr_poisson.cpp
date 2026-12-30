@@ -27,6 +27,7 @@
 #include <hpx/collectives/create_communicator.hpp>
 #include <hpx/serialization/vector.hpp>
 
+#include "amr_apex.hpp"
 #include "amr_collectives.hpp"
 #include "amr_launch.hpp"
 #include "amr_parallel.hpp"
@@ -779,6 +780,7 @@ struct PeriodicPoisson::Impl {
 
     template <bool isolated = false>
     double solve(Result &report, [[maybe_unused]] double *boundarySeconds = nullptr) {
+        OCTOII_APEX_PHASE(solveTime, "gravity.multigrid");
         if (!coarseLimit)
             configure<isolated>();
         connect();

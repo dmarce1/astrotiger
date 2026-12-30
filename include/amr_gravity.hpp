@@ -16,6 +16,7 @@
 #include <valarray>
 #include <vector>
 
+#include "amr_apex.hpp"
 #include "amr_binding_remap.hpp"
 #include "amr_collectives.hpp"
 #include "amr_field_work.hpp"
@@ -147,8 +148,11 @@ class PeriodicGravity {
             prepareSolver();
             std::vector<double> previous;
             if (mixedP3m() && dt > 0) previous.swap(pairPhi_);
+            OCTOII_APEX_PHASE(fieldTime, "gravity.deposit");
             project(dt, initial);
+            OCTOII_APEX_NEXT(fieldTime, "gravity.solve");
             residual_ = solver_->solve(solver_->scalarSource()).final.relativeResidual;
+            OCTOII_APEX_NEXT(fieldTime, "gravity.interpolate");
             interpolate(dt > 0, previous);
             return;
         }
@@ -213,6 +217,7 @@ class PeriodicGravity {
         Buffers replies(sites);
         {
             stage([&] {
+                OCTOII_APEX_PHASE(packTime, "gravity.pack");
                 slabs_->pack(out);
                 if (batch_) clouds.pack(*batch_, out);
             });
@@ -235,6 +240,7 @@ class PeriodicGravity {
                 if (mixedP3m())
                     clouds.mixedCorrection(queries, correction, *traffic_, constant_, method_);
                 auto rho = poisson_->scalarSource();
+                OCTOII_APEX_PHASE(depositTime, "gravity.deposit");
                 slabs_->deposit(in, rho);
                 double const peak = batch_ ? clouds.deposit(in, rho) : 0.;
                 if (multigrid) fieldWork_.deposit(rho);
@@ -247,6 +253,7 @@ class PeriodicGravity {
             residual_ = poisson_->solve(*traffic_);
             if (multigrid) stage([&] { fieldWork_.finish(*poisson_, width_, length_, constant_, step); });
             stage([&] {
+                OCTOII_APEX_PHASE(sampleTime, "gravity.interpolate");
                 slabs_->sample(replies, fieldWork_.residualWork(), residualStep, *traffic_, gas,
                     fieldWork_.deviceResidualWork());
             });
@@ -260,6 +267,7 @@ class PeriodicGravity {
         auto const packets = distributed::exchangeGravity(std::move(replies), *traffic_);
         auto in = views(packets);
         stage([&] {
+            OCTOII_APEX_PHASE(unpackTime, "gravity.unpack");
             slabs_->unpack(in, gas, residualStep);
             if (batch_) {
                 auto const forces = std::span<double>(acceleration_).subspan(gasSize);
@@ -297,6 +305,7 @@ class PeriodicGravity {
     }
 
     void solve(double dt = 0, std::span<dark_matter::Particle> initial = {}) {
+        OCTOII_APEX_PHASE(fieldTime, "gravity.field");
         gather(dt, initial);
         // The force reply carries the potential and (on a step) the
         // projected field and particle work before any particle forces.

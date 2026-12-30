@@ -19,6 +19,7 @@
 #include <valarray>
 #include <vector>
 
+#include "amr_apex.hpp"
 #include "amr_hydro.hpp"
 #include "amr_hydro_vote.hpp"
 #include "amr_moment_sum.hpp"
@@ -57,6 +58,7 @@ double HydroImpl<I, D, Model>::advance(
 template <typename I, int D, template <typename, int> class Model>
 double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeStepping stepping,
     Kick const &kick, bool *carry) {
+    OCTOII_APEX_PHASE(advanceTime, "hydro.advance");
     if (!std::isfinite(time) || !std::isfinite(finalTime)) {
         throw std::invalid_argument("Invalid AMR hydro step time");
     }
@@ -141,6 +143,7 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
     };
     reconstruct(false);
     auto const sample = [&] {
+        OCTOII_APEX_PHASE(sampleTime, "hydro.cfl");
         hydro_detail::Vote rates{};
         if ((local || split) && !kAder && rollback_.empty())
             rollback_.resize(size());
