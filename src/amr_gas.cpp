@@ -27,6 +27,7 @@
 #include "amr_lpt.hpp"
 #include "amr_owner_transfer.hpp"
 #include "amr_shadow.hpp"
+#include "amr_star_owners.hpp"
 #include "amr_wave.hpp"
 #include "amr_workers.hpp"
 #include "hydro_initial.hpp"
@@ -85,6 +86,7 @@ struct Command {
     d::Model model = d::Model::euler;
     bool volume = false;
     d::MeshToken key = 0, next = 0;
+    double referenceDensity = 1;
 
     void serialize(auto &ar, unsigned) {
         // The token takes the place of the unused interval width. Halo
@@ -93,6 +95,7 @@ struct Command {
         if (phase == Phase::create || phase == Phase::change) ar & width & topology;
         if (phase == Phase::create) ar & model & volume;
         if (phase == Phase::change) ar & next;
+        if (phase == Phase::step && getOptions().starFormation.enabled) ar & referenceDensity;
     }
 
     template <int D>
@@ -262,11 +265,18 @@ d::WorkerReply run(d::OwnerSlot<Mesh> &slot, Command job) {
             if (job.length > 0) {
                 if (d::resident)
                     distributeBodies(mesh, job.length, change ? &particles : nullptr, routing);
+                std::optional<star_formation::Model> formation;
+                auto const &opts = getOptions();
+                if (!change && d::resident && opts.starFormation.enabled)
+                    formation = star_formation::makeModel(opts, job.constant, job.referenceDensity,
+                        opts.run.mode == "2lpt");
                 auto result = d::evolveGravity(mesh, job.time, change ? job.time : job.end,
                     change ? 0 : job.count, stepping, job.length, job.constant,
                     bool(d::resident), {}, d::resident ? &d::resident->bodies : nullptr,
                     change ? &refreshed : job.binding ? &endpoint : nullptr,
-                    getOptions().gravity.solver, true);
+                    opts.gravity.solver, true, [&](auto &step, double dt, auto &field) {
+                        return formation && stellar::form(mesh, job.length, dt, *formation, step, field);
+                    });
                 if (change)
                     settle(mesh, job.length, mean, work, refreshed.phi, routing);
                 return result;
@@ -383,6 +393,7 @@ auto combine(Command job, std::vector<d::WorkerReply> const &replies) {
         result.transferBytes += sizeof(Phase) + sizeof(d::MeshToken) + sizeof(int) +
             (job.phase == Phase::change ? sizeof(int) + sizeof(d::MeshToken) : 0) + 4 * sizeof(double) +
             sizeof(bool) + sizeof(std::uint16_t) * job.topology.size() +
+            (job.phase == Phase::step && getOptions().starFormation.enabled ? sizeof(double) : 0) +
             d::WorkerReply::headerBytes + counters.size() * sizeof(double) +
             (r.gravityPackets ? 4 * sizeof(std::size_t) : 0);
         result.transferPackets += 2;
@@ -584,12 +595,13 @@ double ResidentMesh<Base>::densityError(double time) const {
 
 template <class Base>
 auto ResidentMesh<Base>::advance(double time, double end, int cycles, double length, double constant,
-    bool binding, Layout *shadowLayout) -> Result {
+    bool binding, Layout *shadowLayout, double referenceDensity) -> Result {
     namespace profile = amr::distributed::profile;
     auto const start = profile::now();
     invalidateCache();
     gas::Command job{shadowLayout ? gas::Phase::shadow : gas::Phase::step, width_, cycles, time, end, length, constant,
         binding && levels_ > 0};
+    job.referenceDensity = referenceDensity;
     auto const packed = profile::now();
     auto replies = gas::dispatch(key_, job);
     auto const joined = profile::now();

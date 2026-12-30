@@ -7,7 +7,7 @@
 
 inline void addStarFormationOptions(auto &group, star_formation::Parameters &s, auto withDefault) {
     group.add_options()
-        ("starFormation.enabled", withDefault(s.enabled), "Enzo Cen-Ostriker creation in local 3D gas + particles")
+        ("starFormation.enabled", withDefault(s.enabled), "Enzo Cen-Ostriker creation in periodic 3D gas + particles")
         ("starFormation.useJeans", withDefault(s.useJeans), "require Jeans instability of the gas")
         ("starFormation.overdensityThreshold", withDefault(s.overdensityThreshold),
             "gas density in code units, relative to mean total matter in cosmology_3d")
@@ -27,8 +27,8 @@ inline void checkStarFormationOptions(Options const &opts, auto const &values, s
         return;
     }
     opts.starFormation.validate();
-    if (!opts.gravity.darkMatter || opts.amr.distributed || opts.hydro.eos != "ideal" ||
+    if (!opts.gravity.darkMatter || opts.hydro.eos != "ideal" ||
         (problem != "cosmology_3d" && problem != "sod_3d" && problem != "sedov_3d" &&
             problem != "jeans_stable" && problem != "jeans_unstable" && problem != "gravitating_slab"))
-        throw std::invalid_argument("Star formation requires local periodic 3D ideal gas with gravity.darkMatter");
+        throw std::invalid_argument("Star formation requires periodic 3D ideal gas with gravity.darkMatter");
 }
