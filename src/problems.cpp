@@ -46,9 +46,7 @@ namespace {
     };
 
 #ifdef OCTOII_DWD
-    void runDwd(Run const &run) {
-        dwd::evolve(dwd::input, run.finalTime);
-    }
+    void runDwd(Run const &run) { dwd::evolve(dwd::input, run.finalTime); }
 #endif
 
     constexpr Problem catalog[] = {
@@ -306,11 +304,17 @@ namespace {
     };
 
     constexpr std::string_view gravityModes[]{"multipole", "periodic",
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+        "composite",
+#endif
 #ifdef OCTOII_JAMES
         "james",
 #endif
     };
     constexpr std::string_view isolatedModes[]{"multipole",
+#ifdef OCTOII_DISTRIBUTED_GRAVITY
+        "composite",
+#endif
 #ifdef OCTOII_JAMES
         "james",
 #endif

@@ -22,6 +22,19 @@ tov::RotatingStar const &model() {
     return star;
 }
 
+TEST(GrFfe, TransportCurrentRetainsFieldScale) {
+    // The lapse and shift give E_y = s/4. The D.curlE term subtracts
+    // s/4 from the parallel current independently of that shift.
+    Point const g{1., 0.75, -0.125, 1., 1., 1., 0.};
+    for (double s : {0x1p-520, 0x1p-400, 1., 0x1p400, 0x1p500}) {
+        ffe::Fields const f{{0, 0.5 * s, 0}, {s, 0, 0}};
+        auto const j = transportCurrent(g, f, s, {0, 0.5 * s, 0}, {s, 0, 0});
+        EXPECT_EQ(j.x, 0.75 * s);
+        EXPECT_EQ(j.y, 0.);
+        EXPECT_EQ(j.z, -0.25 * s);
+    }
+}
+
 TEST(GrFfe, ActualSurfaceMetricAndShift) {
     auto const &star = model();
     auto const mesh = rotatingMesh({13, 12, 16, 40}, star);

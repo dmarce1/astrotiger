@@ -1,9 +1,11 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <fstream>
 #include <iomanip>
@@ -12,6 +14,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -26,6 +29,7 @@
 #include "amr_apex.hpp"
 #include "amr_collective_sequence.hpp"
 #include "amr_collectives.hpp"
+#include "amr_composite_poisson.hpp"
 #include "amr_launch.hpp"
 #include "amr_partition.hpp"
 #include "amr_poisson.hpp"
@@ -52,12 +56,14 @@ struct Errors {
 #ifdef OCTOII_DISTRIBUTED_GRAVITY
     // No allocation for a uniform solve. A mixed owner returns one report.
     std::vector<LeafReport> adaptive;
+    double seconds = 0;
 #endif
 
     void serialize(auto &ar, unsigned) {
         ar & ep & np & eg & ng & cycles & residual;
 #ifdef OCTOII_DISTRIBUTED_GRAVITY
         ar & adaptive;
+        if (!adaptive.empty()) ar & seconds;
 #endif
     }
 };
@@ -72,14 +78,14 @@ struct Example {
 #ifdef OCTOII_DISTRIBUTED_GRAVITY
     std::string label{};
     int block = 0;
-    bool tree = false, refined = false;
+    bool tree = false, refined = false, composite = false, time = false;
 #endif
 
     void serialize(auto &ar, unsigned) {
         ar & n & dimensions & order & length & mass & G & boundary & output & method & degree;
 #ifdef OCTOII_DISTRIBUTED_GRAVITY
         ar & label;
-        if (!label.empty()) ar & block & tree & refined;
+        if (!label.empty()) ar & block & tree & refined & composite & time;
 #endif
     }
 
@@ -204,6 +210,7 @@ static Errors solveOwners(Example const &p, auto const &sites) {
                 errors.ng += part.ng;
             } else {
                 errors.adaptive.front().add(part.adaptive.at(0));
+                errors.seconds = std::max(errors.seconds, part.seconds);
             }
             // Every slab reports the same globally accepted residual.
             errors.cycles = part.cycles;
@@ -226,20 +233,23 @@ void runAdaptive(Options const &options, std::string const &label, int width, do
         throw std::invalid_argument("Invalid static gravity AMR hierarchy");
     if (g.dimensions != 3 || g.solver != gravity::Method::multigrid ||
         (options.grid.order && options.grid.order != 2) ||
-        (!options.run.mode.empty() && options.run.mode != "multipole"))
+        (!options.run.mode.empty() && options.run.mode != "multipole" && options.run.mode != "composite"))
         throw std::invalid_argument("Adaptive static gravity requires 3D order-two multipole multigrid");
     auto const count = amr::distributed::sites();
     if (a.distributed != (count > 1))
         throw std::invalid_argument("Static gravity AMR locality count does not match amr.distributed");
     Example const p{width, 3, 2, options.grid.boxLength, options.initial.totalMass, G,
         gravity::Boundary::multipole, options.output.enabled, g.solver, g.multipoleDegree,
-        label, a.blockSize, a.layout == "octree", a.threshold <= 1};
+        label, a.blockSize, a.layout == "octree", a.threshold <= 1,
+        options.run.mode == "composite", std::getenv("OCTOII_TIME_PROBLEM") != nullptr};
     auto const result = count == 1 ? solveAdaptive(p) : solveOwners(p, hpx::find_all_localities());
     std::printf("case=%s width=%d layout=%s dimensions=3 order=2 mode=multipole degree=%d"
-                " solver=multigrid field=auxiliary auxiliary_width=%d localities=%zu"
+                " solver=multigrid field=%s auxiliary_width=%d localities=%zu"
                 " G=%.17g cycles=%d residual=%.17g",
-        label.c_str(), width, a.layout.c_str(), p.degree, 2 * width, count, G,
+        label.c_str(), width, a.layout.c_str(), p.degree, p.composite ? "composite" : "auxiliary",
+        p.composite ? 0 : 2 * width, count, G,
         result.cycles, result.residual);
+    if (p.time) std::printf(" solve_seconds=%.9f", result.seconds);
     if (label == "gravity") std::printf(" target_mass=%.17g", p.mass);
     result.adaptive.front().print(label, p.length);
 }
@@ -259,7 +269,8 @@ void runGravity(Options const &options) {
         config.boundary = gravity::Boundary::james;
     } else if (mode == "periodic") {
         config.boundary = gravity::Boundary::periodic;
-    } else if (!mode.empty() && mode != "multipole") {
+    } else if (!mode.empty() && mode != "multipole" &&
+        !(mode == "composite" && options.amr.levels > 0)) {
         throw std::invalid_argument("Gravity mode must be multipole, james or periodic");
     }
     config.method = options.gravity.solver;

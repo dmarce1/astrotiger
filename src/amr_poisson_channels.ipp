@@ -153,6 +153,11 @@
         std::array<hpx::future<Packet>, 2> gets;
         std::array<hpx::future<void>, 2> sets;
         for (int d = 0; d < (pair ? 1 : 2); ++d) {
+            // A clipped fine block may terminate on an interior owner.
+            if constexpr (isolated) {
+                if (d ? level.x.end == level.slabs.n : level.x.first == 0)
+                    continue;
+            }
             int peer = level.slabs.logical(me) + (d ? 1 : -1);
             if (peer < 0 || peer >= active) {
                 if constexpr (isolated)
