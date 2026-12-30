@@ -146,6 +146,22 @@ TEST(Util, BinomialCoefficientsAvoidIntermediateOverflow) {
     EXPECT_EQ(binco(1, 2), 0);
 }
 
+TEST(Util, FractionalBinomialsStayFinitePastTheMiddle) {
+    // C(m - 1/2, m) = C(2m, m) / 4^m. Reference values rounded
+    // from the exact integer numerator and power-of-two denominator.
+    auto const check = []<typename T>(T m, T expected) {
+        volatile T upper = m - T(.5);
+        std::feclearexcept(FE_ALL_EXCEPT);
+        T const tolerance = 32 * std::numeric_limits<T>::epsilon() * expected;
+        EXPECT_NEAR(binco(T(upper), m), expected, tolerance);
+        EXPECT_NEAR(binco(T(upper), m - 1), 2 * m * expected, 2 * m * tolerance);
+        EXPECT_NEAR(binco(T(upper), m + 1), -expected / (2 * (m + 1)), tolerance / m);
+        EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID | FE_DIVBYZERO), 0);
+    };
+    check(150.f, 0.04602751441903444f);
+    check(1100., 0.017009023039939734);
+}
+
 TEST(Util, BinomialIndexMustAllowTheNextIncrement) {
     EXPECT_THROW(binco(-1.f, 0x1p24f), std::overflow_error);
     EXPECT_THROW(binco(1.5, 0x1p53), std::overflow_error);

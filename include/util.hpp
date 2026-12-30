@@ -125,6 +125,18 @@ inline constexpr T binco(T n, T k) {
         if (k >= last) {
             throw std::overflow_error("Binomial index exceeds consecutive integer range");
         }
+        // For fractional n, symmetry cannot avoid a large middle term.
+        // Pair the positive numerators in increasing order with 1,...,m
+        // (DLMF 1.2.6). The remaining ratios have magnitude below one.
+        if (n > 0 && k > n / 2 && std::trunc(k) == k && std::trunc(n) != n) {
+            T const m = std::min(k, std::ceil(n));
+            T result = kOne;
+            for (T i = kOne; i <= m; ++i)
+                result *= (n - (m - i)) / i;
+            for (T i = m + kOne; i <= k; ++i)
+                result *= (n - (i - kOne)) / i;
+            return result;
+        }
     }
     T result = kOne;
     for (T i = kOne; i <= k; ++i) {
