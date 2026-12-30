@@ -18,6 +18,7 @@
 
 #include "amr_collectives.hpp"
 #include "amr_launch.hpp"
+#include "amr_moment_sum.hpp"
 #include "amr_poisson.hpp"
 #include "amr_slab_gas.hpp"
 #include "amr_slab_particles.hpp"
@@ -371,11 +372,67 @@ bool alternating() {
         std::ranges::equal(a.potentialSlab(), values) && std::ranges::equal(b.potentialSlab(), values);
 }
 
+// Alternate between direct two-site sums and a root-only finish. Extra
+// sites own no patches but must prepare and receive the same correction.
+int orderedMoments() {
+    struct Layout {
+        size_t me;
+        bool idleRoot;
+        size_t size() const { return 7; }
+        size_t owner(size_t p) const { return idleRoot ? 1 : p % 2; }
+        bool owns(size_t p) const { return owner(p) == me; }
+    };
+    constexpr std::array values{0x1p70, 1., -0x1p70, 5., 0x1p54, 1., -0x1p54};
+    auto const expected = std::accumulate(values.begin(), values.end(), 0.L);
+    int failures = 0;
+    for (bool idleRoot : {false, true}) {
+        Layout const mesh{d::rank(), idleRoot};
+        auto const direct = d::sumPatches<double, 1>(mesh, d::sites(),
+            [&](size_t p) { return std::array{values[p]}; }, [](size_t) {});
+        failures += direct[0] != std::accumulate(values.begin(), values.end(), 0.);
+        for (bool reject : {true, false}) {
+            std::vector<double> rows;
+            for (size_t p = 0; p < mesh.size(); ++p) {
+                if (mesh.owns(p)) rows.insert(rows.end(), {values[p], double(p)});
+            }
+            size_t const sent = rows.size() * sizeof(double);
+            size_t bytes = 0, packets = 0;
+            bool prepared = false;
+            auto const prepare = [&](auto const &total) {
+                prepared = true;
+                failures += total[0] != (mesh.me ? 0.L : expected);
+                failures += total[1] != (mesh.me ? 0.L : 21.L);
+            };
+            struct Retry {};
+            auto const finish = [&](auto const &total) {
+                failures += mesh.me != 0 || !prepared;
+                if (reject) throw Retry{};
+                return std::array{double(total[0] + total[1])};
+            };
+            try {
+                auto const result = d::sumGravityPatches<2>(mesh, d::sites(), std::move(rows),
+                    [&](size_t n) { bytes += n; ++packets; }, finish, prepare);
+                failures += reject || result[0] != double(expected + 21);
+            } catch (Retry const &) {
+                failures += !reject || mesh.me != 0;
+            } catch (std::runtime_error const &) {
+                failures += !reject || mesh.me == 0;
+            }
+            failures += !prepared;
+            size_t const replies = reject ? 0 : d::sites() - 1;
+            failures += bytes != (mesh.me ? sent : replies * sizeof(double));
+            failures += packets != (mesh.me ? size_t(sent != 0) : replies);
+        }
+    }
+    return failures;
+}
+
 int verify() {
     int failures = 0;
     if (d::sites() < 2) {
         return 1;
     }
+    failures += orderedMoments();
     // A separate bound task on every worker must observe the injected
     // flags. The clean check must reject them until explicitly cleared.
     if (!workerFlags(Flags::inject) || !workerFlags(Flags::raised) || workerFlags(Flags::clean)) {
