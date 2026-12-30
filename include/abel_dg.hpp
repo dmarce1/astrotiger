@@ -32,15 +32,27 @@ namespace dg_detail {
         throw std::invalid_argument("Missing Abel hydro network");
     }
 
-    // Convert partial densities and thermal energy from code units to cgs,
-    // then return the signed energy density increment in code units.
+    // Hydro stores a^3 rho and a^5 E. Convert only the source inputs
+    // and increments. Expansion cooling is already in the Euler variables.
+    struct Units {
+        double density, energy;
+
+        explicit Units(double scale) {
+            auto const& h = getOptions().hydro;
+            density = h.densityUnit;
+            energy = density * (h.velocityUnit * h.velocityUnit);
+            if (scale != 1.) {
+                double const a2 = scale * scale;
+                density /= a2 * scale;
+                energy /= a2 * a2 * scale;
+            }
+        }
+    };
     template <int N>
     double node(double density, double internal, detail::ThermalStep const& step,
-        std::span<double, N> partial, auto const& network) {
-        auto const& options = getOptions();
-        double const rhoUnit = options.hydro.densityUnit;
-        double const v = options.hydro.velocityUnit;
-        double const energyUnit = rhoUnit * (v * v);
+        std::span<double, N> partial, auto const& network, Units const& units) {
+        double const rhoUnit = units.density;
+        double const energyUnit = units.energy;
         if (
 #ifndef NDEBUG
             !std::isfinite(density) ||
@@ -157,7 +169,8 @@ namespace dg_detail {
 // A half step at fixed density and momentum. The caller owns rollback and
 // the post-source CFL test. Return the sum of signed cell-mean heat changes.
 template <int D, int P, Degree G, typename Reject, int N>
-double reactBlock(auto& gas, species::Block& species, double dt, bool before, auto const& network) {
+double reactBlock(auto& gas, species::Block& species, double dt, bool before, auto const& network,
+    double scale) {
     using Partial = std::array<double, N>;
     using State = EulerStateHLLC<double, D>;
     constexpr auto rule = kSolverQuadrature;
@@ -171,7 +184,11 @@ double reactBlock(auto& gas, species::Block& species, double dt, bool before, au
         throw std::invalid_argument("Inconsistent Abel hydro fields");
     dg_detail::Charge<N> const charge(options.hydro.composition);
     auto const& a = options.abel;
-    detail::ThermalStep const step(State::kGamma, dt * a.timeUnit, a.field, a.tolerance);
+    dg_detail::Units const units(scale);
+    Environment field = a.field;
+    if (options.grid.scale.enabled())
+        field.redshift = 1. / scale - 1.;
+    detail::ThermalStep const step(State::kGamma, dt * a.timeUnit, field, a.tolerance);
     double heat = 0.;
     for (std::size_t i = 0; i < species.cells; ++i) {
         auto const rho = cell_simd::load<double>(gas[D], i);
@@ -199,7 +216,7 @@ double reactBlock(auto& gas, species::Block& species, double dt, bool before, au
             double delta;
             try {
                 delta = dg_detail::node<N>(
-                    u.getDensity(), thermal, step, partial[q], network);
+                    u.getDensity(), thermal, step, partial[q], network, units);
             } catch (std::out_of_range const& error) {
                 if (before)
                     throw;
@@ -253,14 +270,14 @@ inline double reactNode(
             throw std::invalid_argument("Inconsistent Abel node fields");
         auto const& a = getOptions().abel;
         detail::ThermalStep const step(gamma, dt * a.timeUnit, a.field, a.tolerance);
-        return dg_detail::node<N>(density, internal, step, partial.first<N>(), network);
+        return dg_detail::node<N>(density, internal, step, partial.first<N>(), network, dg_detail::Units(1.));
     });
 }
 
 template <int D, int P, Degree G, typename Reject>
-double react(auto& gas, species::Block& species, double dt, bool before) {
+double react(auto& gas, species::Block& species, double dt, bool before, double scale = 1.) {
     return dg_detail::withNetwork([&]<int N>(auto const& network) {
-        return reactBlock<D, P, G, Reject, N>(gas, species, dt, before, network);
+        return reactBlock<D, P, G, Reject, N>(gas, species, dt, before, network, scale);
     });
 }
 

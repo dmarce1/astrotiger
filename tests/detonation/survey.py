@@ -45,10 +45,10 @@ def fields(line):
     return dict(pair.split("=", 1) for pair in line.split()[1:])
 
 
-def verify(lines, expected):
+def verify(lines, expected, network="aprox13"):
     inputs = fields(lines[0])
-    if inputs["network"] != "aprox13":
-        raise ValueError("The regression cases use aprox13")
+    if inputs["network"] != network:
+        raise ValueError(f"Expected a {network} build")
     probes = [fields(line) for line in lines if line.startswith("probe ")]
     if not lines[-1].startswith("result "):
         raise ValueError("Missing final budget")
@@ -62,13 +62,16 @@ def verify(lines, expected):
     if inputs["burn"] == "coast" and (not probes or float(result["heat"]) <= 0
                                       or probes[0]["heat"] != result["heat"]):
         raise ValueError("Source shutoff failed")
-    if inputs["mesh"] == "uniform" and (int(result["joins"]) or int(result["splits"])):
+    if inputs["mesh"] != "amr" and (int(result["joins"]) or int(result["splits"])):
         raise ValueError("Unexpected mesh changes")
+    masked = int(inputs.get("mask", 1))
+    if not masked and int(result["shock_veto"]):
+        raise ValueError("Reactions suppressed with the mask disabled")
     passed = bool(int(result["sustained"]))
     if expected is not None and passed != expected:
         raise ValueError("Unexpected propagation outcome")
     if passed:
-        if (len(probes) != 4 or int(result["shock_veto"]) == 0
+        if (len(probes) != 4 or (masked and int(result["shock_veto"]) == 0)
                 or not all(int(p["shock"]) for p in probes)):
             raise ValueError("Missing shock evidence")
         if inputs["mesh"] == "amr" and int(result["splits"]) == 0:

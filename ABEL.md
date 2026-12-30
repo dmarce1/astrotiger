@@ -125,11 +125,12 @@ build/octoII --hpx:threads=1 --output.enabled=false \
     --abel.hydro=true --abel.model=abel97 --abel.spectrum=20:1e8 --run.finalTime=1e-5
 ```
 
-The source works with RK and ADER on uniform grids and AMR. Use fixed,
-nonrotating coordinates without self-gravity. The gas retains the Euler
+The source works with RK and ADER on nonrotating uniform grids and AMR.
+See [self-gravity and expansion](#self-gravity-and-expansion) for 3D runs.
+The gas retains the Euler
 solver's constant γ. In the original model the optically thin radiation field is external and
-uniform. There is no attenuation, radiative transfer feedback, cosmic
-expansion or high-density three-body chemistry.
+uniform. There is no attenuation, radiative transfer feedback
+or high-density three-body chemistry.
 
 | Parameter | Abel 1997 default | Meaning |
 | --- | --- | --- |
@@ -364,3 +365,54 @@ reference tables unchanged.
 The comparison exercises optically thin homogeneous gas. Tests for
 dense gas, shielding, hydro splitting and restart use independent
 conservation and source checks within OctoII.
+
+## Self-gravity and expansion
+
+Both Abel networks can react during the 3D ideal-gas AMR step. For example,
+this runs an expanding periodic gas with self-gravity and a prescribed
+ionizing spectrum.
+
+```sh
+build/octoII --hpx:threads=1 --output.enabled=false --run.problem=sod_3d --grid.cellsPerAxis=4 --amr.levels=1 \
+  --gravity.selfGravity=true --abel.hydro=true --abel.spectrum=20:1e6 \
+  --hydro.densityUnit=1e-22 --hydro.velocityUnit=1e6 --abel.timeUnit=1e14 \
+  --grid.scale.initial=0.75 --grid.scale.rate=5000 --run.finalTime=2.5e-5
+```
+
+Use `sod_3d` or `sedov_3d` with the periodic unit cube for live expansion.
+Omit the scale options for a stationary domain, or omit gravity to run
+expansion alone. A prescribed rate or the existing Friedmann clock controls
+the background. The Poisson source is the density contrast of the gas.
+The supplied density, velocity and time units imply a length unit of
+`velocityUnit * timeUnit` and a gravitational constant of
+`G_cgs * densityUnit * timeUnit^2`. Choose a background consistent with
+the gas and any homogeneous components of the intended model.
+
+Following the [supercomoving equations of Martel & Shapiro](https://academic.oup.com/mnras/article/297/2/467/988380)
+and the [split sources used by Nyx](https://amrex-astro.github.io/Nyx/docs_html/NyxSplitting.html),
+hydro drifts over the integral of `dt/a^2`, gravity kicks over the integral
+of `dt/a`, and the two local network calls each use half the physical
+step in seconds. They use the starting and ending scale factors, respectively.
+Each call divides the stored partial densities by `a^3` and thermal energy
+density by `a^5` before the usual code-to-cgs conversion. The returned
+increments use the inverse conversions. Adiabatic cooling is already
+in the hydro variables. The CMB follows `z = 1/a - 1` in place of the
+fixed `abel.redshift`. The imposed spectrum and shielding length retain
+their physical units, as do the rates. See also the
+[Grackle unit conventions](https://grackle.readthedocs.io/en/latest/Reference.html).
+
+For a scaled run, `abel_heat` is the signed thermal source in stored
+energy units. The energy balance uses `E + a W`, where W is the binding
+energy density of the comoving Poisson solution. With
+`w = integral(dt/a) / integral(dt/a^2)`, the separate `expansion_work`
+increment is `(w-a_start) W_start + (a_end-w) W_end`.
+A rejected step discards the trial species, energy and clocks together.
+Combined gravity and expansion checkpoints use format 14 and require the
+matching background and chemistry on restart.
+
+Gas with dark matter still uses the stationary particle integrator.
+In `cosmology_3d` with `--run.mode=2lpt`, the initial scale sets a fixed
+physical epoch. The projection supplies physical density and thermal
+energy. Chemistry uses the epoch CMB and the code's Mpc and speed-of-light
+units. Do not override density, velocity, time or redshift in this mode.
+The network does not implement star formation or a live expanding particle box.

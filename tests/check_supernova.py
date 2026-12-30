@@ -113,6 +113,37 @@ class Pipeline(unittest.TestCase):
         with self.assertRaises(ValueError):
             check(rows, explosion_s=80.)
 
+    def test_late_interval_offset(self):
+        epoch = float(2**50)
+        cases = [([0., 1.], None), ([2.5, 2.75], None),
+                 ([2., 2.5, 2.75], 2.), ([2.25, 2.5], 2.25)]
+        for ages, expected in cases:
+            with self.subTest(ages=ages):
+                rows = np.zeros((len(ages), 10))
+                rows[:, 0] = np.array(ages)*1.e9
+                rows[:, 3] = 1.e9
+                rows[:, 6] = [(ages[-1]/a)**3 if a else 1. for a in ages]
+                rows[:, 7] = 1.e6
+                trace = Trace(0, 1., {"o16": 1.}, rows)
+                args = (epoch + np.array(ages), [trace], [0., 1.e9])
+                if expected is not None:
+                    model = remap(*args, explosion_s=epoch, freeze_cold=True)
+                    self.assertEqual(model.diagnostics["prior_age_s"], expected)
+                else:
+                    with self.assertRaisesRegex(ValueError, "positive expansion ages"):
+                        remap(*args, explosion_s=epoch, freeze_cold=True)
+
+    def test_thin_shell_energy(self):
+        rows = np.zeros((2, 10))
+        rows[:, 0], rows[:, 3] = [1.e9, 2.e9], 1.e9
+        rows[:, 6], rows[:, 7] = [8., 1.], 1.e6
+        trace = Trace(0, 1., {"o16": 1.}, rows)
+        edges = [0., 1.e9, math.nextafter(1.e9, math.inf)]
+        model = remap([1., 2.], [trace], edges, freeze_cold=True)
+        energy = model.diagnostics["binned_kinetic_erg"]
+        self.assertGreaterEqual(energy, 0.5*edges[1]**2)
+        self.assertLessEqual(energy, 0.5*edges[2]**2)
+
     def test_tracer_convergence(self):
         # Uniform density with X(Ni56)=(v/vmax)^2. Compare the total
         # and inner shell with the integrals of 3 x^4 over x in (0,1).

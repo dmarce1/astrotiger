@@ -1,4 +1,4 @@
-// Periodic gas with periodic or isolated gravity at synchronized AMR cycle boundaries.
+// Periodic or isolated gravity at synchronized AMR cycle boundaries.
 #pragma once
 
 #include <algorithm>
@@ -74,6 +74,7 @@ class PeriodicGravity {
     double maximum_ = 0;
     double residual_ = 0;
     double binding_ = 0;
+    double frameScale_ = 1., expansionWork_ = 0.;
     gravity_work::FieldWork fieldWork_;
     Buffers phi_, work_;
     gravity::KickCorrection particleCorrection_;
@@ -313,7 +314,7 @@ class PeriodicGravity {
         });
     }
 
-    void solve(double dt = 0, std::span<dark_matter::Particle> initial = {}) {
+    void solve(double dt = 0, std::span<dark_matter::Particle> initial = {}, double weight = 1.) {
         OCTOII_APEX_PHASE(fieldTime, "gravity.field");
         gather(dt, initial);
         // The force reply carries the potential and (on a step) the
@@ -352,7 +353,7 @@ class PeriodicGravity {
             gravity_work::storeRow(rows, j, total, part.pack(), binding);
             if (dt) {
                 for (size_t i = 0; i < cells; ++i) {
-                    work_[p][i] += first[n + i];
+                    work_[p][i] += weight * first[n + i];
                 }
             }
         });
@@ -582,7 +583,7 @@ class PeriodicGravity {
         index();
 #ifdef OCTOII_CUDA
         if constexpr (Mesh::hasTracer)
-            if (initializeDevice()) return;
+            if (!mesh_.scale().enabled() && initializeDevice()) return;
 #endif
         solve(0, bodies_);
     }
@@ -626,7 +627,7 @@ class PeriodicGravity {
         initializeField();
         if (mixed_) particleBindings(next);
         materializePotential();
-        previous.apply(mesh_, length_, bodies_, old, next, phi_, work_);
+        previous.apply(mesh_, length_, bodies_, old, next, phi_, work_, frameScale_);
 #ifdef OCTOII_CUDA
         if constexpr (Mesh::hasTracer) {
             if (device_) {
@@ -676,8 +677,9 @@ public:
         if (!mixed_ && method_ == gravity::Method::treepm)
             throw std::invalid_argument("TreePM requires dark matter particles");
         if (traffic) distributed::PeriodicPoisson::checkMethod(gravity::meshMethod(method_));
-        if (mesh.omega().rotating() || mesh.scale().enabled()) {
-            throw std::invalid_argument("Periodic self-gravity requires a stationary mesh");
+        if (mesh.omega().rotating() || (mesh.scale().enabled() &&
+                (mixed || isolated || length != 1. || !getOptions().abel.hydro))) {
+            throw std::invalid_argument("Expanding gravity requires Abel gas in a periodic unit cube");
         }
         if (owned) {
             batch_.emplace(*owned, length_, particles);
@@ -802,6 +804,7 @@ public:
     double potentialEnergy() const {
         return binding_;
     }
+    double expansionWork() const { return expansionWork_; }
     Vector acceleration(size_t p, size_t i) const {
         // Offsets start at zero on each owner. A remote offset can alias
         // a perfectly valid local cell even when it fits in the buffer.
@@ -834,6 +837,7 @@ public:
         bool publishEnd = true) {
         distributed::Result result{time};
         result.initialPotential = binding_;
+        expansionWork_ = 0.;
         try {
             while (result.time < end && result.cycles < cycles) {
                 double const dt = advanceOne(result.time, end, stepping);
@@ -841,7 +845,7 @@ public:
                 ++result.cycles;
                 result.fineSteps += mesh_.lastFineSteps();
                 result.updates += mesh_.lastCellUpdates();
-                if constexpr (Mesh::isHelmholtz && requires { mesh_.lastSourceHeat(); })
+                if constexpr (requires { mesh_.lastSourceHeat(); })
                     if (Mesh::reacting()) result.sourceHeat += mesh_.lastSourceHeat();
             }
         } catch (...) {
@@ -850,6 +854,7 @@ public:
         }
         if (publishEnd) publish();
         result.finalPotential = binding_;
+        result.expansionWork = expansionWork_;
         result.residual = residual_;
         result.poissonWidth = width_;
         return result;
@@ -875,15 +880,18 @@ private:
         double const remaining = finalTime - time;
         double const allowed = std::min(remaining, particleLimit_);
         double const limit = allowed / length_;
+        bool const scaled = mesh_.scale().enabled();
+        typename Mesh::Kick::Clocks clocks{};
         work_.resize(mesh_.size());
         typename Mesh::Kick const source{
             [&](size_t p, Fields &u, double half) {
                 // Replace a rejected trial's work when hydro retries.
                 kick(p, u, length_ * half, true);
             },
-            length_ * maximum_, true};
-        double const dt = mesh_.advance(0., limit, stepping, source);
-        double const physical = dt == limit ? allowed : length_ * dt;
+            length_ * maximum_, true, length_, scaled ? &clocks : nullptr};
+        double const dt = scaled ? mesh_.advance(time, finalTime, stepping, source) :
+                                   mesh_.advance(0., limit, stepping, source);
+        double const physical = scaled ? dt : (dt == limit ? allowed : length_ * dt);
         if (!(time + physical > time)) {
             throw std::runtime_error("Euler-Poisson time step stalled");
         }
@@ -917,24 +925,52 @@ private:
             return physical;
         }
 #endif
+        // Poisson uses a^3 rho and returns phi_0 = a phi_phys. Over a
+        // supercomoving drift the integrated force weight is integral dt/a.
+        // Center the face and residual work with the same mean scale.
+        auto const &interval = clocks.interval;
+        double const impulse = scaled ? interval.conformal : physical;
+        double const weight = scaled ? impulse / interval.supercomoving : 1.;
+        double const old = binding_;
         particleKick(0.5 * physical);
         auto mid = std::move(phi_);
-        solve(physical);
+        solve(physical, {}, weight);
+        if (scaled) {
+            // Delta(E_s + a W) = heat_s + integral W da, W = <rho_s phi_0>/2.
+            frameScale_ = interval.end.a;
+            expansionWork_ += (weight - clocks.startScale) * old + (frameScale_ - weight) * binding_;
+        }
         particleKick(-0.5 * physical);
         forPatches(mesh_.size(), [&](size_t p) {
             if (mesh_.owns(p)) {
-                kick(p, mesh_.state(p), 0.5 * physical, false);
+                kick(p, mesh_.state(p), 0.5 * impulse, false);
                 for (size_t i = 0; i < mid[p].size(); ++i) {
-                    mid[p][i] = 0.5 * (mid[p][i] + phi_[p][i]);
+                    mid[p][i] = (0.5 * weight) * (mid[p][i] + phi_[p][i]);
                 }
             }
         });
         mesh_.exchangeGravityPotential(mid);
+        if constexpr (Mesh::isHelmholtz)
+            mesh_.outflowPotential(mid);
         mesh_.visitMassFluxes([&](Cell l, Cell r, double dl, double dr) {
-            // Subtract div(M phi_face) and phi_mid delta rho together.
-            // Both sides receive half the signed potential drop, in
-            // their own volumes. A fine mortar replaces the coarse flux.
-            double const drop = 0.5 * (mid[l.patch][l.index] - mid[r.patch][r.index]);
+            // Both sides see the same mass transfer, scaled by their
+            // own volumes. A fine mortar replaces the coarse flux.
+            double const difference = mid[l.patch][l.index] - mid[r.patch][r.index];
+            if constexpr (Mesh::isHelmholtz) {
+                if (mesh_.spatialIndex().topology().physical[0]) {
+                    // At a stellar surface a half share can charge the
+                    // atmosphere more than its entire internal energy.
+                    // Split the same integrated work by adjacent density,
+                    // equivalent to moving Phi_face toward the tenuous side.
+                    double const a = mesh_.state(l.patch)[3][0][l.index];
+                    double const b = mesh_.state(r.patch)[3][0][r.index];
+                    double const scale = difference / (a + b);
+                    work_[l.patch][l.index] += dl * (scale * a);
+                    work_[r.patch][r.index] += dr * (scale * b);
+                    return;
+                }
+            }
+            double const drop = 0.5 * difference;
             if (mesh_.owns(l.patch)) {
                 work_[l.patch][l.index] += dl * drop;
             }

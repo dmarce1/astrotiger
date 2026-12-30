@@ -89,7 +89,7 @@ void storeRow(std::vector<double> &rows, std::size_t j, std::array<long double, 
 // energy anywhere in the polynomial. Bound the fluctuations in the
 // mean-velocity frame so a uniform boost does not consume the reserve.
 // Each product of Legendre polynomials has absolute value at most one.
-inline double reserve(auto const &u, size_t i) {
+inline double reserve(auto const &u, size_t i, bool limitNodes = false) {
     double const rho = u[3][0][i];
     if (!(rho > 0)) {
         return 0;
@@ -102,6 +102,14 @@ inline double reserve(auto const &u, size_t i) {
     }
     double lower = rho;
     double thermal = u[4][0][i] - 0.5 * rho * speed2;
+    if (limitNodes) {
+        // A strong stellar surface jump can give a negative polynomial
+        // lower bound even when the cell mean can cover the debit. Keep
+        // at least half the mean internal energy. This is only a transfer
+        // budget: limitGravityWork must still recover the actual EOS mean
+        // and limit inadmissible gas and species modes together below.
+        return std::max(0., 0.5 * thermal - 32 * std::numeric_limits<double>::epsilon() * u[4][0][i]);
+    }
     for (size_t m = 1; m < u[3].size(); ++m) {
         double const r = u[3][m][i];
         lower -= std::abs(r);
@@ -131,6 +139,11 @@ inline double reserve(auto const &u, size_t i) {
 template <typename Mesh>
 void apply(Mesh &mesh, std::vector<std::vector<double>> &work) {
     using Field = std::vector<std::vector<double>>;
+    bool const limitNodes = [&] {
+        if constexpr (requires { mesh.lastOutflowJz(); mesh.limitGravityWork(0); })
+            return !mesh.partitioned() && mesh.spatialIndex().topology().physical[0];
+        return false;
+    }();
     Field balance, share;
     std::vector<unsigned char> status(mesh.size());
     bool moved = true;
@@ -152,7 +165,7 @@ void apply(Mesh &mesh, std::vector<std::vector<double>> &work) {
                 }
                 // Compare representable energies so the last rounding of
                 // several face transfers cannot create a spurious request.
-                if (delta < 0 && next < energy - reserve(u, i)) {
+                if (delta < 0 && next < energy - reserve(u, i, limitNodes)) {
                     status[p] = 1;
                 }
             }
@@ -188,7 +201,7 @@ void apply(Mesh &mesh, std::vector<std::vector<double>> &work) {
             balance[p].resize(work[p].size());
             share[p].assign(work[p].size(), 0.);
             for (std::size_t i = 0; i < work[p].size(); ++i) {
-                balance[p][i] = volume * (reserve(u, i) + work[p][i]);
+                balance[p][i] = volume * (reserve(u, i, limitNodes) + work[p][i]);
             }
         });
         mesh.exchangeGravityPotential(balance);

@@ -1,0 +1,148 @@
+
+\section{Magnetospheres and Particle Acceleration}\label{sec:magnetospheres}
+The force-free calculations determine electromagnetic fields and currents with negligible matter inertia.
+They do not determine how many particles carry the current or how the two signs share the energy.
+A separate calculation resolves the parallel electric field in a prescribed magnetic tube.
+The radiation operators use specified particle or photon distributions.
+The following tests distinguish these three physical problems.
+
+\subsection{Force-free Electrodynamics}\label{sec:ffefields}
+\runin{Stationary spacetime}
+Set $G=c=1$ and divide the Gaussian fields by $\sqrt{4\pi}$.
+Let $\vect D$ and $\vect B$ denote the electric and magnetic fields measured by Eulerian observers. Here $\vect D$ is unrelated to the conserved mass density.
+For lapse $\alpha$, shift $\vect\beta$ and a stationary spatial metric, the combinations entering the curls are
+$\vect{\mathcal E}=\alpha\vect D+\vect\beta\times\vect B$ and
+$\vect{\mathcal H}=\alpha\vect B-\vect\beta\times\vect D$.
+The \surveycode{include/ffe_gr.hpp}{three-dimensional solver} uses the equations of \citet{komff},
+\begin{equation}\label{eq:stationaryffe}
+ \partial_t\vect B=-\nabla\times\vect{\mathcal E},\qquad
+ \partial_t\vect D=\nabla\times\vect{\mathcal H}-\vect J_{\rm tr},\qquad
+ \rho_e=\nabla\cdot\vect D,
+\end{equation}
+\begin{equation}\label{eq:ffecurrent}
+ \vect J_{\rm tr}=
+ \frac{\rho_e\,\vect{\mathcal E}\times\vect B+
+ [\vect B\cdot(\nabla\times\vect{\mathcal H})
+ -\vect D\cdot(\nabla\times\vect{\mathcal E})]\vect B}{B^2}.
+\end{equation}
+The spatial derivatives include the metric factors. The transport current already includes the shift contribution $-\rho_e\vect\beta$.
+Dotting Equation~\eqref{eq:stationaryffe} with the opposite fields shows that the parallel current preserves $\vect D\cdot\vect B=0$ in the continuum.
+At extreme nonzero values of $B^2$ the \surveycode{include/ffe.hpp}{current evaluation} rescales both fields by the same power of two with $\rho_e$ and the curls held fixed.
+Numerator and denominator then scale quadratically. At a magnetic null the code sets the current to zero.
+
+\runin{Admissibility and conducting surfaces}
+After an exterior stage of SSPRK(3,3), the solver removes the component of $\vect D$ parallel to $\vect B$, then limits the remaining field to $D_\perp^2\le(1-10^{-10})B^2$.
+The electric field vanishes at nulls after this repair. Changes in $\vect D$ also change the inferred charge.
+The energy removed by these operations enters the numerical balance separately. It gives no physical reconnection rate.
+
+The flat axisymmetric solver ramps the conductor up from rest and differences the perturbation about a static, curl-free magnetic seed.
+It uses collocated fields, centered second-order differences in the interior and first-order one-sided derivatives at the radial boundaries.
+An incoming-wave penalty on the electric field allows some reflection.
+The oblique solver instead starts at constant angular velocity on a sphere or on the surface of a prescribed rotating star.
+A discrete curl of the dipole potential initializes $\sqrt{\gamma}B^i$.
+Corotation fixes the tangential electric field at the conductor, and Faraday's law transports the normal magnetic flux. The electromagnetic torque does not update the spin.
+
+\runin{Wind and dipole checks}
+For monopole strength $q=B_pR_*^2$ and angular velocity $\omega$ evaluated at $t-(r-R_*)$, the \surveycode{tests/test_ffe.cpp}{flat wind test} has
+\begin{equation}\label{eq:ffewind}
+ B_r=\frac q{r^2},\qquad D_\theta=B_\phi=-\frac{q\omega\sin\theta}{r},
+ \qquad L=\frac{8\pi}{3}q^2\omega^2 .
+\end{equation}
+At $t=1.5$ and $\theta=3\pi/8$ the mean absolute errors in $rD_\theta$ and $rB_\phi$ together were $3.15648\times10^{-3}$, $7.87357\times10^{-4}$ and $1.91569\times10^{-4}$ on 32, 64 and 128 radial intervals.
+In a separate steady wind test, 81 radial nodes missed the $10^{-9}$ projection-loss target. At 161 nodes the loss fell to $1.78557\times10^{-10}$.
+
+In the \surveycode{FFE.md}{rotating-star tests} with $\Omega=0.01509$, a $60^\circ$ dipole on a $19\times10\times12$ grid had a surface harmonic phase error of $4.22\times10^{-13}$~rad at $t=12$.
+A separate $45^\circ$ run on a $33\times12\times16$ grid completed one rotation with 1,924,538 magnetic dominance corrections.
+Repairs removed 1.95\% of the initial Killing energy. The signed energy residual after accounting for those losses was $-1.06\%$.
+The initial transient and numerical losses prevent a test of the steady inclination dependence measured by \citet{spitff}.
+
+\subsection{An Open Polar-cap Accelerator}\label{sec:gap}
+\runin{Charge transport}
+In a region with too few charges to screen the parallel electric field, the force-free projection would remove the accelerating field.
+The \surveycode{src/polar_cap_gap.cpp}{tube model} instead evolves this field with a prescribed current, following the one-dimensional form of Amp\`ere's law in \citet{gapcurrent}.
+Use Gaussian cgs units, proper distance $s$, static lapse $\alpha$ and tube area $A$.
+The signed current $I=\alpha A j_{\rm req}$ is spatially constant during each step.
+Let $\mathcal D_f=A_f E_{\parallel f}/(4\pi)$ denote the electric flux divided by $4\pi$, $Q_i$ the nodal charge and $Q_{c,i}$ its prescribed corotation value.
+For integrated charge $\Phi_f$ crossing face $f$,
+\begin{equation}\label{eq:gapgauss}
+ \mathcal D_{i+1}-\mathcal D_i=Q_i-Q_{c,i},\qquad
+ \Delta Q_i=\Phi_i-\Phi_{i+1},\qquad
+ \Delta\mathcal D_f=I\Delta t-\Phi_f .
+\end{equation}
+An orbit piece deposits its packet charge times the signed fraction of a link traversed. The physical ends count the actual charge supplied or lost.
+Taking the difference of the two adjacent field updates recovers the charge update. Thus a single initial Gauss solve suffices.
+
+\runin{Orbit-integrated work}
+For parallel and transverse momenta $u,w$ in units of $m_e c$, $\gamma=\sqrt{1+u^2+w^2}$.
+On one orbit piece of duration $\delta t$, set $F=\alpha_f E_{\parallel f}^{\rm mid}$, $g=\partial_s\alpha$, and let bars denote endpoint means.
+With charge $q$ per lepton,
+\begin{equation}\label{eq:gapmove}
+ \Delta u=\delta t\left(\frac{qF}{m_ec}-cg\bar\gamma\right),\qquad
+ \Delta s=c\,\delta t\,\bar\alpha\frac{\bar u}{\bar\gamma},\qquad
+ m_ec^2\Delta(\alpha\gamma)=qF\Delta s .
+\end{equation}
+The last identity follows from $\bar\gamma\Delta\gamma=\bar u\Delta u$ at fixed $w$ and a linear lapse.
+The solver splits paths at turns and nodes, iterating the midpoint field with the orbit currents.
+For link lengths $\ell_f$ the external current supplies work $I\Delta t\sum_f\alpha_f E_{\parallel f}^{\rm mid}\ell_f$.
+Supply, pair injection and cooling must be specified separately. Tubes with varying area require zero pitch.
+
+The \surveycode{docs/polar_cap_gap.md}{eight-link example} reversed voltage between 53.37 and 55.04~ps with an absolute total-energy residual of at most $1.10\times10^{-9}$~erg.
+In homogeneous screening, increasing the step count from 8 to 64 lowered the two-component error in positron momentum and normalized field from $1.973\times10^{-3}$ to $3.110\times10^{-5}$.
+These tests prescribe the driving current. They leave the discharge of a global magnetosphere undetermined.
+
+\subsection{Kinetic Emission and Magnetic Conversion}\label{sec:kineticlight}
+\runin{Photon absorption}
+A \surveycode{docs/kinetic_magnetic_pairs.md}{local kinetic source} follows a photon in a magnetic field in a frame with vanishing electric field.
+This approximation cannot describe conversion inside an unscreened accelerator without further assumptions.
+Write $b=B/B_Q$ with $B_Q\simeq4.414\times10^{13}$~G and $w=\epsilon\sin\theta$, where $\epsilon$ is the photon energy in electron rest units and $\theta$ the angle to the field.
+For Landau levels $j\ge k$, define $m_j=\sqrt{1+2jb}$ and $t_\pm=m_j\pm m_k$.
+In the frame with zero parallel photon momentum, energy conservation and the two mass shells give \citep{baierfield}
+\begin{equation}\label{eq:levelpair}
+ E'_j=\frac w2+\frac{(j-k)b}{w},\qquad E'_k=w-E'_j,\qquad
+ p'_j=-p'_k=\pm\frac{\sqrt{(w^2-t_+^2)(w^2-t_-^2)}}{2w}.
+\end{equation}
+Boosting back gives $p_{\parallel j}=(p'_j+E'_j\cos\theta)/\sin\theta$ and $p_{\perp j}=\sqrt{2jb}$ in units of $m_ec$.
+The polarized rate sums include both charge assignments for unequal levels.
+The lowest parallel and perpendicular thresholds in $w$ are 2 and $1+\sqrt{1+2b}$, respectively.
+
+Within a ray segment $B$ is constant and $\sin\theta$ varies linearly.
+Changing variables to $\sqrt{w-t_+}$ removes the threshold singularity for eight-point Gaussian quadrature.
+The ray converts where $\int\kappa\,\dif{\ell}=-\ln U$ for a uniform deviate $U$ and attenuation coefficient $\kappa$.
+The relative local rates determine the channel. The implementation treats $0<b\le10$ and $w<1+\sqrt{1+26b}$, with levels through 12.
+Rates vanish numerically for $b\le0.002$. There is no extension to a continuum at higher energy.
+
+Only the first excited level has a prompt decay operator.
+For emission cosine $\mu$ in the frame of zero parallel lepton momentum, the fundamental transition releases $2b/[m_1(1+\xi)]$ with $\xi=\sqrt{1+2b\mu^2}/m_1$ \citep{baringdecay}.
+The field takes up transverse momentum without doing work.
+Both daughter distributions must admit nonnegative shell weights consistent with the energy and parallel momentum before either receives particles.
+For a ray ending 80\% of the way between the first two thresholds, the integrated optical depth was 0.806977590530 against 0.806977590576 from the ground-state integrand of \citet{medincascade}.
+In a curved field the relative depth error fell from $1.008\times10^{-4}$ to $3.941\times10^{-7}$ between 4 and 64 segments.
+
+\runin{Radiation reaction}
+A separate \surveycode{docs/curvature_synchrotron.md}{classical source} cools the two signs in Section~\ref{sec:pairflows}.
+Let $\bar\lambda_e$ be the reduced Compton wavelength, $\alpha_f$ the fine-structure constant, $R$ the curvature radius and $\phi$ the gyro phase.
+Define $d=\gamma^2\bar\lambda_e/R$ and $g=\gamma b s$.
+For pure curvature radiation use the trajectory radius and $g=0$. For synchrotron emission use $d=0$ and the pitch sine for $s$.
+For motion about a curved drift trajectory, $s$ is the transverse speed relative to the drift in units of $c$.
+The code averages one spectrum over phase \citep{kelnercurve},
+\begin{equation}\label{eq:kinpower}
+ \chi^2=(d-g)^2+4dg\sin^2(\phi/2),\qquad
+ \epsilon_c=\tfrac32\gamma\chi,\qquad L=\frac{2\alpha_f c}{3\bar\lambda_e}\chi^2 .
+\end{equation}
+Here $L$ is the positive power in electron rest energies per second.
+The phase average replaces $\chi^2$ by $d^2+g^2$ for the power, but the spectral shape also depends on $\epsilon_c$.
+At fixed phase, for $x=\epsilon/\epsilon_c$, the energy and number spectra per unit $x$ are $LAF(x)$ and $LAF(x)/(\epsilon_c x)$ with $A=9\sqrt3/(8\pi)$ and $F(x)=x\int_x^\infty K_{5/3}(t)\,\dif t$.
+The source requires $\gamma\ge10$, $d+g\le0.01$ and $\gamma s\ge10$ for nonzero gyration.
+For mixed motion it also limits the drift speed and transverse speed in units of $c$ and the largest fractional loss over a gyroperiod to 0.1 each.
+
+The backward Euler sweep visits shells from high to low energy.
+For a vector $\vect M_k^*$ of number and angular moments including inflow from higher shells, the transfer is
+\begin{equation}\label{eq:kincool}
+ z_k=\frac{\Delta t\langle L_k\rangle}{\gamma_k-\gamma_{k-1}},
+ \qquad \Delta\vect M_{k\to k-1}=\frac{z_k}{1+z_k}\vect M_k^* .
+\end{equation}
+The lowest supported shell stops radiating.
+The energy balance counts photons outside both group edges. The external support receives the difference between lost particle momentum and the momentum of photons emitted along the tangent.
+In the synchrotron test, lowering the bottom node from $\gamma_0/2$ to $\gamma_0/4$ for initial Lorentz factor $\gamma_0$ reduced the coarse photon count deficit from $9.22\times10^{-10}$ to $2.22\times10^{-16}$.
+Refining the shell spacing and increasing the step count from 16 to 128 lowered the mean Lorentz factor error from $3.73\times10^{-4}$ to $4.77\times10^{-5}$.
+An injection test in a four-link tube gave zero net charge and $8.25\,m_ec^2$ for a converted packet of weight three and $\epsilon=2.75$. The test ended at injection. These CPU components require an explicit choice of incident rays and particle sources. The kinetic and thermal prescriptions for magnetic conversion must use disjoint photon populations.

@@ -346,7 +346,12 @@ namespace detail {
                 first += n;
             }
         }
-        if constexpr (!writing) validateLayout(layout, mesh.baseWidth(), mesh.maxLevel());
+        if constexpr (!writing) {
+            Topology<D> topology{};
+            if constexpr (requires { mesh.lastOutflowJz(); })
+                topology = mesh.spatialIndex().topology();
+            validateLayout(layout, mesh.baseWidth(), mesh.maxLevel(), topology);
+        }
         // Concatenate row-major patches in table order along the cell axis.
         // Each hyperslab is one contiguous mode of the destination patch.
         hsize_t total = 0;
@@ -411,7 +416,9 @@ namespace detail {
                 scaled = mesh.scale().enabled();
             }
             auto const& omega = mesh.omega();
-            if (gravity && (D != 3 || mhd || scaled || omega.rotating() ||
+            bool const expandingGravity = gravity && scaled;
+            if (gravity && (D != 3 || mhd || omega.rotating() ||
+                    (scaled && (gravity->particles || gravity->stream || !getOptions().abel.hydro)) ||
                     requires { requires State::kSRHD; } ||
                     (requires { requires State::kHelmholtz; } && (gravity->particles || gravity->stream)) ||
                     !(gravity->length > 0 && std::isfinite(gravity->length) &&
@@ -437,14 +444,17 @@ namespace detail {
             bool const stellar = gravity && gravity->stars;
             if (stellar && !mixed)
                 throw std::invalid_argument("Star formation requires a mixed checkpoint");
-            int const format = attribute(key,
+            // Version 14 combines the gas-only gravity and scale metadata.
+            int const format = attribute(key, expandingGravity ? 14 :
                 stellar ? 12 : advected ? 11 : profile ? 10 : coupled ? 9 : gravity ? (mixed ? 8 : 6) : mhd ? 4 :
                 scaled ? (omega.rotating() ? 7 : 5) : omega.rotating() ? 3 : 2);
             if ((format == 12) != stellar || (!writing && !stellar && (file.attrExists("star_count") ||
                     file.attrExists("star_reference_density") || file.nameExists("star_births"))))
                 throw std::runtime_error("Incompatible AMR star formation in " + path);
             // The gas and particle tables themselves retain the version 8 layout.
-            int const version = stellar ? 8 : format;
+            if ((format == 14) != expandingGravity)
+                throw std::runtime_error("Incompatible expanding gravity in " + path);
+            int const version = expandingGravity ? 6 : stellar ? 8 : format;
             if ((version == 11) != advected || (version == 10) != (profile && !advected))
                 throw std::runtime_error("Incompatible AMR profile checkpoint in " + path);
             if ((version == 9) != coupled || (!writing && !coupled &&
@@ -473,7 +483,7 @@ namespace detail {
                 }
                 if (version != 4)
                     forbid("mhd_ct", "magnetic_diffusivity");
-                if (version != 5 && version != 7)
+                if (version != 5 && version != 7 && !expandingGravity)
                     forbid("scale_initial", "scale_rate", "hubble_constant", "omega_radiation",
                         "omega_matter", "omega_curvature", "omega_lambda", "contracting",
                         "scale_factor", "scale_derivative");
@@ -497,7 +507,7 @@ namespace detail {
             }
             if ((version == 4) != mhd)
                 throw std::runtime_error("Incompatible AMR fluid model in " + path);
-            if ((version == 5 || version == 7) != scaled)
+            if ((version == 5 || version == 7 || expandingGravity) != scaled)
                 throw std::runtime_error("Incompatible AMR grid scale in " + path);
             if (version >= 2 && version <= 11) {
                 require("dimensions", D);
@@ -528,6 +538,11 @@ namespace detail {
                     require("omega_lambda", scale.omegaLambda);
                     require("contracting", int(scale.contracting));
                 }
+            }
+            if constexpr (requires { mesh.lastOutflowJz(); }) {
+                bool const diode = mesh.spatialIndex().topology().physical[0];
+                if (diode || (!writing && file.attrExists("diode")))
+                    require("diode", int(diode));
             }
             require("base_width", mesh.baseWidth());
             require("max_level", mesh.maxLevel());

@@ -2,10 +2,12 @@
 // smearing or source limiter. Follow the subsonic branch only, terminating
 // before the sonic point. Kushnir (2019), equations (1) and (4).
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <iomanip>
 #include <iostream>
 #include <stdexcept>
+#include <string_view>
 
 #include <helmholtz/eos.hpp>
 
@@ -19,6 +21,10 @@ struct State {
     double q = 0;
     double distance = 0;
     nuclear::Fractions x;
+};
+
+struct LostBranch : std::runtime_error {
+    LostBranch() : std::runtime_error("Lost the strong branch of the reactive Hugoniot") {}
 };
 
 struct Wave {
@@ -58,9 +64,30 @@ struct Wave {
             if (!(a.y > 0 && a.y < 1))
                 break;
         }
-        throw std::runtime_error("Lost the strong branch of the reactive Hugoniot");
+        throw LostBranch{};
     }
 };
+
+// One accepted interval advances the physical clock as well as the network.
+bool advance(Wave const &wave, nuclear::Network const &net, State const &a, State &next,
+    double tolerance, double &dt, double &error) {
+    next = a;
+    auto const change = net.burn(wave.rho0 / a.y, a.temperature, dt, next.x);
+    double moved = 0;
+    for (std::size_t j = 0; j < next.x.size(); ++j)
+        moved += std::abs(a.x[j] - next.x[j]);
+    // Reject and shorten the actual travel interval, never the reaction
+    // clock alone. Rerun the burn from the last accepted composition.
+    error = std::max(0.5 * moved, std::abs(change.specificHeatRelease) / 1.e18);
+    if (error > tolerance) {
+        dt *= 0.5;
+        return false;
+    }
+    next.q += change.specificHeatRelease;
+    wave.recover(next);
+    next.distance += 0.5 * wave.speed * (a.y + next.y) * dt;
+    return true;
+}
 
 struct Crossing {
     double distance, heat;
@@ -78,21 +105,10 @@ Crossing structure(bool carbon, double rho0, double speed, double tolerance) {
     double dt = carbon ? 1.e-11 : 1.e-8;
     double target = carbon ? 0.05 : 0.9;
     for (int step = 0; step < 20000; ++step) {
-        State next = a;
-        auto const change = net.burn(rho0 / a.y, a.temperature, dt, next.x);
-        double moved = 0;
-        for (std::size_t j = 0; j < next.x.size(); ++j)
-            moved += std::abs(a.x[j] - next.x[j]);
-        // Reject and shorten the actual travel interval, never the reaction
-        // clock alone. Rerun the burn from the last accepted composition.
-        double const error = std::max(0.5 * moved, std::abs(change.specificHeatRelease) / 1.e18);
-        if (error > tolerance) {
-            dt *= 0.5;
+        State next;
+        double error;
+        if (!advance(wave, net, a, next, tolerance, dt, error))
             continue;
-        }
-        next.q += change.specificHeatRelease;
-        wave.recover(next);
-        next.distance += 0.5 * wave.speed * (a.y + next.y) * dt;
         if (next.x[slot] <= target) {
             double const weight = (a.x[slot] - target) / (a.x[slot] - next.x[slot]);
             Crossing const z{std::lerp(a.distance, next.distance, weight),
@@ -121,10 +137,75 @@ void converge(bool carbon, double rho, double speed) {
         throw std::runtime_error("Reaction structure not converged to 5 percent");
 }
 
+double number(std::string_view text) {
+    double value;
+    auto const end = text.data() + text.size();
+    auto const [ptr, error] = std::from_chars(text.data(), end, value);
+    if (ptr != end || error != std::errc{} || !(value > 0 && std::isfinite(value)))
+        throw std::invalid_argument("Expected a finite positive number");
+    return value;
+}
+
+// Use the measured local speed, never the asymptotic CJ speed, when
+// testing the corresponding finite-age reaction structure.
+void compare(std::string_view fuel, double speed, double age, double tolerance) {
+    using namespace detonation;
+    if ((fuel != "he" && fuel != "co" && fuel != "mix") || tolerance > 0.01)
+        throw std::invalid_argument("Invalid fuel or integration tolerance");
+    Problem const p{fuel == "co" ? Fuel::carbonOxygen :
+        (fuel == "he" ? Fuel::helium : Fuel::polluted), Start::slab, 1., 8};
+    State a;
+    a.x = p.mixture();
+    Wave const wave(p.density(), speed, a.x);
+    wave.recover(a);
+    auto const slot = p.carbon() ? isotope(6, 12) : isotope(2, 4);
+    nuclear::Network const net;
+    auto parcel = a.x;
+    auto const zone = net.burn(wave.rho0 / a.y, a.temperature, age, parcel);
+    std::cout << "zone network=" << nuclear::name << " fuel=" << fuel
+              << " D_input=" << speed << " age=" << age << " rho=" << wave.rho0 / a.y
+              << " T=" << a.temperature << " X=" << parcel[slot]
+              << " q=" << zone.specificHeatRelease << '\n';
+    double time = 0, dt = p.carbon() ? 1.e-11 : 1.e-8;
+    for (int step = 0; step < 20000 && time < age; ++step) {
+        dt = std::min(dt, age - time);
+        if (!(time + dt > time))
+            throw std::runtime_error("Reaction clock stalled");
+        State next;
+        double error;
+        try {
+            if (!advance(wave, net, a, next, tolerance, dt, error))
+                continue;
+        } catch (LostBranch const &) {
+            // This is a truncated conditional trajectory, never a match at
+            // the requested age or evidence that the free wave quenched.
+            std::cout << "truncated network=" << nuclear::name << " fuel=" << fuel
+                      << " D_input=" << speed << " age=" << time << " max_change=" << tolerance
+                      << " x_cm=" << a.distance << " X=" << a.x[slot] << " q=" << a.q << '\n';
+            return;
+        }
+        time += dt;
+        if (error < 0.4 * tolerance)
+            dt *= 1.5;
+        a = next;
+    }
+    if (time < age)
+        throw std::runtime_error("Requested reaction age not reached");
+    std::cout << "profile network=" << nuclear::name << " fuel=" << fuel
+              << " D_input=" << speed << " age=" << time << " max_change=" << tolerance
+              << " x_cm=" << a.distance << " X=" << a.x[slot] << " q=" << a.q << '\n';
+}
+
 }    // namespace
 
-int main() try {
+int main(int argc, char **argv) try {
     std::cout << std::setprecision(12);
+    if (argc == 5) {
+        compare(argv[1], number(argv[2]), number(argv[3]), number(argv[4]));
+        return 0;
+    }
+    if (argc != 1)
+        throw std::invalid_argument("steady [co|he|mix D_cm_s age_s max_change]");
     converge(true, 1.e7, 1.157e9);     // Kushnir §5.1.1
     converge(false, 1.e7, 1.432e9);    // §5.2.1
     converge(false, 1.e6, 1.5342e9);   // slab density, published CJ speed (Table 8)
