@@ -424,8 +424,21 @@ void HydroImpl<I, D, Model>::attempt(
             // ticks only newly active patches can overwrite predictors.
             if (weno && tick)
                 exchangeTraces(start, Trace::state);
+            // ADER normally needs only the remote predictor. Refresh just
+            // the incident means after split sources and tau synchronization.
+            // WENO already published those means for reconstruction.
+            if (partition_ && !weno)
+                partition_->template halos<distributed::HaloStencil::interfaces>(
+                    start, layout_, Grid::kFieldCount, 0, [&](Cell c, bool, auto const &transfer) {
+                        for (auto &field : grids_[c.patch].np1State_)
+                            transfer(field[0][c.index]);
+                    });
             checkedPhase([&] {
                 OCTOII_APEX_PHASE(predictTime, "hydro.ader.predict");
+#ifdef OCTOII_CUDA
+                if (!batch || distributedGpu)
+#endif
+                    detectShocks(initial);
                 if (weno && tick)
                     limit(0, initial);
 #ifdef OCTOII_CUDA
@@ -469,6 +482,7 @@ void HydroImpl<I, D, Model>::attempt(
                 if (!overlap && drift) interiors();
 #ifdef OCTOII_CUDA
                 if (batch) {
+                    if (distributedGpu) batch->shockNormals(grids_);
                     batch->importMixture(grids_, composition, -1);
                     if (distributedGpu)
                         batch->correct(grids_, target, [](Grid &grid) -> auto & {
@@ -589,6 +603,12 @@ void HydroImpl<I, D, Model>::attempt(
                 };
 #endif
                 checkedPhase([&] {
+                    if constexpr (hasTracer) {
+#ifdef OCTOII_CUDA
+                        if (!batch || distributedGpu)
+#endif
+                            detectShocks(stage);
+                    }
 #ifdef OCTOII_CUDA
                     if constexpr (supportsBatch) {
                         preparePartition(start, finish);
@@ -693,6 +713,7 @@ void HydroImpl<I, D, Model>::attempt(
                     if (batch) {
                         if constexpr (supportsBatch) {
                             if (distributedGpu) {
+                                if constexpr (hasTracer) batch->shockNormals(grids_);
                                 batch->importMixture(grids_, composition, s);
                                 if (limitedStage)
                                     batch->applyLimited(grids_, increment, s, active);

@@ -310,7 +310,7 @@ static void evolvePatches(Run const &run, std::string const &base) {
 }
 
 #ifdef OCTOII_HELMHOLTZ
-static void runHelmholtz(Run const &run) {
+void reportHelmholtz() {
     auto const &h = getOptions().hydro;
     if (h.localPlasma()) {
         std::printf("hydro.eos=helmholtz composition=local hydro.densityUnit=%.12g "
@@ -328,6 +328,8 @@ static void runHelmholtz(Run const &run) {
         std::printf("hydro.sahaOxygenIons=true\n");
     if (h.sahaFormylIons)
         std::printf("hydro.sahaFormylIons=true\n");
+    if (h.sahaMethylene)
+        std::printf("hydro.sahaMethylene=true\n");
     if (h.sahaCarbonHydrides)
         std::printf("hydro.sahaCarbonHydrides=true\n");
     if (h.sahaIsoformylIons)
@@ -363,6 +365,10 @@ static void runHelmholtz(Run const &run) {
         std::printf("burn.network=%s burn.timeUnit=%.17g burn.maxEnergyFraction=%.17g\n",
             nuclear::hydroNetwork(), burn.timeUnit, burn.maxEnergyFraction);
 #endif
+}
+
+static void runHelmholtz(Run const &run) {
+    reportHelmholtz();
     std::string const base = "helmholtz_" + std::string(run.name);
     if (run.name == "sod_3d" || run.name == "sedov_3d") {
         return evolvePatches<amr::HydroImpl<amr::Hydro::RK, 3, HelmholtzState>>(

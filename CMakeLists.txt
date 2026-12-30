@@ -66,7 +66,7 @@ if(NOT DEFINED CMAKE_CUDA_STANDARD)
   set(CMAKE_CUDA_STANDARD 20)
 endif()
 find_package(HPX CONFIG REQUIRED PATHS "$ENV{HOME}/local/hpx/${CMAKE_BUILD_TYPE}")
-option(OCTOII_WITH_APEX "Instrument AMR phases using the HPX APEX backend" OFF)
+option(OCTOII_WITH_APEX "Instrument solver and I/O phases using the HPX APEX backend" OFF)
 if(OCTOII_WITH_APEX AND NOT HPX_WITH_APEX)
   message(FATAL_ERROR "OCTOII_WITH_APEX requires an HPX installation built with HPX_WITH_APEX=ON")
 endif()
@@ -305,7 +305,7 @@ add_library(fo_ccz4 STATIC src/fo_ccz4.cpp src/fo_ccz4_run.cpp
   src/kerr_schild.cpp src/kerr_schild_run.cpp
   src/schwarzschild_puncture.cpp src/schwarzschild_puncture_run.cpp
   src/valencia.cpp src/valencia_coupled.cpp src/valencia_run.cpp
-  src/valencia_atmosphere.cpp src/bsk24.cpp src/tov.cpp src/tov_run.cpp
+  src/valencia_atmosphere.cpp src/bsk24.cpp src/tov.cpp src/rotating_star.cpp src/tov_run.cpp
   src/grmhd.cpp src/grmhd_coupled.cpp)
 target_link_libraries(fo_ccz4 PUBLIC dg_transforms)
 include(src/grrad.cmake)
@@ -335,8 +335,14 @@ target_compile_options(dg_constants_benchmark PRIVATE -ffunction-sections -fdata
 add_library(amr_parallel STATIC src/amr_parallel.cpp src/amr_collectives.cpp src/amr_poisson.cpp)
 target_link_libraries(amr_parallel PUBLIC dg_transforms HPX::hpx)
 if(OCTOII_WITH_APEX)
-  target_sources(amr_parallel PRIVATE src/amr_apex.cpp)
-  target_compile_definitions(amr_parallel PUBLIC OCTOII_WITH_APEX)
+  add_library(octoII_apex STATIC src/amr_apex.cpp)
+  target_link_libraries(octoII_apex PRIVATE HPX::hpx)
+  target_compile_definitions(octoII_apex PUBLIC OCTOII_WITH_APEX)
+  target_compile_options(octoII_apex PRIVATE ${CXX_FLAGS}
+    $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+  target_link_options(octoII_apex INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
+  target_link_libraries(amr_parallel PUBLIC octoII_apex)
+  target_link_libraries(grid_io INTERFACE octoII_apex)
 endif()
 target_compile_options(amr_parallel PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
@@ -417,10 +423,14 @@ if(BUILD_TESTING)
   add_executable(compare_patch_fields benchmark/compare_patch_fields.cpp)
   target_link_libraries(compare_patch_fields PRIVATE HDF5::HDF5)
   set(OCTOII_AMR_LAUNCHER "" CACHE STRING "Optional two-locality HPX launcher, e.g. mpiexec -n 2")
-  if(OCTOII_WITH_APEX)
+  # Keep the same numerical workload available for an uninstrumented comparison.
+  add_executable(check_amr_apex tests/check_amr_apex.cpp tests/check_apex_physics.cpp
+    src/amr_radiation_hydro.cpp src/radiation.cpp src/constants.cpp src/random.cpp)
+  target_link_libraries(check_amr_apex PRIVATE amr_hydro dark_matter ${OCTOII_STACKTRACE_LIBRARY})
+  if(NOT OCTOII_WITH_APEX)
+    set_target_properties(check_amr_apex PROPERTIES EXCLUDE_FROM_ALL TRUE)
+  else()
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
-    add_executable(check_amr_apex tests/check_amr_apex.cpp)
-    target_link_libraries(check_amr_apex PRIVATE amr_hydro dark_matter ${OCTOII_STACKTRACE_LIBRARY})
     add_test(NAME Amr.Apex COMMAND ${Python3_EXECUTABLE} -B
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_amr_apex.py $<TARGET_FILE:check_amr_apex>)
     set_tests_properties(Amr.Apex PROPERTIES TIMEOUT 120)
@@ -687,6 +697,9 @@ endif()
 add_library(dark_matter STATIC src/dark_matter.cpp src/dark_matter_io.cpp
   src/lightcone.cpp src/lightcone_map.cpp)
 target_link_libraries(dark_matter PUBLIC gravity cosmology PRIVATE HDF5::HDF5)
+if(OCTOII_WITH_APEX)
+  target_link_libraries(dark_matter PUBLIC octoII_apex)
+endif()
 target_compile_options(dark_matter PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
 target_link_options(dark_matter INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
@@ -930,7 +943,7 @@ if(BUILD_TESTING)
     set_tests_properties(Problems.NuclearElement Problems.NuclearWrongProblem PROPERTIES WILL_FAIL TRUE)
     if(OCTOII_HELMHOLTZ)
       add_executable(nuclear_hydro_tests tests/test_nuclear_hydro.cpp)
-      target_link_libraries(nuclear_hydro_tests PRIVATE amr_hydro GTest::gtest_main
+      target_link_libraries(nuclear_hydro_tests PRIVATE amr_hydro dark_matter gravity GTest::gtest_main
         ${OCTOII_STACKTRACE_LIBRARY})
       add_test(NAME ReactingHydro.Split COMMAND nuclear_hydro_tests)
       set_tests_properties(ReactingHydro.Split PROPERTIES ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0")
@@ -938,6 +951,10 @@ if(BUILD_TESTING)
         -Ddriver=$<TARGET_FILE:octoII> -Dnetwork=${OCTOII_NUCLEAR_NETWORK}
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_nuclear_hydro.cmake)
       set_tests_properties(Problems.NuclearHydro PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+      add_test(NAME Problems.NuclearGravity COMMAND ${CMAKE_COMMAND}
+        -Ddriver=$<TARGET_FILE:octoII> -Dnetwork=${OCTOII_NUCLEAR_NETWORK}
+        -Dgravity=ON -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_nuclear_hydro.cmake)
+      set_tests_properties(Problems.NuclearGravity PROPERTIES ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0")
       problem_test(NuclearWrongEos --run.problem=sod --burn.hydro=true --hydro.eos=ideal)
       problem_test(NuclearWrongOrder --run.problem=sod --burn.hydro=true --hydro.composition=He-4,C-12)
       problem_test(NuclearBadClock --run.problem=sod --burn.hydro=true --burn.timeUnit=0)
@@ -990,6 +1007,16 @@ if(BUILD_TESTING)
     set_tests_properties(Problems.Tov_BSk24_${model} PROPERTIES
       PASS_REGULAR_EXPRESSION "${model}_tov steps=[1-9].*eos=bsk24 gamma_th=1.75")
   endforeach()
+  foreach(eos ideal bsk24)
+    problem_test(RotatingStar_${eos} --run.problem=grhd_rotating_star --hydro.eos=${eos}
+      --hydro.starOmega=0.015 --grid.cellsPerAxis=8 --grid.order=2 --run.finalTime=0.01)
+    set_tests_properties(Problems.RotatingStar_${eos} PROPERTIES
+      PASS_REGULAR_EXPRESSION "grhd_rotating_star steps=[1-9].*omega=0.015 .*balance=rotating")
+  endforeach()
+  problem_test(RotatingStar_InvalidSpin --run.problem=grhd_rotating_star --hydro.starOmega=1)
+  problem_test(RotatingStar_OptionScope --run.problem=grhd_tov --hydro.starOmega=0.01)
+  set_tests_properties(Problems.RotatingStar_InvalidSpin Problems.RotatingStar_OptionScope
+    PROPERTIES WILL_FAIL TRUE)
   problem_test(Tov_InvalidThermal --run.problem=grhd_tov --hydro.eos=bsk24 --hydro.gamma=2.1)
   problem_test(Tov_InvalidEos --run.problem=grhd_wave --hydro.eos=bsk24)
   set_tests_properties(Problems.Tov_InvalidThermal Problems.Tov_InvalidEos PROPERTIES WILL_FAIL TRUE)
@@ -1002,7 +1029,7 @@ if(BUILD_TESTING)
     tests/test_kerr_schild.cpp tests/test_kerr_schild_run.cpp
     tests/test_schwarzschild_puncture.cpp
     tests/test_fo_ccz4_box.cpp tests/test_bsk24.cpp tests/test_tov.cpp tests/test_tov_coupled.cpp
-    tests/test_grmhd.cpp tests/test_grmhd_wave.cpp tests/test_grmhd_coupled.cpp)
+    tests/test_rotating_star.cpp tests/test_grmhd.cpp tests/test_grmhd_wave.cpp tests/test_grmhd_coupled.cpp)
   target_link_libraries(fo_ccz4_tests PRIVATE fo_ccz4 GTest::gtest_main)
   gtest_discover_tests(fo_ccz4_tests)
   # Uniform Cartesian cases and oblique periodic MHD waves. Advance all
@@ -1136,6 +1163,11 @@ if(BUILD_TESTING)
   problem_test(DarkMatterBadWave --run.problem=dark_matter --run.mode=wave --initial.particleCount=7)
   problem_test(DarkMatterDistributedNeedsPeers --run.problem=dark_matter --amr.distributed=true)
   if(OCTOII_AMR_LAUNCHER)
+    add_test(NAME AmrDistributed.StarFormation COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_distributed_stars.py $<TARGET_FILE:octoII>
+      --compare $<TARGET_FILE:compare_patch_fields> --launcher "${OCTOII_AMR_LAUNCHER}")
+    set_tests_properties(AmrDistributed.StarFormation PROPERTIES PROCESSORS 2 TIMEOUT 360
+      ENVIRONMENT "APEX_DISABLE=1")
     set(dm_check_args --launcher "${OCTOII_AMR_LAUNCHER}")
     if(OCTOII_DISTRIBUTED_2LPT)
       list(APPEND dm_check_args --lpt)
@@ -2095,6 +2127,7 @@ if(BUILD_TESTING)
     tests/test_multigroup.cpp
     tests/test_grrad_spectrum_exchange.cpp
     tests/test_pairs.cpp
+    tests/test_magnetic_pair_production.cpp
     tests/test_planck.cpp
     src/multigroup.cpp
     src/planck.cpp

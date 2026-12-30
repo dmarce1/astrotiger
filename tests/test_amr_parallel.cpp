@@ -10,6 +10,7 @@
 #include <hpx/hpx_init.hpp>
 
 #include "amr_faces.hpp"
+#include "amr_gravity_work.hpp"
 #include "amr_hydro.hpp"
 #include "amr_hydro_vote.hpp"
 #include "amr_launch.hpp"
@@ -212,6 +213,24 @@ TEST(AmrParallel, JoinOnFailureAndReuse) {
         amr::forPatches(counts.size(), [&](size_t p) { ++counts[p]; });
         for (size_t p = 0; p < counts.size(); ++p) {
             EXPECT_EQ(counts[p].load(), 1 + int(p != 1));
+            counts[p] = 0;
+        }
+        auto const bounds = [&](bool fail) {
+            return amr::gravity_work::ForceLoop(counts.size()).maximum([&](size_t p, auto &peak) {
+                if (fail && p == 3) throw Retry{};
+                ++counts[p];
+                peak[0] = std::max(peak[0], double(p));
+                peak[1] = std::max(peak[1], double(counts.size() - p));
+                peak[2] = std::max(peak[2], fail ? 100. : double(p == 3));
+            });
+        };
+        EXPECT_THROW(bounds(true), Retry);
+        for (size_t p = 0; p < counts.size(); ++p) {
+            EXPECT_EQ(counts[p].load(), int(p != 3));
+        }
+        EXPECT_EQ(bounds(false), (std::array<double, 4>{66, 67, 1, 0}));
+        for (size_t p = 0; p < counts.size(); ++p) {
+            EXPECT_EQ(counts[p].load(), 1 + int(p != 3));
         }
         // With two workers 67 independent faces give two-face claims
         // and a short tail. Failing at the start of a claim must not drop

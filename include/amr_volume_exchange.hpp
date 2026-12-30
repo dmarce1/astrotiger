@@ -11,7 +11,9 @@
 #include <utility>
 #include <vector>
 
+#include "amr_fv_shocks.hpp"
 #include "euler_state.hpp"
+#include "gray_exchange_step.hpp"
 #include "m2_transport.hpp"
 #include "m3_transport.hpp"
 #include "m4_transport.hpp"
@@ -34,19 +36,17 @@ inline Gas fluid(State const& s) {
     return gas;
 }
 
+using radiation::detail::GrayStage;
+
 template <class U>
-void exchange(U& u, Gas& g, Setup const& p, Opacities opacity, double dt, double ratio) {
+void exchange(U& u, Gas& g, Setup const& p, Opacities opacity, GrayStage const& stage) {
     std::array<double, 4> gas{g[0], g[1], g[2], g[4]};
     if constexpr (std::is_same_v<U, M1>) {
         std::array<double, 4> v{u[1], u[2], u[3], u[0]};
-        solveImplicitRadiation(v, gas, g[3], p.mu, opacity, p.gamma, dt, &g[5], ratio);
+        radiation::detail::M1Step(g[3], opacity, stage).solve(v, gas, &g[5]);
         u = {v[3], v[0], v[1], v[2]};
-    } else if constexpr (std::is_same_v<U, M2>) {
-        radiation::solveImplicitM2(u, gas, g[3], p.mu, opacity, p.gamma, dt, &g[5], ratio, !p.radial);
-    } else if constexpr (std::is_same_v<U, M4>) {
-        radiation::solveImplicitM4(u, gas, g[3], p.mu, opacity, p.gamma, dt, &g[5], ratio, !p.radial);
     } else {
-        radiation::solveImplicitM3(u, gas, g[3], p.mu, opacity, p.gamma, dt, &g[5], ratio, !p.radial);
+        radiation::detail::MomentStep(g[3], opacity, stage).solve(u, gas, &g[5], !p.radial);
     }
     std::copy_n(gas.begin(), 3, g.begin());
     g[4] = gas[3];
@@ -67,6 +67,11 @@ class MovingGas {
     std::vector<Entry> columns_;
     std::vector<std::size_t> offset_;
     std::vector<Gas> state_, trial_, ghosts_;
+    amr::PatchShocks<3> shocks_;
+
+    std::size_t key(int p, int i, bool owned) const {
+        return offset_[p] + i + (owned ? 0 : state_.size());
+    }
 
     static bool same(auto const& a, auto const& b) {
         return std::memcmp(a.data(), b.data(), sizeof(double) * a.size()) == 0;
@@ -127,6 +132,22 @@ public:
         }
     }
 
+    void detectInterior(auto const &layout, amr::distributed::Partition<3> const *part) {
+        shocks_.interiors(state_.size() + ghosts_.size(), layout, part,
+            [&](amr::Cell c) { return key(c.patch, c.index, true); },
+            [&](amr::Cell c) -> Gas const & { return at(c.patch, c.index); });
+    }
+
+    void detectInterfaces(auto const &faces, amr::distributed::Partition<3> *part, bool veto) {
+        auto const owns = [&](int p) { return !part || part->owns(p); };
+        // Equal gas means skip the entire face solve below. No need to
+        // send flags for those faces, including replicated planar layers.
+        shocks_.interfaces(faces, part, [&](amr::Cell c) { return key(c.patch, c.index, owns(c.patch)); },
+            [&](amr::Cell c) -> Gas const & {
+                return (owns(c.patch) ? state_ : ghosts_)[offset_[c.patch] + c.index];
+            }, veto, true);
+    }
+
     bool validGhosts() const {
         return std::ranges::all_of(ghosts_, [&](auto const& g) { return valid(g); });
     }
@@ -138,7 +159,8 @@ public:
         auto const& a = (left ? state_ : ghosts_)[offset_[p] + i];
         auto const& b = (right ? state_ : ghosts_)[offset_[q] + j];
         if (a != b) {
-            auto const flux = solveRiemannProblem(a, b, axis);
+            auto const flux = solveRiemannProblem(a, b, axis,
+                shocks_.face(key(p, i, left != 0), key(q, j, right != 0), axis));
             if (left) {
                 auto const f = a.flux(axis);
                 auto& u = trial_[offset_[p] + i];
@@ -172,7 +194,7 @@ public:
     // The native uniform update reuses equal transverse solves. Here a
     // cache hit requires the same level, x and exact inputs in this trial.
     // The first solved cell remains in the trial buffers until the vote.
-    void apply(int p, std::size_t i, int key, U& u, double dt, double ratio) {
+    void apply(int p, std::size_t i, int key, U& u, GrayStage const& stage) {
         auto& entry = columns_[key];
         auto& g = trial_[offset_[p] + i];
         if (setup.material != Material::hydro) g = at(p, i);
@@ -184,7 +206,7 @@ public:
         entry.input = u;
         if (!valid(g)) throw std::domain_error("Invalid transported gas");
         entry.inputGas = g;
-        exchange(u, g, setup, setup.opacity(g[3]), dt, ratio);
+        exchange(u, g, setup, setup.opacity(g[3]), stage);
         if (!valid(g)) throw std::domain_error("Invalid gas after Cartesian radiation exchange");
         entry.result = &g;
         entry.solved = &u;

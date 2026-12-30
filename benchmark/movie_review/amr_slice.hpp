@@ -19,13 +19,13 @@ namespace movie {
 class Slice {
     int n;
     std::size_t plane;
-    std::vector<float> data;
+    std::vector<float> data, horizontal;
 
 public:
     explicit Slice(int width) : n(width), plane(std::size_t(n) * n), data(3 * plane) {}
 
     // z is in [0,1). Shared faces belong to the upper cell. The field callback
-    // returns two quantities computed from the same leaf's conserved state.
+    // returns two scalars and, for MHD, Bx from that same leaf mean.
     std::vector<std::size_t> write(auto const &grid, double z, double time,
         std::string const &path, auto const &fields) {
         constexpr int dimensions = std::remove_cvref_t<decltype(grid)>::dimensions;
@@ -33,6 +33,11 @@ public:
         static_assert(std::endian::native == std::endian::little);
         if (!(z >= 0 && z < 1) || grid.baseWidth() * amr::refinementPower(grid.maxLevel()) != n)
             throw std::invalid_argument("Slice geometry does not match the mesh");
+        using Values = decltype(fields(grid.state(std::size_t{}), 0));
+        static_assert(std::tuple_size_v<Values> == 2 || std::tuple_size_v<Values> == 3);
+        constexpr bool magnetic = std::tuple_size_v<Values> == 3;
+        if constexpr (magnetic)
+            horizontal.resize(plane);
         std::fill(data.begin() + 2 * plane, data.end(), -1.f);
         std::vector<std::size_t> pixels(grid.maxLevel() + 1);
         for (std::size_t p = 0; p < grid.size(); ++p) {
@@ -55,7 +60,12 @@ public:
                     std::array<int, dimensions> point{i, j};
                     if constexpr (dimensions == 3)
                         point[2] = k;
-                    auto const [a, b] = fields(state, box.flatten(point));
+                    auto const values = fields(state, box.flatten(point));
+                    auto const a = values[0], b = values[1];
+                    if constexpr (magnetic) {
+                        if (!std::isfinite(float(values[2])))
+                            throw std::runtime_error("Nonfinite magnetic component");
+                    }
                     if (!std::isfinite(float(a)) || !std::isfinite(float(b)))
                         throw std::runtime_error("Nonfinite AMR field");
                     for (int y = j * scale; y < (j + 1) * scale; ++y) {
@@ -63,6 +73,8 @@ public:
                             auto const r = std::size_t(y) * n + x;
                             if (data[2 * plane + r] >= 0)
                                 throw std::runtime_error("Overlapping AMR leaves");
+                            if constexpr (magnetic)
+                                horizontal[r] = float(values[2]);
                             data[r] = float(a);
                             data[plane + r] = float(b);
                             data[2 * plane + r] = float(level);
@@ -80,6 +92,12 @@ public:
         out.write(reinterpret_cast<char const *>(&time), sizeof(time));
         out.write(reinterpret_cast<char const *>(data.data()), data.size() * sizeof(float));
         out.close();
+        if constexpr (magnetic) {
+            out.open(path + ".bx", std::ios::binary);
+            out.write(reinterpret_cast<char const *>(&time), sizeof(time));
+            out.write(reinterpret_cast<char const *>(horizontal.data()), plane * sizeof(float));
+            out.close();
+        }
         return pixels;
     }
 };

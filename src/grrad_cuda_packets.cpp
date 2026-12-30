@@ -113,12 +113,15 @@ struct Transport {
     // hybrid packets share CUDA work before the ordered random draws.
     void advance(std::span<Packet> photons, double time, double dt, double absorption,
         double scattering, std::span<PacketSample const> samples, std::span<PacketStep> steps,
-        std::span<Flight> flights, bool predicted = false) {
+        std::span<Flight> flights, bool predicted = false, bool generated = false) {
+#ifndef NDEBUG
+        generated = false;
+#endif
         std::size_t const n = photons.size();
         for (std::size_t i = 0; i < n; ++i) {
             steps[i] = {};
             flights[i].dt = dt;
-            if (!samples.empty()) {
+            if (!generated && !samples.empty()) {
                 auto const &sample = samples[i];
                 nonnegative(sample.scatterDepth);
                 if (!(sample.radial >= 0 && sample.radial <= 1 &&
@@ -222,23 +225,23 @@ struct Transport {
         PacketStep result{};
         Flight f{};
         advance({&packet, 1}, time, dt, absorption, scattering, {&sample, 1}, {&result, 1},
-            {trial ? trial : &f, 1}, trial != nullptr);
+            {trial ? trial : &f, 1}, trial != nullptr, true);
         return result;
     }
 };
 
-Force match(raw::Device &device, Frame const &frame, HybridLayer const &layer,
+Force match(raw::Device &device, Frame const &frame, HybridFace::Parameters const &layer,
     double &J, Packet &packet, bool admit, double dt, double radial, double azimuth) {
     int const axis = layer.axis;
     Vec const &v = layer.velocity;
     // Use the same validated face coefficients as the scalar method. The
     // incoming projection, angular sampling and state changes run on device.
-    HybridFace const face(frame, axis, layer.side, v, layer.opacity, layer.width, layer.area);
+    HybridFace const face(frame, layer);
     double const fraction = admit ? face.acceptance() : face.leakage() * dt;
     if (!(fraction >= 0 && fraction <= 1)) {
         throw std::domain_error("invalid GR CUDA interface step");
     }
-    double const w = lorentz(v), scale = std::sqrt(frame.inverse[axis][axis]);
+    double const w = layer.w, scale = std::sqrt(frame.inverse[axis][axis]);
     double const s = layer.side * frame.adm.shift[axis] / (frame.adm.lapse * scale);
     Vec normal{};
     normal[axis] = layer.side / scale;
@@ -332,6 +335,8 @@ HybridStep advanceHybrid(std::span<Packet const> census, double J, HybridLayer c
     nonnegative(layer.emittingWidth);
     layer.stream.validate();
     int const axis = layer.axis;
+    HybridFace::Parameters const parameters(axis, layer.side, layer.velocity, layer.opacity,
+        layer.width, layer.area);
     Transport engine(metric, layer.stream.velocity);
     auto uniform = [&]() {
         // Exactly representable interior samples independent of STL distributions.
@@ -349,7 +354,7 @@ HybridStep advanceHybrid(std::span<Packet const> census, double J, HybridLayer c
     Frame const faceFrame = metric(time + birth, layer.face);
     Packet emitted{layer.face, {}};
     double const radial = uniform(), azimuth = uniform();
-    Force const recoil = match(engine.device, faceFrame, layer, result.J, emitted, false,
+    Force const recoil = match(engine.device, faceFrame, parameters, result.J, emitted, false,
         dt, radial, azimuth);
     bool const emitting = emitted.momentum != Vec{};
     bool const thermal = dt > 0 && layer.emittingWidth > 0 && layer.stream.absorption > 0 &&
@@ -413,7 +418,7 @@ HybridStep advanceHybrid(std::span<Packet const> census, double J, HybridLayer c
             if (enters) {
                 Frame const frame = metric(time + elapsed, p.position);
                 double const r = uniform(), phi = uniform();
-                Force const gain = match(engine.device, frame, layer, result.J, p, true, 0, r, phi);
+                Force const gain = match(engine.device, frame, parameters, result.J, p, true, 0, r, phi);
                 ++result.admissions;
                 if (deposit) {
                     deposit(time + elapsed, p.position, gain);

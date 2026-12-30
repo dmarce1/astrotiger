@@ -243,7 +243,7 @@ bool processOptions(int argc, char* argv[]) {
             "number of advected chemical species (0 disables)")
         ("hydro.composition", po::value<std::string>(),
             "one element, molecule or mass mixture per species, e.g. {{0.75,H},{0.25,He}},H2")
-        ("hydro.eos", withDefault(opts.hydro.eos), "ideal, helmholtz or bsk24 (TOV only)")
+        ("hydro.eos", withDefault(opts.hydro.eos), "ideal, helmholtz or bsk24 (relativistic stars)")
         ("hydro.sahaMixture", po::value(&sahaMixture),
             "Helmholtz equilibrium ionization, local or comma-separated mass fraction:A:Z triples (H to Zn)")
         ("hydro.sahaH2", withDefault(opts.hydro.sahaH2),
@@ -257,6 +257,8 @@ bool processOptions(int argc, char* argv[]) {
         ("hydro.sahaHeliumHydrides", withDefault(opts.hydro.sahaHeliumHydrides),
             "include HeH+ and HeD+ in molecular Saha equilibrium (requires hydro.sahaDeuterium)")
         ("hydro.sahaLithiumHydrides", withDefault(opts.hydro.sahaLithiumHydrides), "LiH, LiD, LiH+, LiD+ (requires hydro.sahaDeuterium)")
+        ("hydro.sahaMethylene", withDefault(opts.hydro.sahaMethylene),
+            "CH2, CHD, CD2 and their singly charged ions (requires hydro.sahaCarbonHydrides)")
         ("hydro.sahaCarbonHydrides", withDefault(opts.hydro.sahaCarbonHydrides), "CH, CD, CH+, CD+ (requires hydro.sahaDeuterium)")
         ("hydro.sahaOxygenMolecules", withDefault(opts.hydro.sahaOxygenMolecules), "CO, OH and H2O (requires hydro.sahaDeuterium)")
         ("hydro.sahaFormylIons", withDefault(opts.hydro.sahaFormylIons), "include HCO+ and DCO+ with CO")
@@ -275,6 +277,7 @@ bool processOptions(int argc, char* argv[]) {
             "velocity unit for Helmholtz and ideal-gas temperature in cm/s")
         ("hydro.gamma", withDefault(opts.hydro.gamma),
             "gas index (SRHD 1 < gamma <= 2, MHD > 1, Brio-Wu 2) or BSk24 thermal index (default 1.75)")
+        ("hydro.starOmega", withDefault(opts.hydro.starOmega), "grhd_rotating_star angular velocity (G=c=M_sun=1)")
         ("hydro.valenciaLimiter", withDefault(opts.hydro.valenciaLimiter),
             "enable local Valencia shock limiting and conservative rescaling")
         ("hydro.shockThreshold", withDefault(opts.hydro.shockThreshold),
@@ -373,7 +376,9 @@ bool processOptions(int argc, char* argv[]) {
             "gravity solver (multigrid, fmm, fft, p3m or treepm)")
         ("gravity.dimensions", withDefault(opts.gravity.dimensions),
             "dimension of the static gravity problem (3, or 2 with fmm or fft)")
-        ("gravity.selfGravity", withDefault(opts.gravity.selfGravity), "couple periodic gravity to 3D AMR hydro")
+        ("gravity.selfGravity", withDefault(opts.gravity.selfGravity), "couple gravity to 3D AMR hydro")
+        ("gravity.isolated", withDefault(opts.gravity.isolated),
+            "James isolated potential for local Helmholtz AMR (periodic gas)")
         ("gravity.darkMatter", withDefault(opts.gravity.darkMatter),
             "include collisionless particles and self-gravity in 3D AMR hydro")
         ("gravity.multipoleDegree", withDefault(opts.gravity.multipoleDegree),
@@ -508,6 +513,10 @@ bool processOptions(int argc, char* argv[]) {
     else if (gravitySolver == "treepm") opts.gravity.solver = gravity::Method::treepm;
     else if (gravitySolver != "multigrid")
         throw std::invalid_argument("--gravity.solver must be multigrid, fmm, fft, p3m or treepm");
+    if (opts.gravity.isolated && (!opts.gravity.selfGravity || opts.gravity.darkMatter ||
+            opts.gravity.solver != gravity::Method::multigrid || opts.hydro.eos != "helmholtz" ||
+            opts.amr.distributed))
+        throw std::invalid_argument("gravity.isolated requires local Helmholtz self-gravity with multigrid");
     if (opts.gravity.dimensions != 3 && !(opts.gravity.dimensions == 2 &&
             (opts.gravity.solver == gravity::Method::fmm || opts.gravity.solver == gravity::Method::fft) &&
             opts.run.problem == "gravity")) {
@@ -659,7 +668,12 @@ bool processOptions(int argc, char* argv[]) {
     }
     auto benchmark = opts.run.problem;
     std::replace(benchmark.begin(), benchmark.end(), '-', '_');
-    bool const star = benchmark == "grhd_tov" || benchmark == "grmhd_tov";
+    bool const rotatingStar = benchmark == "grhd_rotating_star";
+    if (rotatingStar)
+        opts.run.problem = benchmark;
+    if (!rotatingStar && !values["hydro.starOmega"].defaulted())
+        throw std::invalid_argument("--hydro.starOmega requires grhd_rotating_star");
+    bool const star = benchmark == "grhd_tov" || benchmark == "grmhd_tov" || rotatingStar;
     bool const fld = benchmark == "radiation_fld" || benchmark == "fld";
     if (values.count("radiation.fldPointwiseTarget") && (!fld || opts.amr.levels <= 0 || opts.radiation.groupEdges.empty() ||
             !(opts.radiation.fldPointwiseTarget > 0 && opts.radiation.fldPointwiseTarget < 1)))
@@ -748,7 +762,7 @@ bool processOptions(int argc, char* argv[]) {
             throw std::invalid_argument("Helmholtz requires positive finite density and velocity units");
         }
     } else if (hydro.eos != "ideal" && !(star && hydro.eos == "bsk24")) {
-        throw std::invalid_argument("--hydro.eos must be ideal, helmholtz or bsk24 (TOV only)");
+        throw std::invalid_argument("--hydro.eos must be ideal, helmholtz or bsk24 (relativistic stars)");
     } else if (!hydro.composition.empty() &&
         !(hydro.velocityUnit > 0 && std::isnormal(hydro.velocityUnit * hydro.velocityUnit))) {
         throw std::invalid_argument("Ideal gas temperature requires a positive finite hydro.velocityUnit");

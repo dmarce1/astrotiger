@@ -35,10 +35,9 @@ namespace dg_detail {
     // Convert partial densities and thermal energy from code units to cgs,
     // then return the signed energy density increment in code units.
     template <int N>
-    double node(double density, double internal, double dt, double gamma,
+    double node(double density, double internal, detail::ThermalStep const& step,
         std::span<double, N> partial, auto const& network) {
         auto const& options = getOptions();
-        auto const& a = options.abel;
         double const rhoUnit = options.hydro.densityUnit;
         double const v = options.hydro.velocityUnit;
         double const energyUnit = rhoUnit * (v * v);
@@ -51,8 +50,7 @@ namespace dg_detail {
         std::array<double, N> mass;
         for (int s = 0; s < N; ++s)
             mass[s] = partial[s] * rhoUnit;
-        double const delta = network.react(
-            mass, internal * energyUnit, gamma, dt * a.timeUnit, a.field, a.tolerance);
+        double const delta = network.react(mass, internal * energyUnit, step);
         for (int s = 0; s < N; ++s)
             if (mass[s] != partial[s] * rhoUnit)
                 partial[s] = mass[s] / rhoUnit;
@@ -172,6 +170,8 @@ double reactBlock(auto& gas, species::Block& species, double dt, bool before, au
         species.higher.size() != N * species.cells * (M - 1))
         throw std::invalid_argument("Inconsistent Abel hydro fields");
     dg_detail::Charge<N> const charge(options.hydro.composition);
+    auto const& a = options.abel;
+    detail::ThermalStep const step(State::kGamma, dt * a.timeUnit, a.field, a.tolerance);
     double heat = 0.;
     for (std::size_t i = 0; i < species.cells; ++i) {
         auto const rho = cell_simd::load<double>(gas[D], i);
@@ -199,7 +199,7 @@ double reactBlock(auto& gas, species::Block& species, double dt, bool before, au
             double delta;
             try {
                 delta = dg_detail::node<N>(
-                    u.getDensity(), thermal, dt, State::kGamma, partial[q], network);
+                    u.getDensity(), thermal, step, partial[q], network);
             } catch (std::out_of_range const& error) {
                 if (before)
                     throw;
@@ -251,7 +251,9 @@ inline double reactNode(
     return dg_detail::withNetwork([&]<int N>(auto const& network) {
         if (partial.size() != N)
             throw std::invalid_argument("Inconsistent Abel node fields");
-        return dg_detail::node<N>(density, internal, dt, gamma, partial.first<N>(), network);
+        auto const& a = getOptions().abel;
+        detail::ThermalStep const step(gamma, dt * a.timeUnit, a.field, a.tolerance);
+        return dg_detail::node<N>(density, internal, step, partial.first<N>(), network);
     });
 }
 

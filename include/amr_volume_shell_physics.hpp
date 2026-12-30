@@ -83,11 +83,15 @@ public:
         return f;
     }
 
+    GrayStage stage(double dt) const {
+        return {setup(0).mu, setup(0).gamma, dt, ratio_};
+    }
+
     // Apply to the transported trial state only. Return density increments
     // in code units for {R * injected radiation, floor mass, floor energy}.
-    std::array<double, 3> apply(U& u, Gas& g, double source, double time, double dt) const {
+    std::array<double, 3> apply(U& u, Gas& g, double source, double time, GrayStage const& step) const {
         auto const& p = setup(0);
-        double const deposited = source * std::clamp(p.sourceEnd - time, 0., dt);
+        double const deposited = source * std::clamp(p.sourceEnd - time, 0., step.dt);
         isotropic(u, deposited / ratio_);
         double mass = 0, energy = 0;
         if (p.rhoFloor > 0) {
@@ -105,7 +109,7 @@ public:
         }
         // Opacity depends on the post-transport, floored density. The
         // material law and units are common to both levels.
-        exchange(u, g, p, p.opacity(g[3]), dt, ratio_);
+        exchange(u, g, p, p.opacity(g[3]), step);
         return {deposited, mass, energy};
     }
 };

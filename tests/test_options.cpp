@@ -152,7 +152,10 @@ TEST(Options, HpxRoundTrip) {
     sent.output = {.enabled = false, .interval = 5};
     sent.checkpoint = {.restart = "state.h5", .interval = 20};
 
-    sent.mcfld = {32, 1234567, 9876543210ULL, 5.5, true, true, -2.e5, "imc", "periodic", true, 45555};
+    sent.mcfld = {.packetsPerCell = 32, .maxPackets = 1234567, .seed = 9876543210ULL,
+        .diffusionThreshold = 5.5, .subcellInterface = true, .p1Interface = true,
+        .hydro = true, .velocityX = -2.e5, .transport = "imc", .boundary = "periodic",
+        .cuda = true, .maxCells = 45555};
     std::vector<char> buffer;
     {
         hpx::serialization::output_archive out(buffer);
@@ -293,6 +296,7 @@ TEST(Options, HpxRebuildsLocalSahaProjection) {
     hydro.sahaFormylIons = true;
     hydro.sahaIsoformylIons = true;
     hydro.sahaCarbonHydrides = true;
+    hydro.sahaMethylene = true;
     hydro.useLocalSaha();
 
     std::vector<char> buffer;
@@ -317,6 +321,7 @@ TEST(Options, HpxRebuildsLocalSahaProjection) {
     EXPECT_TRUE(received.hydro.sahaFormylIons);
     EXPECT_TRUE(received.hydro.sahaIsoformylIons);
     EXPECT_TRUE(received.hydro.sahaCarbonHydrides);
+    EXPECT_TRUE(received.hydro.sahaMethylene);
     EXPECT_LT(received.hydro.sahaProjection.deuterium, received.hydro.sahaProjection.charges.size());
     EXPECT_EQ(received.hydro.sahaProjection.deuterium, hydro.sahaProjection.deuterium);
     EXPECT_TRUE(received.hydro.localPlasma());

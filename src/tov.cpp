@@ -6,6 +6,7 @@
 #include <stdexcept>
 
 #include "tov.hpp"
+#include "tov_matter.hpp"
 
 namespace tov {
 namespace {
@@ -13,39 +14,10 @@ namespace {
 constexpr double fourPi = 4 * std::numbers::pi;
 constexpr int intervals = 1024;
 
-struct Matter {
-    double rho, pressure, energy; // total rest-frame energy density, including rest mass
-};
-
-Matter matter(double logH, bool hybrid) {
-    if (hybrid) {
-        if (logH <= 0) {
-            return {};
-        }
-        double const rho = valencia::densityFromLogH(logH);
-        auto const gas = valencia::cold(rho);
-        return {rho, gas.pressure, rho * (1 + gas.epsilon)};
-    }
-    // h = 1 + 2 K rho for the polytrope. Preserve the small surface density.
-    double const rho = std::expm1(logH) / (2 * kappa);
-    double const p = kappa * rho * rho;
-    return {rho, p, rho + p};
-}
-
-struct Center {
-    double logH;
-    Matter core;
-    bool hybrid;
-};
-
-Center center(double rho, bool hybrid) {
-    if (hybrid) {
-        auto const gas = valencia::cold(rho);
-        return {std::log1p(gas.epsilon + gas.pressure / rho),
-            {rho, gas.pressure, rho * (1 + gas.epsilon)}, true};
-    }
-    return {std::log1p(2 * kappa * rho), {rho, kappa * rho * rho, rho * (1 + kappa * rho)}, false};
-}
+using detail::Center;
+using detail::Matter;
+using detail::center;
+using detail::matter;
 
 struct ODE {
     double u, v, logPhi; // R^2, m/R, log(r/R) up to an additive constant

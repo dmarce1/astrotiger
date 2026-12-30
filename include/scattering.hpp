@@ -12,6 +12,7 @@
 #include <valarray>
 #include <vector>
 
+#include "amr_apex.hpp"
 #include "gray_scattering.hpp"
 #include "imex_runge_kutta.hpp"
 #include "options.hpp"
@@ -37,6 +38,7 @@ struct Scattering {
 
     void advance(auto &grid, double const dt, double const chi, double const faceDepth,
         double const clight_rsla = getOptions().radiation.clightRsla) {
+        OCTOII_APEX_SCOPE(scatteringTime, "radiation.scattering");
         using Grid = std::remove_cvref_t<decltype(grid)>;
         static_assert(Grid::kDimensionCount == dimensions && Grid::kModeCount == order);
         static_assert(std::is_same_v<typename Grid::RungeKutta, RK>);

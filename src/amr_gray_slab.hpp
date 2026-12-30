@@ -25,6 +25,7 @@
 #ifdef OCTOII_CUDA
 #include "cuda_radiation_exchange.hpp"
 #endif
+#include "gray_exchange_step.hpp"
 #include "gray_state.hpp"
 #include "m2_transport.hpp"
 #include "m3_transport.hpp"
@@ -140,20 +141,18 @@ struct Line : moment_pulse::Ring {
         }
     }
 
-    bool exchange(Cell& cell, double dt) const {
+    using Step = std::conditional_t<n == 1, radiation::detail::M1Step, radiation::detail::MomentStep>;
+
+    bool exchange(Cell& cell, Step const& step) const {
         auto u = expand(cell.u);
         std::array<double, 4> gas{cell.mx, 0., 0., cell.gas};
         if constexpr (n == 1) {
-            solveImplicitRadiation(u, gas, 1., mu, opacity, gamma, dt, nullptr, ratio);
+            step.solve(u, gas, nullptr);
             cell.u = {u[3], u[0]};
             if (u[1] != 0 || u[2] != 0) return false;
         } else {
-            if constexpr (n == 2)
-                radiation::solveImplicitM2(u, gas, 1., mu, opacity, gamma, dt, nullptr, ratio, true);
-            if constexpr (n == 3)
-                radiation::solveImplicitM3(u, gas, 1., mu, opacity, gamma, dt, nullptr, ratio, true);
-            if constexpr (n == 4)
-                radiation::solveImplicitM4(u, gas, 1., mu, opacity, gamma, dt, nullptr, ratio, true);
+            typename decltype(u)::Base& moments = u;
+            step.solve(moments, gas, nullptr, true);
             cell.u = compact(u);
         }
         cell.mx = gas[0];
@@ -182,6 +181,7 @@ struct Line : moment_pulse::Ring {
 #ifdef OCTOII_CUDA
         if constexpr (n == 1) batch = astro_cuda::enabled(cells.size());
 #endif
+        Step const exchangeStep(1., mu, opacity, gamma, dt, ratio);
         State low = face(outside.plus, first.minus), plus = first.plus;
         std::size_t j = 0;
         for (auto const& [level, box] : owned) {
@@ -199,7 +199,7 @@ struct Line : moment_pulse::Ring {
                     else
                         cell.u[f] -= scale * (.5 * high[f] - .5 * low[f]);
                 }
-                if (!batch && !exchange(cell, dt)) return false;
+                if (!batch && !exchange(cell, exchangeStep)) return false;
                 low = high;
                 plus = right.plus;
             }
@@ -209,7 +209,7 @@ struct Line : moment_pulse::Ring {
             if (batch && !work.exchange(cells, {constants.c, constants.amu, constants.kB,
                     constants.aR, mu, gamma, ratio, dt, opacity})) {
                 for (auto &cell : cells)
-                    if (!exchange(cell, dt)) return false;
+                    if (!exchange(cell, exchangeStep)) return false;
             }
         }
 #endif

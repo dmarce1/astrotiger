@@ -169,10 +169,14 @@ __device__ Vector<D> moment(Basis<D> const &b, Cell<D> const &cell,
     }
     Vector<D> delta;
     unsigned mask = 0;
+    // Same vector scale as limitHydro, including zero transverse speed.
+    double momentumScale = fabs(u.value[0][0]);
+    for (int d = 1; d < D; ++d)
+        momentumScale = fmax(momentumScale, fabs(u.value[d][0]));
     for (int f = 0; f < u.fields; ++f) {
         double const kept = copysign(fmax(fabs(means.u[f]), fabs(faces.u[f])), a.u[f]);
         delta.u[f] = kept - a.u[f];
-        double const scale = fmax(fabs(u.value[f][0]), fabs(a.u[f]));
+        double const scale = fmax(f < D ? momentumScale : fabs(u.value[f][0]), fabs(a.u[f]));
         if (fabs(delta.u[f]) > DBL_EPSILON * scale)
             mask |= 1u << f;
     }
@@ -384,9 +388,30 @@ __global__ void limitModes(Basis<D> const *basis, Cell<D> const *cells, Paramete
     }
 }
 
+__device__ inline bool pressureJump(double left, double right) {
+    constexpr double ratio = 0x1.6a09e667f3bcdp-1;
+    return left < ratio * right || right < ratio * left;
+}
+
+__device__ inline bool compressed(double pl, double pr, double rhoL, double rhoR,
+    double jump, double gamma) {
+    double const sound = fmax(sqrt(gamma * pl / rhoL), sqrt(gamma * pr / rhoR));
+    return jump > double(.06f) * sound;
+}
+
+template <int D>
+__device__ bool shock(Modes<D, false> const *state, double const *pressure,
+    int l, int r, int d, double gamma) {
+    if (!pressureJump(pressure[l], pressure[r])) return false;
+    auto const &a = state[l].value;
+    auto const &b = state[r].value;
+    double const jump = a[d][0] / a[D][0] - b[d][0] / b[D][0];
+    return compressed(pressure[l], pressure[r], a[D][0], b[D][0], jump, gamma);
+}
+
 // TransverseShocks marks both cells of every compressive pressure jump.
 // A cell reads its two neighbors to avoid racing on a packed byte.
-template <int D>
+template <int D, bool patch = false>
 __global__ void mark(Cell<D> const *cells, Modes<D, false> const *state,
     double const *pressure, unsigned char *flags, double gamma, int count) {
     int const i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -396,16 +421,10 @@ __global__ void mark(Cell<D> const *cells, Modes<D, false> const *state,
     for (int d = 0; d < D; ++d) {
         for (int side = 0; side < 2; ++side) {
             int const l = side ? i : cells[i].low[d], r = side ? cells[i].high[d] : i;
-            constexpr double ratio = 0x1.6a09e667f3bcdp-1;
-            if (pressure[l] < ratio * pressure[r] || pressure[r] < ratio * pressure[l]) {
-                auto const &a = state[l].value;
-                auto const &b = state[r].value;
-                double const jump = a[d][0] / a[D][0] - b[d][0] / b[D][0];
-                double const sound = fmax(sqrt(gamma * pressure[l] / a[D][0]),
-                    sqrt(gamma * pressure[r] / b[D][0]));
-                if (jump > double(.06f) * sound)
-                    bits |= 1u << d;
-            }
+            if constexpr (patch)
+                if (l < 0 || r < 0) continue;    // mixed faces use the mortar rows
+            if (shock(state, pressure, l, r, d, gamma))
+                bits |= 1u << d;
         }
     }
     flags[i] = bits;

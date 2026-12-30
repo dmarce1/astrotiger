@@ -1,4 +1,4 @@
-// Periodic Euler-Poisson coupling at synchronized AMR cycle boundaries.
+// Periodic gas with periodic or isolated gravity at synchronized AMR cycle boundaries.
 #pragma once
 
 #include <algorithm>
@@ -43,7 +43,7 @@ namespace amr {
 
 template <typename Mesh>
 class PeriodicGravity {
-    static_assert(Mesh::dimensions == 3 && Mesh::hasTracer);
+    static_assert(Mesh::dimensions == 3 && (Mesh::hasTracer || Mesh::isHelmholtz));
     using Vector = std::array<double, 3>;
     using Fields = typename Mesh::Fields;
     using Buffers = std::vector<std::vector<double>>;
@@ -52,6 +52,7 @@ class PeriodicGravity {
     double length_;
     double constant_;
     gravity::Method method_;
+    bool isolated_;
     int width_ = 0;
     std::unique_ptr<gravity::Solver> solver_;    // Single-locality path only.
 #ifdef OCTOII_CUDA
@@ -61,6 +62,7 @@ class PeriodicGravity {
     std::unique_ptr<distributed::PeriodicPoisson> poisson_;
     std::optional<distributed::SlabGas<Mesh>> slabs_;
     std::vector<size_t> counts_, offsets_;
+    gravity_work::OwnedPatches owned_;
     // Interleaved xyz components retained locally for both half-kicks.
     std::vector<double> acceleration_;
     distributed::Result *traffic_;
@@ -84,20 +86,27 @@ class PeriodicGravity {
     std::vector<double> pairPhi_;
 
     bool mixedP3m() const { return mixed_ && gravity::particleSplit(method_); }
+    bool periodicResidual() const { return !isolated_ && method_ == gravity::Method::multigrid; }
 
 #include "amr_gravity_p3m.inc"
 #include "amr_gravity_local.inc"
+#ifdef OCTOII_CUDA
+#include "amr_gravity_device.inc"
+#endif
 
     // Both the packed density and force use the original patch ordering
     // within each owner. Rebuild the offsets only on a change of topology.
     void index() {
         counts_.assign(traffic_ ? distributed::sites() : 1, 0);
         offsets_.resize(mesh_.size());
+        size_t local = 0;
         for (size_t p = 0; p < mesh_.size(); ++p) {
             auto &count = counts_.at(mesh_.owner(p));
             offsets_[p] = count;
             count += mesh_.region(p).box.volume();
+            local += mesh_.owns(p);
         }
+        owned_.reset(mesh_, local);
     }
 
     int fieldWidth(size_t cells) const {
@@ -125,7 +134,7 @@ class PeriodicGravity {
             } else {
                 solver_.reset();
                 solver_ = std::make_unique<gravity::Solver>(width, length_,
-                    gravity::Options{.boundary = gravity::Boundary::periodic,
+                    gravity::Options{.boundary = isolated_ ? gravity::Boundary::james : gravity::Boundary::periodic,
                         .gravitationalConstant = constant_, .tolerance = 1.e-11,
                         .symmetricCycles = symmetricCycles,
                         .method = gravity::meshMethod(method_)});
@@ -315,13 +324,13 @@ class PeriodicGravity {
         using Sums = Moments::Sums;
         // Send binding with the existing patch moments. Accumulate each
         // in layout order, including cells whose mean density is zero.
-        using Row = std::array<double, Sums{}.size() + 1>;
-        std::vector<Row> rows(mesh_.size());
-        std::vector<Vector> maxima(mesh_.size());
-        forPatches(mesh_.size(), [&](size_t p) {
-            if (!mesh_.owns(p)) {
-                return;
-            }
+        constexpr size_t stride = Sums{}.size() + 1;
+        gravity_work::ForceLoop const loop(owned_.size());
+        bool const serial = counts_.size() == 1 && loop.drains == 1;
+        std::array<long double, stride> total{};
+        std::vector<double> rows(serial ? 0 : loop.count * stride);
+        auto maximum = loop.maximum([&](size_t j, auto &bounds) {
+            size_t const p = owned_[j];
             size_t const cells = mesh_.region(p).box.volume();
             auto const first = acceleration_.begin() + 3 * n + offsets_[p];
             phi_[p].assign(first, first + cells);
@@ -332,16 +341,15 @@ class PeriodicGravity {
                 energy += means[i] * first[i];
                 for (int d = 0; d < 3; ++d) {
                     auto const g = acceleration_[3 * (offsets_[p] + i) + d];
-                    maxima[p][d] = std::max(maxima[p][d], std::abs(g));
+                    bounds[d] = std::max(bounds[d], std::abs(g));
                 }
             }
-            rows[p].back() = double(0.5L * energy / (double(width) * width * width));
+            double const binding = double(0.5L * energy / (double(width) * width * width));
             Moments part;
             visitForces(p, [&](Vector const &x, double mass, Vector const &g, double *) {
                 part.add(x, mass, g);
             });
-            auto const packed = part.pack();
-            std::copy(packed.begin(), packed.end(), rows[p].begin());
+            gravity_work::storeRow(rows, j, total, part.pack(), binding);
             if (dt) {
                 for (size_t i = 0; i < cells; ++i) {
                     work_[p][i] += first[n + i];
@@ -349,17 +357,10 @@ class PeriodicGravity {
             }
         });
         acceleration_.erase(acceleration_.begin() + 3 * n, acceleration_.begin() + (dt ? 5 : 4) * n);
-        std::array<double, 4> maximum{};
-        for (auto const &patch : maxima) {
-            for (int d = 0; d < 3; ++d) {
-                maximum[d] = std::max(maximum[d], patch[d]);
-            }
-        }
         if (poisson_) {
             maximum = distributed::maximum(maximum);
         }
         maximum_ = maximum[0] + maximum[1] + maximum[2];
-        auto const row = [&](size_t p) -> Row const & { return rows[p]; };
         auto const account = [&](size_t bytes) {
             traffic_->gravityBytes += bytes;
             ++traffic_->gravityPackets;
@@ -390,10 +391,11 @@ class PeriodicGravity {
                 c.translation[0], c.translation[1], c.translation[2],
                 c.rotation[0], c.rotation[1], c.rotation[2]};
         };
-        auto const reply = distributed::sumPatches<long double, Row{}.size(), long double>(
-            mesh_, counts_.size(), row, account, finish, [&](auto const &sums) {
-                if (batch_) batch_->fold(moments(sums), *traffic_);
-            });
+        auto const prepare = [&](auto const &sums) {
+            if (batch_) batch_->fold(moments(sums), *traffic_);
+        };
+        auto const reply = serial ? (prepare(total), finish(total)) :
+            distributed::sumGravityPatches<stride>(mesh_, counts_.size(), std::move(rows), account, finish, prepare);
         gravity::KickCorrection correction;
         for (int d = 0; d < 3; ++d) {
             correction.center[d] = reply[d];
@@ -579,32 +581,8 @@ class PeriodicGravity {
     void initializeField() {
         index();
 #ifdef OCTOII_CUDA
-        if (device_) {
-            device_.reset();
-            width_ = 0;
-        }
-        if (counts_.size() > 1 && method_ == gravity::Method::multigrid) {
-            // All owners must agree, including those without hydro patches.
-            ownerGpu_ = !gravity_work::ownerPhase([&] {
-                bool const enabled = refinementRatio() == 2 && astro_cuda::enabled(mesh_.cells());
-                if (enabled && counts_[distributed::rank()] > std::numeric_limits<int>::max())
-                    throw std::length_error("CUDA gravity owner exceeds cell index range");
-                return int(!enabled);
-            });
-        }
-        if (refinementRatio() == 2 && !getOptions().hydro.weno() && !traffic_ && mixed_ == !bodies_.empty() && !batch_ &&
-            !mesh_.partitioned() && !mesh_.speciesCount() &&
-            method_ == gravity::Method::multigrid &&
-            mesh_.cells() <= std::numeric_limits<int>::max() && astro_cuda::enabled(mesh_.cells())) {
-            solver_.reset();
-            particles_.reset();
-            width_ = fieldWidth(mesh_.cells());
-            device_ = std::make_unique<astro_cuda::hydro::EulerCycle>(
-                mesh_, width_, length_, constant_, bodies_);
-            binding_ = device_->binding();
-            residual_ = device_->residual();
-            return;
-        }
+        if constexpr (Mesh::hasTracer)
+            if (initializeDevice()) return;
 #endif
         solve(0, bodies_);
     }
@@ -631,49 +609,12 @@ class PeriodicGravity {
         bindings(*solver_, bodies_, out);
     }
 
-#ifdef OCTOII_CUDA
-    // Topology stays on the host. Only the accepted new hierarchy replaces
-    // the active one, after the particle and gas work have been settled.
-    bool deviceRemap(typename Mesh::Layout const &layout, bool adaptive, bool publishEnd) {
-        size_t cells = 0;
-        for (auto const &patch : layout)
-            cells += patch.box.volume();
-        if (!layout.empty() && !astro_cuda::enabled(cells)) {
-            // Automatic selection can cross the cutover in either direction.
-            publish();
-            return remap([&] {
-                if (adaptive) return device_->tryHostRegrid(mesh_, layout);
-                mesh_.regrid(layout);
-                return true;
-            });
-        }
-        if (cells > std::numeric_limits<int>::max())
-            throw std::length_error("Too many cells for CUDA gravity");
-        int const width = fieldWidth(cells);
-        auto candidate = device_->regrid(mesh_, layout, width, constant_);
-        if (!candidate) {
-            if (!adaptive)
-                throw std::domain_error("Coarsening cannot preserve Euler moments within positivity bounds");
-            if (publishEnd) publish();
-            return false;
-        }
-        device_ = std::move(candidate);
-        index();
-        width_ = width;
-        binding_ = device_->binding();
-        residual_ = device_->residual();
-        pendingGas_ = true;
-        if (publishEnd) publish();
-        return true;
-    }
-#endif
-
     bool remap(auto const &change) {
         if (mesh_.partitioned()) {
             throw std::logic_error("Regrid gravity on the synchronized console hierarchy");
         }
         materializePotential();
-        gravity_work::BindingRemap const previous(mesh_, phi_);
+        gravity_work::BindingRemap const previous(mesh_, phi_, isolated_);
 #ifdef OCTOII_CUDA
         if (device_) phi_.clear();
 #endif
@@ -687,11 +628,13 @@ class PeriodicGravity {
         materializePotential();
         previous.apply(mesh_, length_, bodies_, old, next, phi_, work_);
 #ifdef OCTOII_CUDA
-        if (device_) {
-            // Only the means of gas energy changed. The new field remains valid.
-            device_->upload(mesh_);
-            phi_.clear();
-            work_.clear();
+        if constexpr (Mesh::hasTracer) {
+            if (device_) {
+                // Only the means of gas energy changed. The new field remains valid.
+                device_->upload(mesh_);
+                phi_.clear();
+                work_.clear();
+            }
         }
 #endif
         return true;
@@ -702,9 +645,10 @@ public:
     // go through adapt() or regrid() so the gravitational field follows.
     // Keep any supplied particle storage alive and unchanged between calls.
     PeriodicGravity(Mesh &mesh, double length, double constant,
-        std::span<dark_matter::Particle> particles, gravity::Method method = gravity::Method::multigrid)
+        std::span<dark_matter::Particle> particles, gravity::Method method = gravity::Method::multigrid,
+        bool isolated = false)
       : PeriodicGravity(mesh, length, constant, nullptr, particles, !particles.empty(), nullptr,
-            method) {}
+            method, isolated) {}
 
     PeriodicGravity(Mesh &mesh, double length, double constant,
         distributed::Result *traffic = nullptr)
@@ -714,14 +658,21 @@ public:
     PeriodicGravity(Mesh &mesh, double length, double constant,
         distributed::Result *traffic, std::span<dark_matter::Particle> particles, bool mixed,
         std::vector<distributed::Body> *owned = nullptr,
-        gravity::Method method = gravity::Method::multigrid)
+        gravity::Method method = gravity::Method::multigrid, bool isolated = false)
       : mesh_(mesh)
       , length_(length)
       , constant_(constant)
       , method_(method)
+      , isolated_(isolated)
       , traffic_(traffic)
       , mixed_(mixed)
       , bodies_(particles) {
+        if (isolated && (!Mesh::isHelmholtz || method != gravity::Method::multigrid))
+            throw std::invalid_argument("Isolated AMR gravity requires local Helmholtz multigrid");
+        if constexpr (Mesh::isHelmholtz) {
+            if (mixed || traffic || mesh.partitioned() || (Mesh::reacting() && length != 1))
+                throw std::invalid_argument("Helmholtz gravity requires local gas and a unit box for burning");
+        }
         if (!mixed_ && method_ == gravity::Method::treepm)
             throw std::invalid_argument("TreePM requires dark matter particles");
         if (traffic) distributed::PeriodicPoisson::checkMethod(gravity::meshMethod(method_));
@@ -792,20 +743,24 @@ public:
     // events. Publish before a host observer reads cells or particle storage.
     void publish() {
 #ifdef OCTOII_CUDA
-        if (device_ && pendingGas_) {
-            device_->download(mesh_, pendingParticles_);
-            pendingGas_ = pendingParticles_ = false;
+        if constexpr (Mesh::hasTracer) {
+            if (device_ && pendingGas_) {
+                device_->download(mesh_, pendingParticles_);
+                pendingGas_ = pendingParticles_ = false;
+            }
         }
 #endif
     }
 
     bool adapt(double threshold, bool publishEnd = true) {
 #ifdef OCTOII_CUDA
-        if (device_) {
-            auto const next = device_->taggedLayout(mesh_, threshold);
-            if (!next.empty()) return deviceRemap(next, true, publishEnd);
-            if (publishEnd) publish();
-            return false;
+        if constexpr (Mesh::hasTracer) {
+            if (device_) {
+                auto const next = device_->taggedLayout(mesh_, threshold);
+                if (!next.empty()) return deviceRemap(next, true, publishEnd);
+                if (publishEnd) publish();
+                return false;
+            }
         }
 #endif
         auto next = mesh_.taggedLayout(threshold);
@@ -814,9 +769,11 @@ public:
 
     void regrid(typename Mesh::Layout const &layout, bool publishEnd = true) {
 #ifdef OCTOII_CUDA
-        if (device_) {
-            deviceRemap(layout, false, publishEnd);
-            return;
+        if constexpr (Mesh::hasTracer) {
+            if (device_) {
+                deviceRemap(layout, false, publishEnd);
+                return;
+            }
         }
 #endif
         remap([&] {
@@ -884,6 +841,8 @@ public:
                 ++result.cycles;
                 result.fineSteps += mesh_.lastFineSteps();
                 result.updates += mesh_.lastCellUpdates();
+                if constexpr (Mesh::isHelmholtz && requires { mesh_.lastSourceHeat(); })
+                    if (Mesh::reacting()) result.sourceHeat += mesh_.lastSourceHeat();
             }
         } catch (...) {
             publish();
@@ -899,13 +858,15 @@ public:
 private:
     double advanceOne(double time, double finalTime, TimeStepping stepping) {
 #ifdef OCTOII_CUDA
-        if (device_) {
-            double const dt = device_->advance(mesh_, time, finalTime, stepping);
-            pendingGas_ = true;
-            pendingParticles_ = mixed_;
-            binding_ = device_->binding();
-            residual_ = device_->residual();
-            return dt;
+        if constexpr (Mesh::hasTracer) {
+            if (device_) {
+                double const dt = device_->advance(mesh_, time, finalTime, stepping);
+                pendingGas_ = true;
+                pendingParticles_ = mixed_;
+                binding_ = device_->binding();
+                residual_ = device_->residual();
+                return dt;
+            }
         }
 #endif
         // Hydro uses a unit cube. Divide physical time by L, with velocities
@@ -928,7 +889,7 @@ private:
         }
         // Only move particles once hydro has accepted the step, keeping
         // retries and all fine substeps on the old gravitational field.
-        if (mixed_ || method_ == gravity::Method::multigrid) {
+        if (mixed_ || periodicResidual()) {
             if (poisson_)
                 fieldWork_.save(*poisson_, width_, std::span<dark_matter::Particle const>{}, mixed_);
             else

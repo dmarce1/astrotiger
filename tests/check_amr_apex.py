@@ -1,4 +1,4 @@
-"""Compare the same AMR step with and without APEX after HPX flushes the profile."""
+"""Compare the same solver and I/O operations with and without APEX after HPX flushes the profile."""
 import os
 import shlex
 import subprocess
@@ -20,6 +20,22 @@ if launcher:
 else:
     labels.append("gravity.solve")
 
+labels.extend(["radiation.advance", "radiation.interior", "radiation.faces", "radiation.source"])
+if launcher:
+    labels.extend(["particles.route", "particles.receive", "particles.reduce", "particles.kick",
+                   "particles.pack", "particles.deposit", "particles.sample", "particles.unpack"])
+else:
+    labels.extend(["radiation.coupled", "radiation.exchange", "radiation.moments", "radiation.diffusion"])
+labels = ["amr." + name for name in labels]
+if launcher:
+    labels.append("actions.check_amr_apex")
+else:
+    labels.extend(["radiation.scattering", "particles.deposit", "particles.drift",
+                   "particles.balance", "particles.kick",
+                   "particles.solve", "particles.advance", "io.particles.write", "io.particles.read",
+                   "io.particles.publish", "io.amr.write", "io.amr.read", "io.amr.silo",
+                   "io.grid.write", "io.grid.read", "io.grid.silo"])
+
 
 def check(enabled):
     env = dict(os.environ, APEX_DISABLE="0" if enabled else "1", APEX_SCREEN_OUTPUT="1",
@@ -28,16 +44,20 @@ def check(enabled):
     result = subprocess.run(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             encoding="utf-8", errors="backslashreplace")
     output = result.stdout
-    rows = sorted(line for line in output.splitlines() if line.startswith("apex_check site="))
-    if result.returncode or len(rows) != sites:
+    rows = sorted(line for line in output.splitlines() if line.startswith("apex_check "))
+    expected = [f"apex_check site={i} " for i in range(sites)]
+    if not launcher:
+        expected.append("apex_check fields=")
+    if result.returncode or len(rows) != len(expected) or not all(
+            any(row.startswith(prefix) for row in rows) for prefix in expected):
         raise SystemExit(f"AMR run failed ({result.returncode})\n{output}")
     if enabled:
-        missing = [name for name in labels if f"octoII.amr.{name}.us" not in output]
+        missing = [name for name in labels if f"octoII.{name}.us" not in output]
         if "octoII.amr.patch_worker" not in output:
             missing.append("patch_worker")
         if missing:
             raise SystemExit(f"Missing APEX observations {missing}\n{output}")
-    elif "octoII.amr." in output:
+    elif any(f"octoII.{group}." in output for group in ("amr", "actions", "radiation", "particles", "io")):
         raise SystemExit(f"APEX output present while disabled\n{output}")
     return rows
 
@@ -47,4 +67,4 @@ profiled = check(True)
 if baseline != profiled:
     raise SystemExit(f"APEX changed the result\n{baseline}\n{profiled}")
 print(*profiled, sep="\n")
-print(f"Verified {len(labels)} AMR counters and the HPX patch worker label")
+print(f"Verified {len(labels)} OctoII counters and the HPX patch worker label")

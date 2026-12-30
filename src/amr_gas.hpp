@@ -92,7 +92,7 @@ public:
     Totals totals() const;
     double densityError(double time) const;
     Result advance(double time, double end, int cycles, double length, double constant, bool binding,
-        Layout *shadowLayout = nullptr);
+        Layout *shadowLayout = nullptr, double referenceDensity = 1);
     bool applyTaggedLayout(Layout const &next, Result *refresh = nullptr, double time = 0,
         double length = 0, double constant = 0);
     bool adapt(double threshold, Result *refresh = nullptr, double time = 0,

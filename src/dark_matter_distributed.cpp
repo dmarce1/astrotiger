@@ -353,38 +353,36 @@ void runDistributedDarkMatter(dark_matter::Parameters const &config, double end)
         jobs.at(rank) = hpx::async<evolveDarkMatter_action>(site, config.constant, end);
     }
 
-    std::vector<Report> reports(sites.size());
+    Report final;
+    std::size_t local = 0, remote = 0, steps = 0, cells = 0, bytes = 0, packets = 0;
+    // Drain in rank order even on failure. Only the last report survives the fold.
     std::exception_ptr failure;
-    for (std::size_t i = 0; i < jobs.size(); ++i) {
+    std::size_t i = 0;
+    for (auto &job : jobs) {
         try {
-            reports[i] = jobs[i].get();
-        } catch (...) {
-            if (!failure) {
-                failure = std::current_exception();
+            auto const &r = job.get();
+            if (i) {
+                remote += r.particles;
+                steps += r.particleSteps;
+                cells += r.traffic.poissonCells;
+            } else {
+                local = r.particles;
             }
+            bytes += r.traffic.gravityBytes;
+            packets += r.traffic.gravityPackets;
+            if (i + 1 == sites.size()) final = r;
+        } catch (...) {
+            if (!failure) failure = std::current_exception();
         }
+        ++i;
     }
-    if (failure) {
-        std::rethrow_exception(failure);
-    }
-    std::size_t remote = 0, steps = 0, cells = 0, bytes = 0, packets = 0;
-    for (std::size_t i = 0; i < reports.size(); ++i) {
-        auto const &r = reports[i];
-        if (i) {
-            remote += r.particles;
-            steps += r.particleSteps;
-            cells += r.traffic.poissonCells;
-        }
-        bytes += r.traffic.gravityBytes;
-        packets += r.traffic.gravityPackets;
-    }
-    auto const &final = reports.back();
+    if (failure) std::rethrow_exception(failure);
     bool const lpt = getOptions().checkpoint.restart.empty() && getOptions().run.mode == "2lpt";
     std::printf("localities=%zu remote_particles=%zu remote_particle_steps=%zu "
                 "remote_poisson_cells=%zu poisson_cycles=%zu distributed_2lpt=%d "
                 "gravity_bytes=%zu gravity_buffers=%zu\n",
         sites.size(), remote, steps, cells, final.traffic.poissonCycles, int(lpt), bytes, packets);
-    reportParticles(final.step, reports.front().particles + remote, final.totals,
+    reportParticles(final.step, local + remote, final.totals,
         final.potential, final.residual, config.method);
 }
 

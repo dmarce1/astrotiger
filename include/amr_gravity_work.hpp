@@ -3,9 +3,11 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <vector>
 
@@ -14,6 +16,74 @@
 #include "amr_parallel.hpp"
 
 namespace amr::gravity_work {
+
+// The mesh includes remote placeholders. Only partial owners need a map
+// from compact row number to global patch, in increasing layout order.
+class OwnedPatches {
+    std::size_t count_ = 0;
+    std::unique_ptr<std::size_t[]> ids_;
+
+public:
+    void reset(auto const &mesh, std::size_t count) {
+        count_ = count;
+        ids_.reset();
+        if (count && count < mesh.size()) {
+            ids_ = std::make_unique_for_overwrite<std::size_t[]>(count);
+            std::size_t j = 0;
+            for (std::size_t p = 0; p < mesh.size(); ++p)
+                if (mesh.owns(p)) ids_[j++] = p;
+        }
+    }
+
+    std::size_t size() const { return count_; }
+    std::size_t operator[](std::size_t j) const { return ids_ ? ids_[j] : j; }
+};
+
+// Keep the patch dispatcher's exception handling and join, but accumulate
+// three independent bounds per drain instead of storing them for every patch.
+struct ForceLoop {
+    std::size_t const count, drains;
+
+    explicit ForceLoop(std::size_t n)
+        : count(n), drains(n > 1 && getOptions().amr.parallel ? std::min(n, patchWorkers()) : 1) {}
+
+    auto maximum(auto const &visit) const {
+        using Bounds = std::array<double, 4>;
+        Bounds result{};
+        std::vector<Bounds> partial(drains - 1);
+        std::atomic<std::size_t> next{0};
+        auto const drain = [&](std::size_t i) {
+            Bounds bounds{};
+            auto const claim = [&](std::size_t serial) {
+                return drains == 1 ? serial : next.fetch_add(1, std::memory_order_relaxed);
+            };
+            for (auto j = claim(0); j < count; j = claim(j + 1)) visit(j, bounds);
+            (i ? partial[i - 1] : result) = bounds;
+        };
+        runPatches(drains, drains, &drain, [](void const *context, std::size_t i) {
+            (*static_cast<decltype(drain) *>(context))(i);
+        });
+        for (auto const &bounds : partial)
+            for (int d = 0; d < 3; ++d)
+                result[d] = std::max(result[d], bounds[d]);
+        return result;
+    }
+};
+
+// A single local drain visits the whole layout in order. Round each patch
+// to its wire representation before folding, just like the owner exchange.
+template <std::size_t N>
+void storeRow(std::vector<double> &rows, std::size_t j, std::array<long double, N> &total,
+    std::array<double, N - 1> const &packed, double binding) {
+    if (rows.empty()) {
+        for (std::size_t i = 0; i < packed.size(); ++i) total[i] += packed[i];
+        total.back() += binding;
+    } else {
+        auto const row = rows.data() + j * N;
+        std::copy(packed.begin(), packed.end(), row);
+        row[N - 1] = binding;
+    }
+}
 
 // The mean can donate this much energy without exhausting the thermal
 // energy anywhere in the polynomial. Bound the fluctuations in the
@@ -180,6 +250,8 @@ void apply(Mesh &mesh, std::vector<std::vector<double>> &work) {
             for (std::size_t i = 0; i < work[p].size(); ++i) {
                 energy[i] += work[p][i];
             }
+            if constexpr (requires { mesh.limitGravityWork(p); })
+                mesh.limitGravityWork(p);
         }
     });
 }

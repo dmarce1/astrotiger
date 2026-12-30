@@ -173,6 +173,7 @@ struct Device {
     virtual bool eulerTick(Tick tick, SpaceTime<D> const *table, double updateSwitch) = 0;
     virtual void setRate(double x, double y, double z) = 0;
     virtual void refresh(double dt, unsigned char const *flags) = 0;
+    virtual void shockNormals(unsigned char const *normals) = 0;
     virtual void beginMassFluxes(std::size_t cells, int mortars) = 0;
     virtual void exportMassFluxes(void *dest) = 0;
     virtual void sync(Modes<D, relativistic> const *all, Change<D> const *changes,
@@ -203,7 +204,7 @@ struct Device {
         double *momentum) = 0;
     static std::unique_ptr<Device> create(
         Basis<D> const& basis, Cell<D> *cells, int count, CellMetrics const &metrics,
-        Parameters parameters);
+        Parameters parameters, bool patchShocks = false);
 };
 
 #ifndef __CUDACC__
@@ -505,6 +506,27 @@ public:
                 std::memcpy(&integrals[k], storage.data() + j * sizeof(double), sizeof(double));
             }
         }
+    }
+
+    // A partition receives the owner's shock normals in the trace exchange.
+    // Upload only the two active prefixes. A waiting parent's bits remain
+    // resident, even when no local cell advances on a fine tick.
+    void shockNormals(auto const &grids) requires(!relativistic) {
+        bool any = false;
+        for (std::size_t p = 0; p < grids.size(); ++p) {
+            int const i = offset_[p];
+            int const slot = i < step_.owned ? i : step_.active + (i - step_.owned);
+            if (i < 0 || (i >= step_.active && i < step_.owned) ||
+                slot >= step_.active + step_.imports) continue;
+            auto const &mask = grids[p].shockFlags();
+            if (mask.empty()) continue;
+            if (!any) flags_.assign(step_.active + step_.imports, 0);
+            any = true;
+            std::copy(mask.begin(), mask.end(), flags_.begin() + slot);
+        }
+        if (any || !flags_.empty()) device_->shockNormals(any ? flags_.data() : nullptr);
+        if (!any && step_.active == step_.owned && step_.imports == prefix_[0].imports)
+            flags_.clear();
     }
 
     // ExchangePlan already maps a remote patch to a compact donor strip.

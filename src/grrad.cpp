@@ -6,6 +6,7 @@
 
 #include "grrad.hpp"
 #include "grrad_boost.hpp"
+#include "grrad_validated.hpp"
 
 namespace grrad {
 namespace {
@@ -307,15 +308,16 @@ Moments m1(double energy, Vec const &flux) {
 }
 
 void Material::validate() const {
-    lorentz(velocity);
-    if (!(absorption >= 0 && scattering >= 0 && equilibrium >= 0 &&
-            std::isfinite(absorption + scattering) && std::isfinite(equilibrium))) {
-        throw std::domain_error("Invalid radiation material");
-    }
+    detail::validateThermal(*this);
+    detail::validateOpacity(absorption, scattering);
 }
 
 Force interaction(Moments const &m, Material const &matter) {
     matter.validate();
+    return detail::interactionValidated(m, matter);
+}
+
+Force detail::interactionValidated(Moments const &m, Material const &matter) {
     Vec const &v = matter.velocity;
     auto const rest = boost(m, {-v[0], -v[1], -v[2]});
     Force s{matter.absorption * (matter.equilibrium - rest.energy)};

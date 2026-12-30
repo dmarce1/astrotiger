@@ -124,11 +124,28 @@ Burn Network::advance(double rho, double thermal, double dt, std::span<double> v
             !(std::isfinite(*totalEnergy) && *totalEnergy >= thermal))) {
         throw std::invalid_argument("Invalid nuclear cell energies");
     }
-    if (values.size() != count ||
-        !(rho > 0 && std::isfinite(rho) && thermal > 0 && std::isfinite(thermal) && dt >= 0 &&
-            std::isfinite(dt))) {
+    if (values.size() != count || !(dt >= 0 && std::isfinite(dt))) {
         throw std::invalid_argument("Invalid nuclear cell state or duration");
     }
+    return integrateCell(rho, thermal, dt, values, internalEnergy, totalEnergy);
+}
+
+Burn Network::burnParcel(double rho, double seconds, std::span<double> values,
+    double& thermal, double& total) const {
+#ifndef NDEBUG
+    return burnConserved(rho, seconds, values, thermal, total);
+#else
+    // HydroBurnStep checked seconds and the species count. This pure thermal
+    // parcel has identical internal and total energy in distinct storage.
+    FloatingEnvironment guard;
+    return integrateCell(rho, thermal, seconds, values, &thermal, &total);
+#endif
+}
+
+Burn Network::integrateCell(double rho, double thermal, double dt, std::span<double> values,
+    double* internalEnergy, double* totalEnergy) const {
+    if (!(rho > 0 && std::isfinite(rho) && thermal > 0 && std::isfinite(thermal)))
+        throw std::invalid_argument("Invalid nuclear cell state or duration");
     double const scale = internalEnergy ? rho : 1;
     Fractions x;
     for (std::size_t i = 0; i < count; ++i) {

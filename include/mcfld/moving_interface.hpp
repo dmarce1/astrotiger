@@ -33,8 +33,13 @@ namespace moving_interface {
         }
         Vec3 result{};
         result[axis] = static_cast<double>(side);
+#ifndef NDEBUG
+        validateNormal(result);
+#endif
         return result;
     }
+
+namespace detail {
 
     // Fixed-grid-face currents normalized to the Newtonian reservoir E_com/gamma.
     // The current upwind advective closure remains admissible at large tau*v/c.
@@ -42,7 +47,6 @@ namespace moving_interface {
     // so sigma*width equals twice the integrated owner normal optical resistance.
     inline Coefficients coefficients(VelocityVector const& velocity, Velocity lightSpeed,
         Extinction sigma, Length width, Vec3 const& outwardNormal) {
-        validateNormal(outwardNormal);
         double const gamma = radiation_frame::lorentzFactor(velocity, lightSpeed);
         double const b = gamma * radiation_frame::dot(velocity, outwardNormal) / lightSpeed;
         double const a = std::sqrt(1.0 + b * b);
@@ -62,7 +66,6 @@ namespace moving_interface {
     // directions swept across that face by material motion.
     inline Vec3 direction(VelocityVector const& velocity, Velocity lightSpeed,
         Vec3 const& outwardNormal, double radialSample, double azimuthSample) {
-        validateNormal(outwardNormal);
         double const gamma = radiation_frame::lorentzFactor(velocity, lightSpeed);
         Vec3 beta{};
         for (int d = 0; d < 3; ++d) {
@@ -108,7 +111,6 @@ namespace moving_interface {
 
     inline Vec3 meanDirection(
         VelocityVector const& velocity, Velocity lightSpeed, Vec3 const& outwardNormal) {
-        validateNormal(outwardNormal);
         double const gamma = radiation_frame::lorentzFactor(velocity, lightSpeed);
         double const normalBeta = radiation_frame::dot(velocity, outwardNormal) / lightSpeed;
         double const b = gamma * normalBeta;
@@ -125,21 +127,42 @@ namespace moving_interface {
         return result;
     }
 
-    // Cartesian callers retain their original API; embedded faces supply their
-    // own outward unit normal through the overloads above.
+}    // namespace detail
+
+    // Check arbitrary normals at entry. The Cartesian overloads construct an
+    // exact unit vector from the checked axis and side.
+    inline Coefficients coefficients(VelocityVector const& velocity, Velocity lightSpeed,
+        Extinction sigma, Length width, Vec3 const& outwardNormal) {
+        validateNormal(outwardNormal);
+        return detail::coefficients(velocity, lightSpeed, sigma, width, outwardNormal);
+    }
+
+    inline Vec3 direction(VelocityVector const& velocity, Velocity lightSpeed,
+        Vec3 const& outwardNormal, double radialSample, double azimuthSample) {
+        validateNormal(outwardNormal);
+        return detail::direction(velocity, lightSpeed, outwardNormal, radialSample, azimuthSample);
+    }
+
+    inline Vec3 meanDirection(
+        VelocityVector const& velocity, Velocity lightSpeed, Vec3 const& outwardNormal) {
+        validateNormal(outwardNormal);
+        return detail::meanDirection(velocity, lightSpeed, outwardNormal);
+    }
+
     inline Coefficients coefficients(VelocityVector const& velocity, Velocity lightSpeed,
         Extinction sigma, Length width, int axis, int side) {
-        return coefficients(velocity, lightSpeed, sigma, width, axisNormal(axis, side));
+        return detail::coefficients(velocity, lightSpeed, sigma, width, axisNormal(axis, side));
     }
 
     inline Vec3 direction(VelocityVector const& velocity, Velocity lightSpeed, int axis, int side,
         double radialSample, double azimuthSample) {
-        return direction(velocity, lightSpeed, axisNormal(axis, side), radialSample, azimuthSample);
+        return detail::direction(
+            velocity, lightSpeed, axisNormal(axis, side), radialSample, azimuthSample);
     }
 
     inline Vec3 meanDirection(
         VelocityVector const& velocity, Velocity lightSpeed, int axis, int side) {
-        return meanDirection(velocity, lightSpeed, axisNormal(axis, side));
+        return detail::meanDirection(velocity, lightSpeed, axisNormal(axis, side));
     }
 
 }    // namespace moving_interface

@@ -223,26 +223,8 @@ namespace problems::volume::sphere {
 
 template <class U>
 inline m::Summary launch(Job const& job, auto const& output) {
-    job.check();
-    std::vector<hpx::future<void>> replies;
-    for (auto const& site : hpx::find_remote_localities())
-        replies.push_back(hpx::async<amrVolumeSphere_action>(site, job, int(m::momentOrder<U>)));
-    m::Summary result;
-    std::exception_ptr failure;
-    try {
-        result = evolve<U>(job, output);
-    } catch (...) {
-        failure = std::current_exception();
-    }
-    for (auto& reply : replies) {
-        try {
-            reply.get();
-        } catch (...) {
-            if (!failure) failure = std::current_exception();
-        }
-    }
-    if (failure) std::rethrow_exception(failure);
-    return result;
+    return m::runOwners<amrVolumeSphere_action>(job,
+        [&] { return evolve<U>(job, output); }, int(m::momentOrder<U>));
 }
 
 }    // namespace problems::volume::sphere

@@ -227,6 +227,19 @@ public:
     }
     void clearMassFluxes();
     void exchangeGravityPotential(std::vector<std::vector<double>> &phi);
+    // A gravitational energy debit can cross the cold EOS curve even
+    // while internal energy remains positive. Limit gas and species
+    // together, preserving all means, after settling the face work.
+    void limitGravityWork(size_t p) requires(isHelmholtz) {
+        auto &grid = grids_[p];
+        bool limited = false;
+        Grid::checkPlasma(grid.np1State_, region(p).box, grid.species_,
+            [&](auto, auto const &) { limited = true; });
+        // checkPlasma already handles local mixtures. Passive tracers
+        // and a sole species must also follow a flattened gas density.
+        if (limited && speciesCount_ && (speciesCount_ == 1 || !getOptions().hydro.localPlasma()))
+            grid.species_.template limit<D, order, Degree::total>(speciesCount_, grid.np1State_.getDensity());
+    }
     // The face topology also exists immediately after remapping, before
     // any transport. Visit in layout order with the same compact ghost
     // indices as visitMassFluxes. Each mixed subface is a separate pair.
@@ -345,6 +358,8 @@ private:
     bool correctRemap(Layout const &layout, std::span<Fields> fields,
         std::span<Moments> removed) requires(hasTracer);
     auto predict(Cell cell, int field, Prediction weights) const;
+    void detectShocks(Stage stage) requires(hasTracer);
+    bool transverseShock(Interface const &face) const;
     Fields padded(int patch, Stage stage) const;
     auto& limiterStorage(int patch, int stage);
     void limit(int scratch, Stage stage, bool check = true,

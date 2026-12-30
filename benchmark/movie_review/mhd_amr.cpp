@@ -129,7 +129,8 @@ int main(int argc, char **argv) try {
                 u[f] = fields[f][0][c];
             if (!(u.getDensity() > 0 && u.getPressure() > 0))
                 throw std::runtime_error("Nonphysical MHD cell mean");
-            return std::array<double, 2>{u.getPressure(), u[6] / tests::fieldUnit};
+            return std::array<double, 3>{
+                u.getPressure(), u[6] / tests::fieldUnit, u[5] / tests::fieldUnit};
         });
         log << frame << ',' << step << ',' << time << ',' << n << ',' << grid.size() << ','
             << grid.cells() << ',' << changes << ',' << total[3] << ',' << total[4] << ','

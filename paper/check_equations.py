@@ -30,7 +30,7 @@ def inventory(name="octoII"):
 def index():
     audit = (HERE / "equation_audit.md").read_text()
     rows = re.findall(r"^\| \[(\d+)\]\((.+?)\) \| (.+)$", audit, re.M)
-    assert len(rows) == 102
+    assert len(rows) == 113
     assert [(int(n), link) for n, link, _ in rows] == list(enumerate(inventory(), 1))
     assert all(re.search(r"/blob/[a-f0-9]{40}/.+#L\d+-L\d+", text) for _, _, text in rows)
 
@@ -324,6 +324,54 @@ def phase_checks():
         assert math.isclose(fraction/(1-fraction), ratio)
 
 
+def patch_and_material_checks():
+    # An explicit coarse predictor spans exactly the two adjacent fine steps.
+    limits = [F(1), F(7, 2), F(12)]
+    interval = max(2**i*min(limits) for i in range(4) if 2**i*min(limits) <= max(limits))
+    steps = [max(interval/2**i for i in range(4) if interval/2**i <= d) for d in limits]
+    assert steps == [1, 2, 8]
+    steps[-1] = min(steps[-1], 2*steps[-2])
+    assert steps == [1, 2, 4]
+    # Diffusion across one transverse jump moves energy down the gradient.
+    left, right, eta, h = F(3), F(1), F(1, 8), F(1, 2)
+    flux = eta*3**2*(left-right)/h
+    assert flux > 0 and (left+right)*flux/2 == eta*9*(left**2-right**2)/(2*h)
+    assert math.isclose(math.pi*(math.pi/6)**(2/3), 2.0408713117328876)
+    for ratio in (F(1, 10), F(2)):
+        fraction = min(F(9, 10), ratio)
+        q = 1-fraction
+        assert q >= F(1, 10)
+        tracer = 2*float(q)**(1/1.4)
+        assert math.isclose(tracer**1.4, 2**1.4*float(q))
+        assert q*7 + fraction*7 == 7
+    # Classical spherical critical nucleus, and two different pivot weights.
+    sigma, v, kt, log_s = 3., 0.15, 2., math.log(5.)
+    radius = 2*sigma*v/(kt*log_s)
+    mu = (36*math.pi*v**2)**(1/3)*sigma/kt
+    assert math.isclose(4*math.pi*sigma*radius**2/(3*kt), 4*mu**3/(27*log_s**2))
+    for volume in (F(1), F(7, 3), F(8)):
+        w = (volume-1)/7
+        assert (1-w) + 8*w == volume
+        assert (1-w)/volume + 8*w/volume == 1
+    # Mean of 3(1-mu^2)/2, and the circular limit of the elliptical law.
+    assert F(3, 2)*(1-F(1, 3)) == 1
+    x, y, ax, ay = 3, 4, -2, 5
+    angular = x*ay-y*ax
+    for omega in (F(-2), F(0), F(3, 4)):
+        energy = ((ax+omega*y)**2+(ay-omega*x)**2-omega**2*(x*x+y*y))/2
+        assert energy == F(ax*ax+ay*ay, 2)-omega*angular
+        assert (x*omega*x+y*omega*y)/(x*x+y*y) == omega
+    # At rest the unnormalized crossing density integrates to twice O.
+    for depth in (F(1, 3), F(2, 3), F(3)):
+        p, leakage, incident = 4/(3*depth+2), 7/(3*depth+2), F(2)
+        outgoing = leakage + (1-p)*incident
+        assert incident-outgoing == p*incident-leakage
+        a, b = 2*(outgoing+incident), 3*(outgoing-incident)
+        assert min(a, a+b) >= 0
+        assert (a/2+b/3)/(2*outgoing) == 1
+        assert (a/2-b/3)/2 == incident
+
+
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Enable Python assertions to run equation checks.")
@@ -339,4 +387,5 @@ if __name__ == "__main__":
     taper_checks()
     treepm_checks()
     phase_checks()
-    print("102 indexed equations and selected independent algebra checks passed.")
+    patch_and_material_checks()
+    print("113 indexed equations and selected independent algebra checks passed.")

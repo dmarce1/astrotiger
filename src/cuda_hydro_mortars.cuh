@@ -155,6 +155,14 @@ __device__ void predictedModes(Modes<D, sr> &out, History<D, sr> h, int cell, in
     out.value[f][m] = value;
 }
 
+// High bits retain the cell normals across fine-only substeps. Low bits
+// still index same-level positive faces, including periodic seams.
+template <int D>
+__device__ bool transverseMortar(Cell<D> const *cells, Mortar edge) {
+    auto const normals = (cells[edge.fine].transverse | cells[edge.coarse].transverse) >> D;
+    return (normals & ~(1u << edge.axis)) != 0;
+}
+
 // Mortars use dt F in the fine-face orientation. A waiting parent can
 // be the only local cell, in which case use half its dt for each fine tick.
 template <int D>
@@ -220,7 +228,8 @@ __global__ void rkMortars(Basis<D> const *basis, MortarBasis<D> const *table,
             double const w = rotation.factor(provisional ? cells[edge.coarse] : fine) *
                 speed(params, b, fine, edge.axis, q);
             auto const flux = riemann(edge.coarseSide ? large : small,
-                edge.coarseSide ? small : large, edge.axis, params, w, false, error);
+                edge.coarseSide ? small : large, edge.axis, params, w,
+                !sr && transverseMortar(cells, edge), error);
             for (int f = 0; f < M::fields; ++f) samples[f][t] = flux.u[f];
         }
         __syncthreads();
@@ -288,7 +297,8 @@ __global__ void aderMortars(Basis<D> const *basis, MortarBasis<D> const *table,
         double const factor = D == 3 && rotation ? rotation[fine.rotationSlot].factor[time] : 1;
         double const w = factor * speed(params, b, fine, edge.axis, q);
         auto const flux = riemann(edge.coarseSide ? large : small,
-            edge.coarseSide ? small : large, edge.axis, params, w, false, nullptr);
+            edge.coarseSide ? small : large, edge.axis, params, w,
+            transverseMortar(cells, edge), nullptr);
         for (int f = 0; f < fields; ++f) samples[f][t] = flux.u[f];
     }
     __syncthreads();

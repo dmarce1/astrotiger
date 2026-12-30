@@ -129,12 +129,13 @@ void runFld(Run const &run) {
         cycles += result.cycles;
         residual = std::max(residual, result.relativeResidual);
         if (exchange) {
+            radiation::MultigroupStep const step(rho, mu, gamma, dt, ratio);
             for (std::size_t p = 0; p < cells; ++p) {
                 for (std::size_t g = 0; g < groups; ++g) {
                     state[g] = {energy[g * cells + p], 0, 0, 0};
                 }
                 Exchange::Gas material{0, 0, 0, gas[p]};
-                exchange->solve(state, material, rho, mu, gamma, dt, ratio);
+                exchange->solve(state, material, step);
                 gas[p] = material[3];
                 for (std::size_t g = 0; g < groups; ++g) {
                     energy[g * cells + p] = state[g][0];
