@@ -78,7 +78,7 @@ namespace {
                 SahaMixture(plasma, h.sahaH2, h.sahaDeuterium, h.sahaHydrogenIons,
                     h.sahaDeuteriumIons, h.sahaHeliumHydrides, h.sahaLithiumHydrides,
                     h.sahaOxygenMolecules, h.sahaDeuteratedOxygen, h.sahaOxygenIons,
-                    h.sahaDeuteratedOxygenIons, h.sahaFormylIons, h.sahaIsoformylIons) :
+                    h.sahaDeuteratedOxygenIons, h.sahaFormylIons, h.sahaIsoformylIons, h.sahaCarbonHydrides) :
                 SahaMixture(h);
             if (invertSaha(table, mixture, density, target, variable, t, state)) {
                 gas = {state.pressure.value / pressureUnit, std::sqrt(state.soundSquared) / h.velocityUnit,
@@ -92,7 +92,8 @@ namespace {
                     state.coPlusFraction, state.ohPlusFraction, state.h2oPlusFraction, state.h3oPlusFraction,
                     state.odPlusFraction, state.hdoPlusFraction, state.d2oPlusFraction,
                     state.h2doPlusFraction, state.hd2oPlusFraction, state.d3oPlusFraction,
-                    state.hcoPlusFraction, state.dcoPlusFraction, state.hocPlusFraction, state.docPlusFraction};
+                    state.hcoPlusFraction, state.dcoPlusFraction, state.hocPlusFraction, state.docPlusFraction,
+                    state.chFraction, state.cdFraction, state.chPlusFraction, state.cdPlusFraction};
             }
         } else if (solve(table, density, target, variable, t, result, plasma) &&
             validate(result, Component::total) == Status::success) {
@@ -119,7 +120,7 @@ Thermal fromEnergy(double rho, double energy, chemistry::Plasma<double> plasma) 
         double rho, energy, abar, zbar, densityUnit, velocityUnit;
         bool sahaH2, sahaDeuterium, sahaHydrogenIons, sahaDeuteriumIons, sahaHeliumHydrides,
             sahaLithiumHydrides, sahaOxygenMolecules, sahaDeuteratedOxygen, sahaOxygenIons,
-            sahaDeuteratedOxygenIons, sahaFormylIons, sahaIsoformylIons;
+            sahaDeuteratedOxygenIons, sahaFormylIons, sahaIsoformylIons, sahaCarbonHydrides;
         Thermal gas;
     };
     thread_local Last last{};
@@ -141,7 +142,7 @@ Thermal fromEnergy(double rho, double energy, chemistry::Plasma<double> plasma) 
         h.sahaOxygenMolecules != last.sahaOxygenMolecules ||
         h.sahaDeuteratedOxygen != last.sahaDeuteratedOxygen || h.sahaOxygenIons != last.sahaOxygenIons ||
         h.sahaDeuteratedOxygenIons != last.sahaDeuteratedOxygenIons || h.sahaFormylIons != last.sahaFormylIons ||
-        h.sahaIsoformylIons != last.sahaIsoformylIons ||
+        h.sahaIsoformylIons != last.sahaIsoformylIons || h.sahaCarbonHydrides != last.sahaCarbonHydrides ||
         mixture != h.sahaMixture || !std::ranges::equal(elements, plasma.elements)) {
         if (h.localSaha)
             elements.assign(plasma.elements.begin(), plasma.elements.end());
@@ -154,6 +155,7 @@ Thermal fromEnergy(double rho, double energy, chemistry::Plasma<double> plasma) 
             h.sahaDeuterium, h.sahaHydrogenIons, h.sahaDeuteriumIons, h.sahaHeliumHydrides,
             h.sahaLithiumHydrides, h.sahaOxygenMolecules, h.sahaDeuteratedOxygen, h.sahaOxygenIons,
             h.sahaDeuteratedOxygenIons, h.sahaFormylIons, h.sahaIsoformylIons,
+            h.sahaCarbonHydrides,
             invert(rho, energy, helmholtz::Variable::energy, plasma)};
     }
     return last.gas;
