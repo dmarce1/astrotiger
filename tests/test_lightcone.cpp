@@ -96,6 +96,32 @@ TEST(Lightcone, ProjectionRespectsLongitudeSeamAtBeltEdges) {
     }
 }
 
+TEST(Lightcone, RoundedLongitudesStayOnTheirSideOfEachMeridian) {
+    for (int n : {1, 2, 16, 8192}) {
+        for (double z : {-2., 0., 2.}) {
+            // Rotate from +x through all four meridians. At the equator
+            // each meridian is also a pixel boundary for even Nside.
+            for (int q = 0; q < 4; ++q) {
+                auto const pixel = [&](double y) {
+                    Vector ray{1., y, z};
+                    for (int k = 0; k < q; ++k)
+                        ray = {-ray[1], ray[0], z};
+                    return lightcone::nestedPixel(n, ray);
+                };
+                EXPECT_EQ(pixel(-0x1p-55), pixel(-1.e-10));
+                EXPECT_EQ(pixel(0x1p-55), pixel(1.e-10));
+                EXPECT_EQ(pixel(-0.), pixel(0.));
+                if (z != 0) {
+                    int const first = z > 0 ? 0 : 8;
+                    EXPECT_EQ(pixel(-0x1p-55) / (n * n), first + (q + 3) % 4);
+                    EXPECT_EQ(pixel(0.) / (n * n), first + q);
+                }
+            }
+        }
+        EXPECT_EQ(lightcone::nestedPixel(n, {-0x1p-600, -0x1p-600, 0x1p600}) / (n * n), 2);
+    }
+}
+
 TEST(Lightcone, ProjectionIgnoresDirectionScale) {
     for (double z : {-4., 1., 4.}) {
         int const pixel = lightcone::nestedPixel(8192, {1., -2., z});

@@ -312,6 +312,8 @@ target_link_libraries(fo_ccz4 PUBLIC dg_transforms)
 
 add_executable(ffe_pulsar benchmark/ffe/main.cpp)
 target_link_libraries(ffe_pulsar PRIVATE dg_transforms)
+add_executable(ffe_oblique benchmark/ffe/oblique.cpp)
+target_link_libraries(ffe_oblique PRIVATE fo_ccz4)
 
 include(src/grrad.cmake)
 
@@ -818,6 +820,7 @@ endif()
 include(cmake/binary_puncture.cmake)
 include(cmake/binary_inspiral.cmake)
 include(cmake/amr_spacetime.cmake)
+include(cmake/relativistic_amr.cmake)
 include(cmake/amr_noh.cmake)
 include(cmake/amr_corner.cmake)
 include(cmake/amr_volume_tube.cmake)
@@ -828,6 +831,7 @@ include(cmake/amr_coupled_checks.cmake)
 include(cmake/amr_coupled_options.cmake)
 include(cmake/amr_radiation_cli.cmake)
 include(cmake/amr_benchmark_cli.cmake)
+include(cmake/curvature_synchrotron.cmake)
 
 if(OCTOII_BUILD_MMS)
   set_source_files_properties(src/problems.cpp PROPERTIES COMPILE_DEFINITIONS OCTOII_BUILD_MMS)
@@ -1055,6 +1059,14 @@ if(BUILD_TESTING)
   set_tests_properties(FfePulsar.Wind PROPERTIES PASS_REGULAR_EXPRESSION "michel_outer")
   add_test(NAME FfePulsar.InvalidSpin COMMAND ffe_pulsar dipole 33 12 3 4 1 1 1 1)
   set_tests_properties(FfePulsar.InvalidSpin PROPERTIES WILL_FAIL TRUE)
+
+  add_executable(ffe_gr_tests tests/test_ffe_gr.cpp)
+  target_link_libraries(ffe_gr_tests PRIVATE fo_ccz4 GTest::gtest_main)
+  gtest_discover_tests(ffe_gr_tests)
+  add_test(NAME FfeOblique.Star COMMAND ffe_oblique gr 45 13 8 10 36 4 0.01509 1)
+  add_test(NAME FfeOblique.Orthogonal COMMAND ffe_oblique flat 90 11 8 8 3 0.2 0.2 1 --fields)
+  add_test(NAME FfeOblique.InvalidTilt COMMAND ffe_oblique gr 181)
+  set_tests_properties(FfeOblique.InvalidTilt PROPERTIES WILL_FAIL TRUE)
 
   # Uniform Cartesian cases and oblique periodic MHD waves. Advance all
   # three moment hierarchies through physical faces and material updates.
