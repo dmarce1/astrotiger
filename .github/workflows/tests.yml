@@ -2,7 +2,7 @@ name: OctoII tests
 
 on:
   push:
-    branches: [main, github_tests]
+    branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -32,7 +32,6 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-          fetch-depth: 2
 
       - name: Check source length and launcher
         run: |
@@ -43,7 +42,7 @@ jobs:
         run: |
           sudo apt-get -o DPkg::Lock::Timeout=120 update -qq
           sudo apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends \
-            build-essential gcc-15 g++-15 cmake ninja-build pkg-config curl git gdb \
+            build-essential gcc-15 g++-15 cmake ninja-build pkg-config curl git \
             libasio-dev libhwloc-dev libboost-dev libfftw3-dev libgtest-dev \
             libhdf5-dev libsilo-dev python3-numpy python3-h5py
 
@@ -67,6 +66,9 @@ jobs:
 
       - name: Configure OctoII
         run: |
+          # Record the target selected by the project's -march=native.
+          lscpu | grep -E 'Model name|Flags'
+          "$CXX" --version
           echo "LD_LIBRARY_PATH=$HOME/.cache/octoii/hpx/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
           /usr/bin/cmake -S . -B /var/tmp/octoii-build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
@@ -75,24 +77,6 @@ jobs:
 
       - name: Verify HDF5 and GoogleTest linkage
         run: /usr/bin/cmake --build /var/tmp/octoii-build --target compare_patch_fields grrad_tests
-
-      - name: Compare the original Release cases on this runner
-        if: github.event_name == 'push' && github.ref == 'refs/heads/github_tests'
-        run: |
-          build=/var/tmp/octoii-build
-          lscpu | grep -E 'Model name|Flags'
-          git log -2 --oneline
-          # This branch-only comparison warms the same build tree. Rebuild
-          # every affected target from HEAD before the full CTest step.
-          files=(include/lepton_faces.hpp include/lepton_stream.hpp src/synchronized_binary.hpp)
-          git restore --source=HEAD^ -- "${files[@]}"
-          /usr/bin/cmake --build "$build" --target octoII octoII_tests
-          "$build/octoII_tests" --gtest_filter='SeparateLeptons/*.*Counterstream*' --gtest_brief=1 || echo "Baseline transport failed"
-          APEX_DISABLE=1 gdb -nx -batch -ex run -ex 'p $_siginfo.si_code' -ex 'x/i $pc' -ex 'bt 5' \
-            --args "$build/octoII" --hpx:threads=1 --hpx:use-process-mask --output.enabled=false \
-            --run.problem=synchronized_binary --run.finalTime=.001 || echo "Baseline debugger finished"
-          git restore --source=HEAD -- "${files[@]}"
-          git diff --exit-code
 
       - name: Build OctoII and all default tests
         run: /usr/bin/cmake --build /var/tmp/octoii-build

@@ -104,10 +104,8 @@ inline void streamRank(std::span<typename MultigroupExchange<rank>::Moments cons
                 auto& hi = next[x + 1 < width ? i + stride : i - (width - 1) * stride];
                 auto const flux = shellFlux<rank>(u, closure, d);
                 for (std::size_t f = 0; f < u.size(); ++f) {
-                    double moment = u[f], flow = flux[f];
-                    double const weight = prepareMoment(moment, flow, courant);
-                    lo[f] += weight * (moment - flow);
-                    hi[f] += weight * (moment + flow);
+                    lo[f] += weightedFace(u[f], -flux[f], courant);
+                    hi[f] += weightedFace(u[f], flux[f], courant);
                 }
                 stride *= width;
             }
