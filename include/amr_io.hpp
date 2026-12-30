@@ -413,7 +413,7 @@ namespace detail {
             auto const& omega = mesh.omega();
             if (gravity && (D != 3 || mhd || scaled || omega.rotating() ||
                     requires { requires State::kSRHD; } ||
-                    requires { requires State::kHelmholtz; } ||
+                    (requires { requires State::kHelmholtz; } && (gravity->particles || gravity->stream)) ||
                     !(gravity->length > 0 && std::isfinite(gravity->length) &&
                         gravity->constant > 0 && std::isfinite(gravity->constant)))) {
                 throw std::invalid_argument("Invalid AMR gravity configuration");
@@ -467,7 +467,7 @@ namespace detail {
                 if (version != 10)
                     forbid("acoustic_length", "acoustic_direction", "acoustic_tau");
                 if (!hasGravity)
-                    forbid("gravity_box_length", "gravity_constant", "gravity_solver");
+                    forbid("gravity_box_length", "gravity_constant", "gravity_solver", "gravity_isolated");
                 if (version != 8 && (file.attrExists("particle_count") || file.nameExists("particles"))) {
                     throw std::runtime_error("Unexpected AMR particle data in " + path);
                 }
@@ -488,6 +488,8 @@ namespace detail {
             if (gravity) {
                 require("gravity_box_length", gravity->length);
                 require("gravity_constant", gravity->constant);
+                if (gravity->isolated || (!writing && file.attrExists("gravity_isolated")))
+                    require("gravity_isolated", int(gravity->isolated));
                 if (writing || stellar || file.attrExists("gravity_solver"))
                     require("gravity_solver", int(gravity->method));
                 else if (gravity->method != gravity::Method::multigrid)

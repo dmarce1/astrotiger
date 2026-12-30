@@ -109,6 +109,48 @@ the initial fuel. Keep the network, isotope order, EOS, units and burn
 limit unchanged. A restart rejects switching between reacting and passive
 evolution.
 
+### Burning with 3D self-gravity
+
+Use a stationary, single-locality RK mesh with `sod_3d` or `sedov_3d`.
+The gas is periodic. The default potential is periodic too. With FFTW3
+and `OCTOII_JAMES=ON`, add `--gravity.isolated=true` to use the
+[James isolated Poisson boundary](https://arxiv.org/abs/1902.08369) with
+multigrid. The gas still crosses opposite faces. An isolated stellar
+calculation must keep the material of interest away from those faces.
+Dark matter, particle formation and distributed gravity require ideal gas.
+
+The following short regression uses the alpha chain and a refined Sod
+discontinuity. It exercises the coupling without modeling a merger.
+
+```sh
+export TMPDIR=/var/tmp
+build=/var/tmp/octoII_reactive_example
+cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release -DOCTOII_BUILD_MMS=OFF \
+    -DOCTOII_HELMHOLTZ=ON -DOCTOII_NUCLEAR_NETWORK=aprox13 -DOCTOII_JAMES=ON
+cmake --build "$build" --target octoII nuclear_hydro_tests
+ctest --test-dir "$build" -R '^(ReactingHydro[.]Split|Problems[.]NuclearGravity)$' --output-on-failure
+"$build/octoII" --hpx:threads=1 --run.problem=sod_3d --gravity.selfGravity=true \
+    --amr.layout=octree --grid.cellsPerAxis=4 --amr.levels=1 --amr.threshold=0.01 \
+    --burn.hydro=true --burn.fuel='{{0.98,He-4},{0.02,C-12}}' \
+    --hydro.densityUnit=2e7 --hydro.velocityUnit=4e8 --burn.timeUnit=1e-6 \
+    --run.finalTime=1e-5 --output.enabled=false
+```
+
+For a burn, the unit cube has side `hydro.velocityUnit * burn.timeUnit`
+in cm, and `G_code = G_cgs * hydro.densityUnit * burn.timeUnit^2`.
+Gravity is weak on the short clock above. The two-level test in
+[`test_nuclear_hydro.cpp`](tests/test_nuclear_hydro.cpp) uses a larger
+dimensionless coupling to resolve the force, subcycles across a coarse–fine
+interface, coarsens the mesh and checks a restarted step. With burning off,
+Sod and Sedov retain the original dimensionless `G = 1`.
+
+Each accepted step brackets the two burns and conservative hydro transport
+with gravity half-kicks. The work uses the same face mass transfers that
+transport the isotopes. The printed `total_energy_change` includes both gas
+and gravitational binding energy. Subtracting the signed `nuclear_heat`
+for the same run segment gives `energy_balance_error`. Checkpoints retain
+the gravitational constant and boundary along with the EOS and network.
+
 ## CUDA burning
 
 Use a CUDA compiler and host standard library with C++20 support. The

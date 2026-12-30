@@ -58,13 +58,14 @@ class BindingRemap {
 
 public:
     template <typename Mesh>
-    BindingRemap(Mesh const &mesh, Field const &phi)
+    BindingRemap(Mesh const &mesh, Field const &phi, bool isolated = false)
       : layout_(mesh.layout()), binding_(mesh.size()), potential_(mesh.size()) {
         // The constant Fourier mode has no binding. With a mean-zero
         // potential it integrates to zero, but resolving a particle well
         // inside a uniform gas cell must not heat one half and cool the other.
         long double mass = 0;
-        for (size_t p = 0; p < mesh.size(); ++p) {
+        // An isolated field binds the entire density, including its mean.
+        for (size_t p = 0; !isolated && p < mesh.size(); ++p) {
             auto const &rho = mesh.state(p).getDensity()[0];
             long double const n = mesh.baseWidth() * amr::refinementPower(mesh.region(p).level);
             mass += std::accumulate(std::begin(rho), std::end(rho), 0.L) / (n * n * n);

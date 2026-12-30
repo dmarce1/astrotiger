@@ -725,11 +725,11 @@ void run(Options const& options) {
             "Distributed AMR requires a patch problem and at least two HPX localities");
     }
     if (gravity) {
-        if ((!volume && !(adaptive && gravityProblem)) || options.hydro.eos != "ideal" ||
-            options.grid.omega.rotating() ||
-            (cosmology ? options.run.mode != "2lpt" : !options.run.mode.empty())) {
-            throw std::invalid_argument("AMR gravity requires stationary 3D ideal gas hydro");
-        }
+        bool const helmholtz = options.hydro.eos == "helmholtz" && volume && !cosmology;
+        if ((!volume && !(adaptive && gravityProblem)) || (!helmholtz && options.hydro.eos != "ideal") ||
+            options.grid.omega.rotating() || (cosmology ? options.run.mode != "2lpt" :
+                !options.run.mode.empty() && !(helmholtz && options.run.mode == "newtonian")))
+            throw std::invalid_argument("AMR gravity requires stationary 3D Newtonian hydro");
     } else if (boundaryFV || fixedHydro) {
         detail::checkBoundaryFV(name, options);
     } else if (periodicDG) {

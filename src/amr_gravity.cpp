@@ -27,6 +27,7 @@
 #include "constants.hpp"
 #include "dark_matter_run.hpp"
 #include "euler_state.hpp"
+#include "hydro_initial.hpp"
 #include "hydro_problems.hpp"
 #include "literature_gravity.hpp"
 #include "options.hpp"
@@ -50,6 +51,17 @@ namespace {
           , cosmology(run.name == "cosmology_3d")
           , length(slab ? 6 * pi : (wave ? 3 : 1))
           , constant(slab ? 1 / (4 * pi) : (wave ? pi * (unstable ? 2.25 : 0.25) : 1)) {
+#ifdef OCTOII_REACTIVE_HYDRO
+            auto const &opts = getOptions();
+            if (opts.burn.hydro) {
+                // G has units of inverse density times inverse time squared.
+                long double const seconds = opts.burn.timeUnit;
+                long double const g = seconds * seconds * getCgsConstants().g * opts.hydro.densityUnit;
+                if (!(g >= std::numeric_limits<double>::min() && g <= std::numeric_limits<double>::max()))
+                    throw std::invalid_argument("Burn units give an unrepresentable gravity constant");
+                constant = double(g);
+            }
+#endif
             if (cosmology) {
                 auto const &options = getOptions();
                 length = options.lptEpoch * options.grid.boxLength;
@@ -94,11 +106,14 @@ namespace {
         auto const mode = options.layout == "octree" ? amr::LayoutMode::octree :
                                                       amr::LayoutMode::patch;
         constexpr bool owned = requires { typename Mesh::Owner; };
+        constexpr bool helmholtz = requires { requires Mesh::State::kHelmholtz; };
         Mesh mesh(run.width, options.levels, mode, options.blockSize, getOptions().grid.omega);
         auto const stepping = options.subcycle ? amr::TimeStepping::subcycle :
                                                  amr::TimeStepping::synchronized;
         bool const mixed = getOptions().gravity.darkMatter;
-        std::string const base = std::string(run.name) + (mixed ? "_gravity_dm" : "_gravity");
+        bool const isolated = getOptions().gravity.isolated;
+        std::string const base = (helmholtz ? "helmholtz_" : "") + std::string(run.name) +
+            (mixed ? "_gravity_dm" : isolated ? "_gravity_isolated" : "_gravity");
         std::vector<dark_matter::Particle> particles;
         auto const method = getOptions().gravity.solver;
         std::optional<ResidentSession> session;
@@ -109,7 +124,7 @@ namespace {
         star_formation::Population stars;
         amr::GravityCheckpoint const metadata{problem.length, problem.constant,
             mixed && !session ? &particles : nullptr, method, session ? &*session : nullptr,
-            formation.enabled ? &stars : nullptr};
+            formation.enabled ? &stars : nullptr, isolated};
         int step = 0, changes = 0, regridOffset = 0;
         size_t fineSteps = 0, updates = 0;
         double time = 0;
@@ -135,6 +150,8 @@ namespace {
                     std::vector<dark_matter::Particle>().swap(particles);
                 }
                 mesh.initialize(problem.length);
+            } else if constexpr (helmholtz) {
+                initializePatchGas(mesh, run.name);
             } else if (problem.cosmology) {
                 particles = initialGasAndMatter(mesh, problem.length, problem.constant);
             } else if (problem.wave) {
@@ -144,7 +161,7 @@ namespace {
             } else {
                 mesh.initialize(initSodShockTube<double, 3>);
             }
-            if constexpr (!owned) {
+            if constexpr (!owned && !helmholtz) {
                 if (species) mesh.initializeSpecies(species);
             }
             while (changes < mesh.maxLevel() && mesh.adapt(options.threshold)) {
@@ -159,7 +176,7 @@ namespace {
             if (time >= run.finalTime)
                 report = mesh.advance(time, time, 0, problem.length, problem.constant, false);
         } else {
-            gravity.emplace(mesh, problem.length, problem.constant, particles, method);
+            gravity.emplace(mesh, problem.length, problem.constant, particles, method, isolated);
             report.initialPotential = gravity->potentialEnergy();
         }
         auto const initial = mesh.totals();
@@ -234,7 +251,9 @@ namespace {
                     regrid.due(step + count), nullptr, stars.referenceDensity);
             } else {
                 result = gravity->advanceBatch(time, run.finalTime, model ? 1 : count, stepping, bool(model));
-                if (model) {
+                if constexpr (helmholtz) {
+                    report.sourceHeat += result.sourceHeat;
+                } else if (model) {
                     double const cooling = formation.coolingTime < 0 ?
                         std::numeric_limits<double>::infinity() : formation.coolingTime;
                     if (star_formation::form(mesh, problem.length, result.time, result.time - time,
@@ -302,7 +321,7 @@ namespace {
                 (f < 3 ? (finalDM.momentum[f] - initialDM.momentum[f]) / volume :
                     double((finalDM.mass - initialDM.mass) / volume));
             if (!(std::abs(change) <= 1.e-9 * std::max(1., std::abs(initial[f])))) {
-                throw std::runtime_error("Periodic AMR gravity mass or momentum conservation failed");
+                throw std::runtime_error("AMR gravity mass or momentum conservation failed");
             }
         }
         if (options.distributed) {
@@ -326,7 +345,8 @@ namespace {
                     "layout_changes=%d stepping=%s fine_steps=%zu cell_updates=%zu\n",
             options.layout.c_str(), mesh.size(), mesh.cells(), finest, changes,
             options.subcycle ? "subcycle" : "synchronized", fineSteps, updates);
-        std::printf("gravity=periodic poisson_width=%d ", report.poissonWidth);
+        std::printf("gravity=%s poisson_width=%d ",
+            isolated ? "isolated boundary=james gas=periodic" : "periodic", report.poissonWidth);
         if (method != gravity::Method::multigrid)
             std::printf("solver=%s ", gravity::methodName(method));
         else
@@ -334,6 +354,15 @@ namespace {
         std::printf("steps=%d mass=%.15g energy=%.15g potential_energy=%.15g "
                     "total_energy_change=%.9g\n",
             step, final[3], final[4], report.finalPotential, energy - startingEnergy);
+        if constexpr (helmholtz) {
+            double const error = (energy - startingEnergy) - report.sourceHeat;
+            if (getOptions().reacting())
+                std::printf("nuclear_heat=%.17g\n", report.sourceHeat);
+            std::printf("gravity_constant=%.17g energy_balance_error=%.17g\n", problem.constant, error);
+            if (!(std::abs(error) <= 1.e-10 * std::max({1., std::abs(initial[4]), std::abs(final[4]),
+                    std::abs(report.initialPotential), std::abs(report.finalPotential)})))
+                throw std::runtime_error("Helmholtz gas, gravity and source energy do not balance");
+        }
         if (model) {
             long double mass = session ? session->stellarMass() : 0;
             if (!session)
@@ -372,11 +401,23 @@ void runAmrGravity(Run const &run) {
     if (!problem.wave && !problem.cosmology && run.name != "sod_3d" && run.name != "sedov_3d") {
         throw std::invalid_argument("AMR self-gravity requires a periodic 3D hydro problem");
     }
-    if (run.order != kHydro.order || getOptions().grid.omega.rotating() ||
-        (!problem.cosmology && getOptions().grid.boxLength != 1) || getOptions().hydro.eos != "ideal") {
-        throw std::invalid_argument("AMR self-gravity requires stationary order-3 ideal gas hydro "
+    auto const &opts = getOptions();
+    if (run.order != kHydro.order || opts.grid.omega.rotating() ||
+        (!problem.cosmology && opts.grid.boxLength != 1)) {
+        throw std::invalid_argument("AMR self-gravity requires stationary order-3 hydro "
                                     "with the problem's original domain");
     }
+#ifdef OCTOII_HELMHOLTZ
+    if (opts.hydro.eos == "helmholtz") {
+        if (problem.wave || problem.cosmology || opts.gravity.darkMatter || opts.amr.distributed ||
+            opts.starFormation.enabled || run.integrator != "rk" || run.srhd)
+            throw std::invalid_argument("Helmholtz gravity requires local Newtonian RK gas on sod_3d or sedov_3d");
+        reportHelmholtz();
+        return evolve<amr::HydroImpl<amr::Hydro::RK, 3, HelmholtzState>>(run, problem);
+    }
+#endif
+    if (opts.hydro.eos != "ideal")
+        throw std::invalid_argument("Unsupported EOS for AMR self-gravity");
     if (getOptions().amr.distributed) {
         if (run.integrator == "ader") evolve<ResidentMesh<amr::AderHydro3D>>(run, problem);
         else evolve<ResidentMesh<amr::Hydro3D>>(run, problem);
