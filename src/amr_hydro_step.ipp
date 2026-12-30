@@ -112,6 +112,16 @@ void HydroImpl<I, D, Model>::advectSpecies(bool retainMass, bool saveSpeeds) {
                     l.cellWidth_ > r.cellWidth_ ? fraction : 1.,
                     r.cellWidth_ > l.cellWidth_ ? fraction : 1.});
         }
+        if constexpr (isHelmholtz && D == 3) {
+            // The absent side of a physical face has zero weight, including
+            // in the donor and antidiffusion sweeps after a limited stage.
+            if (diode_.enabled)
+                diodeFaces(0, [&](Cell c, int, int sign, double *transfer) {
+                    auto &b = grids_[c.patch].species_;
+                    visit(b, c.index, sign > 0 ? *transfer : 0., b, c.index, sign < 0 ? *transfer : 0.,
+                        species::Transfer{transfer + 1, 1, double(sign > 0), double(sign < 0)});
+                });
+        }
     };
     // Both owners form the same signed correction. Only the two cells
     // touching each interface participate, even at a coarse/fine boundary.
@@ -190,6 +200,13 @@ void HydroImpl<I, D, Model>::attempt(
     [[maybe_unused]] bool distributedGpu, [[maybe_unused]] bool retainMass,
     [[maybe_unused]] bool replayCpu, [[maybe_unused]] bool saveSpeeds,
     std::uint8_t const *bins) {
+    if constexpr (isHelmholtz && D == 3) {
+        if (diode_.enabled) {
+            diode_.loss = {};
+            diode_.angular = 0;
+            diode_.transfer.assign(diode_.faces * (1 + size_t(speciesCount_)), 0.);
+        }
+    }
     bool const local = finest > coarsest;
     bool const overlap = partition_ && !distributedGpu && overlapHydro(kAder, isHelmholtz);
     bool const varying = varyingRotation();
@@ -728,6 +745,11 @@ void HydroImpl<I, D, Model>::attempt(
                     }
 #endif
                     OCTOII_APEX_PHASE(fluxTime, "hydro.rk.faces");
+                    if constexpr (isHelmholtz && D == 3)
+                        if (diode_.enabled)
+                            diodeFaces(start, [&](Cell c, int axis, int sign, double *transfer) {
+                                diodeFlux(c, axis, sign, transfer, stepSize(region(c.patch).level), s);
+                            });
                     faces_.forFaces(layout_, exchange_.interfaces, [&](Interface const &face, size_t mixed) {
                         int const level =
                             std::max(region(face.left.patch).level, region(face.right.patch).level);

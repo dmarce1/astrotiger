@@ -18,6 +18,7 @@
 #include "amr_ratio.hpp"
 #include "amr_volume_physical_run.hpp"
 #include "amr_volume_tube_run.hpp"
+#include "dwd.hpp"
 #include "fo_ccz4_wave.hpp"
 #include "grrad_case.hpp"
 #include "grrad_run.hpp"
@@ -44,7 +45,14 @@ namespace {
         bool supportsSRHD = false;
     };
 
+#ifdef OCTOII_DWD
+    void runDwd(Run const &run) { dwd::evolve(dwd::input, run.finalTime); }
+#endif
+
     constexpr Problem catalog[] = {
+#ifdef OCTOII_DWD
+        {"dwd_merger", 120., kHydro, runDwd, "Mehta Double_Det, 3D reacting binary (dwd.* inputs, seconds)"},
+#endif
 #ifdef OCTOII_NUCLEAR
         {"nuclear_burn", 1.e-8, {1, 1}, runNuclearBurn, "constant-density, self-heating nuclear burn"},
 #endif
@@ -404,6 +412,9 @@ namespace {
 #define LOCAL_DRIVER(fn) if (p.solve == fn) return {#fn}
         if (p.solve == runEnsman)
             return {"runEnsman", {}, detail::ensmanFV(name) ? Route::radiationFV : Route::none};
+#ifdef OCTOII_DWD
+        LOCAL_DRIVER(runDwd);
+#endif
         LOCAL_DRIVER(runFoCcz4);
         LOCAL_DRIVER(runGrhdPoisson);
         LOCAL_DRIVER(runKerrSchild);
@@ -586,6 +597,18 @@ void list() {
 
 void run(Options const& options) {
     std::string name = detail::normalize(options.run.problem);
+#ifdef OCTOII_DWD
+    if (name == "dwd_merger") {
+        if (!options.run.mode.empty() || options.amr.distributed || options.amr.levels ||
+            options.grid.omega.rotating() || options.grid.scale.enabled() ||
+            options.hydro.integrator != "rk" || options.hydro.reconstruction != "modal" ||
+            options.reacting() || options.gravity.darkMatter || !options.checkpoint.restart.empty())
+            throw std::invalid_argument("Use dwd.* settings for the local Double_Det driver");
+        auto const &p = *findProblem(name);
+        return p.solve({name, options.run.finalTime ? options.run.finalTime : p.finalTime,
+            dwd::input.width, kHydro.order, true, 0, options.checkpoint.restart, dwd::input.checkpoint});
+    }
+#endif
     bool const useNodal = options.hydro.nodal();
     if (useNodal) checkNodalHydro(options, name);
     bool const mmsAlias = name == "mms";

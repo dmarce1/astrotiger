@@ -43,6 +43,7 @@ For gray implicit Monte Carlo coupled to deterministic diffusion, see
 [MCFLD](MCFLD.md) or run `./build/octoII --run.problem=mcfld`.
 
 For constant-density burns, see [Nuclear networks](NUCLEAR.md).
+For the helium-triggered white dwarf binary, see [Mehta Double_Det](DWD_MERGER.md).
 
 OctoII includes the [block floating point library](bfp/README.md) for CPUs and CUDA.
 The [DG benchmark](benchmark/dg_bfp/README.md) uses its header-only `bfp` CMake target.

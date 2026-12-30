@@ -243,7 +243,10 @@ auto HydroImpl<I, D, Model>::planFor(Layout const& layout) const -> Exchange {
     if (partition_) {
         throw std::logic_error("Replace distributed AMR layouts on the synchronized console mesh");
     }
-    auto index = validateLayout(layout, width_, levels_);
+    Topology<D> topology{};
+    if constexpr (isHelmholtz && D == 3)
+        topology.physical.fill(diode_.enabled);
+    auto index = validateLayout(layout, width_, levels_, topology);
     for (auto const& [level, box] : layout) {
         if (box.pad(1).volume() > std::numeric_limits<int>::max()) {
             throw std::invalid_argument("Padded AMR patch exceeds cell index range");
@@ -393,6 +396,8 @@ void HydroImpl<I, D, Model>::install(Layout const& layout, Exchange&& plan,
     }
     exchange_ = std::move(plan);
     layout_ = layout;
+    if constexpr (isHelmholtz && D == 3)
+        if (diode_.enabled) indexDiode();
     speeds_.resize(size());
     faces_.clear();
 }
@@ -955,7 +960,7 @@ auto HydroImpl<I, D, Model>::taggedLayout(double threshold) const -> Layout {
         }
     };
     visitNeighbors(compare);
-    auto next = makeLayout<D>(width_, std::move(tags), mode_, blockSize_);
+    auto next = makeLayout<D>(width_, std::move(tags), mode_, blockSize_, spatialIndex().topology());
     if (std::equal(layout_.begin(), layout_.end(), next.begin(), next.end(),
             [](auto const& a, auto const& b) { return a.level == b.level && a.box == b.box; })) {
         return {};
