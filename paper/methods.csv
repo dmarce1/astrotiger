@@ -358,3 +358,38 @@ Cosmology,Local and collective transforms for 2LPT,17.22,71,https://github.com/d
 Cosmology,Lattice initialization outside the planning lock,17.22,71,https://github.com/dmarce1/octoII/blob/73013dabbae860bb71bbd090e187bf0b6dc0d80e/src/lpt/lattice.cpp#L126-L150
 Cosmology,Nested lattice checks for both particle layouts,17.22,71,https://github.com/dmarce1/octoII/blob/73013dabbae860bb71bbd090e187bf0b6dc0d80e/tests/test_lpt.cpp#L153-L180
 Verification,Local manufactured-solution transform,17.22,71,https://github.com/dmarce1/octoII/blob/73013dabbae860bb71bbd090e187bf0b6dc0d80e/src/mms_profile.cpp#L26-L38
+Distributed AMR,Nine fixed benchmark cases and routing,17.26,75,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/benchmark/amr_coverage.json#L236-L244
+Distributed AMR,Static gravity comparisons,17.26,75,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/benchmark/check_amr_coverage.py#L2665-L2695
+Distributed AMR,Manufactured fields and particle and nuclear checks,17.26,75,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/benchmark/check_amr_coverage.py#L2718-L2842
+Gravity,Uniform auxiliary solve and restriction for static sources,17.26,75,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/src/amr_static_gravity.ipp#L167-L191
+Dark matter,Leaf weights across a level interface,17.26,75,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/src/amr_dark_matter_mesh.hpp#L196-L227
+Dark matter,Periodic cloud transfer and return,17.26,75,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/src/amr_dark_matter_mesh.hpp#L272-L287
+Dark matter,Strict periodic spatial linking,17.26,75,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/src/rockstar.cpp#L167-L183
+Distributed AMR,Manufactured hydro and radiation with collective retry,17.26,75,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/src/amr_mms.cpp#L207-L289
+Nuclear burning,Constant-density parcels and mass restriction,17.26,75,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/src/amr_nuclear_burn.cpp#L94-L150
+Hydrodynamics,Normal compression and transverse shock flags,17.26,75,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/include/fv_shocks.hpp#L10-L25
+Hydrodynamics,Five-field planar flux selection,17.26,75,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/include/amr_corner_mesh.hpp#L83-L92
+Hydrodynamics,Noh corner regression,17.26,75,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/tests/test_amr_corner_fv.cpp#L120-L166
+Nuclear burning,Acoustic bound and net mass conversion,17.27,75,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/include/detonation.hpp#L13-L77
+Nuclear burning,Fuel refinement and shock suppression,17.27,75,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/include/detonation_amr.hpp#L36-L150
+Nuclear burning,Limited quadrature source,17.27,75,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/include/nuclear_dg.hpp#L125-L143
+Nuclear burning,Planar adaptive front and energy accounting,17.27,75,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/include/planar_detonation.hpp#L148-L266
+Nuclear burning,Probe passages and propagation criteria,17.27,75,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/tests/detonation/planar.cpp#L92-L165
+Nuclear burning,Prescribed slab speeds and resolution controls,17.27,75,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/DETONATION.md#L215-L252
+Nuclear burning,Postshock recovery and reaction length,17.27,75,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/tests/detonation/steady.cpp#L24-L114
+Supernovae,Mass-weighted seeds on reacting leaves,17.28,77,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/include/supernova_hydro.hpp#L21-L110
+Supernovae,History restart and trajectory correction,17.28,77,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/include/supernova_tracers.hpp#L78-L195
+Supernovae,Offline abundance rates and Jacobian,17.28,77,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/tools/supernova/network.py#L75-L136
+Supernovae,Integration between recorded states,17.28,77,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/tools/supernova/network.py#L156-L224
+Supernovae,Homology and remnant selection,17.28,77,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/tools/supernova/ejecta.py#L90-L181
+Supernovae,Deposition and gray diffusion,17.28,77,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/tools/supernova/transport.py#L99-L205
+Supernovae,Continuum and direct cobalt line,17.28,77,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/tools/supernova/transport.py#L208-L248
+Supernovae,Spherical ARTIS input export,17.28,77,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/tools/supernova/artis.py#L11-L74
+Leptons,Independent signs and total stress,17.29,78,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/include/separate_lepton_transport.hpp#L19-L63
+Leptons,Kinetic source and streaming update,17.29,78,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/include/separate_lepton_transport.hpp#L123-L178
+Leptons,Thermal electron replacement,17.29,78,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/src/photon_pairs.hpp#L406-L432
+Relativistic radiation,Comoving pairs and mixture recovery,17.29,78,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/include/grrad_pair.hpp#L21-L50
+Relativistic radiation,Thermal pair spectrum coupling,17.29,78,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/include/grrad_spectrum.hpp#L100-L154
+Relativistic radiation,Distributed face data,17.29,78,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/src/grrad_parallel.cpp#L268-L368
+Relativistic radiation,Thermal pair fluxes,17.29,78,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/src/grrad_transport.cpp#L602-L615
+Relativistic radiation,Distributed spectrum regression,17.29,78,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/tests/grrad_parallel_spectrum.cpp#L229-L282

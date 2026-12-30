@@ -30,7 +30,7 @@ def inventory(name="octoII"):
 def index():
     audit = (HERE / "equation_audit.md").read_text()
     rows = re.findall(r"^\| \[(\d+)\]\((.+?)\) \| (.+)$", audit, re.M)
-    assert len(rows) == 122
+    assert len(rows) == 131
     assert [(int(n), link) for n, link, _ in rows] == list(enumerate(inventory(), 1))
     assert all(re.search(r"/blob/[a-f0-9]{40}/.+#L\d+-L\d+", text) for _, _, text in rows)
 
@@ -431,6 +431,62 @@ def stellar_checks():
     assert sum(p*p for p in dp) == along**2 + sum(p*p for p in recoil)
 
 
+def coupled_checks():
+    # Partial densities give the same conversion bound as the total
+    # variation of mass fractions, independent of the density units.
+    before = (F(1, 2), F(1, 3), F(1, 6))
+    after = (F(1, 3), F(1, 4), F(5, 12))
+    for rho in (F(1, 10), F(10**7)):
+        moved = sum(abs(rho*x - rho*y) for x, y in zip(before, after)) / (2*rho)
+        assert moved == sum(max(0, y-x) for x, y in zip(before, after)) == F(1, 4)
+
+    # The Rayleigh line and reactive Hugoniot conserve total enthalpy
+    # plus kinetic energy in the shock frame when heat q is included.
+    rho0, e0, p0, speed = map(F, (3, 7, 2, 5))
+    for y, q in [(F(1, 4), F(0)), (F(2, 5), F(3, 10))]:
+        rho, u = rho0/y, speed*y
+        p = p0 + rho0*speed**2*(1-y)
+        e = e0 + q + (p+p0)*(1-y)/(2*rho0)
+        assert p + rho*u**2 == p0 + rho0*speed**2
+        assert e + p/rho + u*u/2 == e0 + p0/rho0 + speed**2/2 + q
+
+    # Exact predictor for homologous motion and a volume-weighted
+    # nickel fraction equal to the dimensionless second velocity moment.
+    x, t, h = F(2), F(3), F(1, 5)
+    predictor = x + h*x/t
+    assert x + h*(x/t + predictor/(t+h))/2 == predictor
+    edges = [F(0), F(1, 4), F(2, 3), F(1)]
+    matched = F(0)
+    for a, b in zip(edges, edges[1:]):
+        matched += (b**3-a**3)*(a*a + b*b - (a*b)**2/(a*a+a*b+b*b))
+    assert matched == 1 and F(3, 5)*matched == F(1, 5)/F(1, 3)
+    # Triple alpha with unit rate and pure helium. Check symmetry,
+    # mass number and charge in the molar basis.
+    flux = F(2)**2*F(1, 4)**3/math.factorial(3)
+    he, carbon = -3*flux, flux
+    assert carbon == F(1, 96) and 4*he + 12*carbon == 2*he + 6*carbon == 0
+
+    # Midpoint or implicit work and diffusion preserve the energy budget.
+    for h, theta in [(F(1, 2), F(1, 2)), (F(4), F(1))]:
+        initial, heat, t, td2 = map(F, (2, 1, 5, 4))
+        loss = h*(1/t + t/td2)
+        new = (initial*(1-(1-theta)*loss) + h*heat)/(1 + theta*loss)
+        sample = (1-theta)*initial + theta*new
+        assert new-initial == h*(heat-sample/t-t*sample/td2)
+
+    # Equal numbers in opposing beams can have current at zero momentum.
+    n, p, gamma = F(1, 8), F(3, 4), F(5, 4)
+    plus, minus = n, -n
+    assert gamma**2 == 1+p**2 and p*(plus+minus) == 0
+    assert p/gamma*(plus-minus) == F(3, 20)
+    # Densitized mass substitution leaves total energy unchanged.
+    d, tau, z, b = F(3), F(2), F(1, 2), F(1, 4000)
+    q = d*z
+    assert d*(1+2*b*z) + (tau-2*b*q) == d+tau
+    lapse, shift, v = F(2, 3), F(1, 5), F(1, 4)
+    assert q*(lapse*v-shift) == z*(d*lapse*v-d*shift)
+
+
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Enable Python assertions to run equation checks.")
@@ -449,4 +505,5 @@ if __name__ == "__main__":
     patch_and_material_checks()
     particle_checks()
     stellar_checks()
-    print("122 indexed equations and selected independent algebra checks passed.")
+    coupled_checks()
+    print("131 indexed equations and selected independent algebra checks passed.")

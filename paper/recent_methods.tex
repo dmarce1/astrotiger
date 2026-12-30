@@ -21,7 +21,7 @@ On fixed-width uniform grids, \physicscode{README.md\#L5040-L5055}{multidimensio
 An RK stage refreshes the flags. ADER on CPU and CUDA uses the old means once per step and shares each flag across the space--time face samples. The normal test still uses each Riemann pair.
 On \newphysics{src/amr_hydro_shocks.ipp}{adaptive grids}, the modal and WENO solvers compare cell means across each touching subface.
 A compression $u_L-u_R>0.06\max(c_L,c_R)$ in the tested direction and a pressure ratio greater than $\sqrt{2}$ mark a transverse shock. Here $c_L$ and $c_R$ denote sound speeds, and the ratio places the larger pressure in the numerator.
-The transverse flag alone selects HLLE with the original Einfeldt bounds. Owners transmit the flags with limited traces or predictors. A waiting level retains its marks while the active child compares against the coarse predictor.
+The transverse flag alone selects HLLE with the original Einfeldt bounds. Section~\ref{sec:fixedcases} describes the planar exception for strong normal compression. Owners transmit the flags with limited traces or predictors. A waiting level retains its marks while the active child compares against the coarse predictor.
 The nodal subcell solver uses element means, and Cartesian finite volumes use the means before reconstruction. The two sides of a mortar combine their transverse flags. A two-state Riemann solver cannot infer this information from the normal states alone.
 The \physicscode{benchmark/movie_review/carbuncle.md}{Mach 20 bow-shock comparison} isolates shock control with first-order cells and forward Euler stepping.
 
@@ -178,7 +178,7 @@ Over 64 paired seeds the mean net transfer was 11.0360244858~erg for both. The l
 These short pulses test energy balance. Angular accuracy under sustained irradiation remains unmeasured.
 
 \runin{Adaptive slabs and shells}
-The \physicscode{benchmark/amr_coverage.json}{updated manifest} contains 219 common cases and ten dedicated checks.
+At \texttt{96873bd2} the \physicscode{benchmark/amr_coverage.json}{manifest} contains 219 common cases and ten dedicated checks.
 The 38 additions since the inventory in Section~\ref{sec:across} comprise 16 planar and 11 Cartesian optical tests, three radial shells, six Cartesian shells or blasts, one moving $P_1$ slab and one DG3 $\M{1}$ diffusion case.
 These counts describe assignments. The \physicscode{docs/amr_radiation_routes.md}{fixed-mesh runs} use synchronized steps, one $2{:}1$ refinement and no regridding.
 The periodic moving $P_1$ slab sends radiation energy and normal flux with gas resident on each owner.
