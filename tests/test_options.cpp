@@ -152,7 +152,10 @@ TEST(Options, HpxRoundTrip) {
     sent.output = {.enabled = false, .interval = 5};
     sent.checkpoint = {.restart = "state.h5", .interval = 20};
 
-    sent.mcfld = {32, 1234567, 9876543210ULL, 5.5, true, true, -2.e5, "imc", "periodic", true, 45555};
+    sent.mcfld = {.packetsPerCell = 32, .maxPackets = 1234567, .seed = 9876543210ULL,
+        .diffusionThreshold = 5.5, .subcellInterface = true, .p1Interface = true,
+        .hydro = true, .velocityX = -2.e5, .transport = "imc", .boundary = "periodic",
+        .cuda = true, .maxCells = 45555};
     std::vector<char> buffer;
     {
         hpx::serialization::output_archive out(buffer);
