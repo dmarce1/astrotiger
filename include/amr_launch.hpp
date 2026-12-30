@@ -43,6 +43,7 @@ struct Result {
     double initialPotential = 0, finalPotential = 0, residual = 0;
     int poissonWidth = 0;
     double sourceHeat = 0;    // Signed heat on owned leaves, integrated over accepted steps.
+    double expansionWork = 0; // Console only, like the global binding energies.
 };
 
 // End an ownership interval at the first event that needs a complete mesh.

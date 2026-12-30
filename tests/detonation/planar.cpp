@@ -8,7 +8,7 @@
 #include <stdexcept>
 #include <string_view>
 
-#include "planar_detonation.hpp"
+#include "front.hpp"
 
 namespace {
 
@@ -30,6 +30,15 @@ T number(std::string_view text) {
 }
 
 void checks() {
+    std::array<Probe, 4> synthetic{};
+    for (int i = 0; i < 4; ++i)
+        synthetic[i] = {double(i), 4. + 2 * i, 4.e17 * i, 0.1, 2.e17, 0., true, {}};
+    auto const front = assess(synthetic, true, 1, 1, 1);
+    require(front.sustained && front.speed == 2 && front.q == 2.e17, "Propagation metric");
+    synthetic.back().ash[isotope(8, 16)] = 0.4;
+    require(!assess(synthetic, true, 1, 1, 1).sustained, "Oxygen criterion");
+    synthetic.back().lag = 1;
+    require(!assess(synthetic, false, 1, 1, 1).sustained, "Separated reaction zone");
     Policy const policy{};
     require(policy.hot(4.e8, 0.98, 0.02) && !policy.hot(4.e8, 0, 0.5) &&
         policy.hot(2.e9, 0, 0.5) && !policy.hot(2.e9, 0, 0), "Fuel tagging");
@@ -82,14 +91,8 @@ double position(Planar const &run) {
     return 0;
 }
 
-struct Sample {
-    double time, front, heat, lag, specific, original;
-    bool compressed;
-    nuclear::Fractions ash;
-};
-
-Sample measure(Problem const &p, Planar const &run, double front) {
-    Sample s{run.time, front, run.nuclearHeat(), front, 0., 0., false, {}};
+Probe measure(Problem const &p, Planar const &run, double front) {
+    Probe s{run.time, front, run.nuclearHeat(), front, 0., 0., false, {}};
     double mass = 0;
     auto const he = isotope(2, 4), c = isotope(6, 12), o = isotope(8, 16);
     for (auto const &a : run.profile()) {
@@ -124,11 +127,57 @@ Sample measure(Problem const &p, Planar const &run, double front) {
     return s;
 }
 
+// With no mass flux through the wall, the enclosed column labels a
+// material surface. Integrate the partial cell at the pressure crossing
+// too, since on a finite mesh even the leading edge can be compressed.
+struct Marker {
+    double front = 0, time = 0, column = 0, fuel = 0, heat = 0;
+};
+
+Marker mark(Planar const &sim, double front, std::size_t slot) {
+    double column = 0;
+    for (auto const &a : sim.profile()) {
+        double const end = (a.index + a.width) * sim.spacing();
+        column += a.rho() * (std::min(front, end) - a.index * sim.spacing());
+        if (front <= end)
+            return {front, sim.time, column, a.x[slot], a.released};
+    }
+    throw std::runtime_error("Pressure crossing outside the mesh");
+}
+
+void parcel(Planar const &sim, Problem const &p, Marker const &start, double front) {
+    double column = start.column;
+    auto const cells = sim.profile();
+    for (std::size_t j = 0; j < cells.size(); ++j) {
+        auto const &a = cells[j];
+        double const mass = a.rho() * a.width * sim.spacing();
+        if (column <= mass) {
+            double const lag = front - (a.index * sim.spacing() + column / a.rho());
+            auto const slot = p.carbon() ? isotope(6, 12) : isotope(2, 4);
+            double const age = sim.time - start.time;
+            auto const &left = cells[j ? j - 1 : j];
+            auto const &right = cells[std::min(j + 1, cells.size() - 1)];
+            std::cout << "parcel age=" << age << " x_cm=" << lag
+                      << " D_local=" << (front - start.front) / age
+                      << " offset_dx=" << (start.column / p.density() - start.front) / sim.spacing()
+                      << " X0=" << start.fuel << " q0=" << start.heat << " X=" << a.x[slot]
+                      << " q=" << a.released << " X_left=" << left.x[slot]
+                      << " X_right=" << right.x[slot] << " veto=" << a.veto
+                      << " seed=" << a.original << '\n';
+            return;
+        }
+        column -= mass;
+    }
+    throw std::runtime_error("Missing shocked parcel");
+}
+
 void run(Problem const &p, bool coast) {
     Planar sim(p);
-    std::array<Sample, 4> passage{};
+    std::array<Probe, 4> passage{};
     std::size_t n = 0;
-    double const stop = 12 * p.radius / sim.ambient.sound;
+    Marker marker;
+    bool const track = p.start == Start::slab && p.reactions && !coast;
+    double const stop = p.extent * p.radius / sim.ambient.sound;
     double furthest = 0;
     while (n < passage.size() && sim.time < stop) {
         // The coast control and live front have exactly the same history
@@ -136,35 +185,21 @@ void run(Problem const &p, bool coast) {
         sim.step(!coast || n == 0);
         double const front = position(sim);
         furthest = std::max(furthest, front);
-        if (front >= (4 + 2 * n) * p.radius)
+        if (track && !marker.front && front >= (p.extent - 2.5) * p.radius)
+            marker = mark(sim, front, p.carbon() ? isotope(6, 12) : isotope(2, 4));
+        if (front >= (p.extent - 8 + 2 * n) * p.radius)
             passage[n++] = measure(p, sim, front);
     }
     auto const err = sim.errors();
     double const balance = std::max({std::abs(err.mass), std::abs(err.momentum),
         std::abs(err.energy), std::abs(err.marker), std::abs(err.heat)});
     require(balance < 1.e-9, "Lost mass, momentum, energy, marker or heat");
-    double lo = 0, hi = 0, speed = 0, q = 0;
-    bool sustained = n == passage.size() && passage.front().compressed;
-    if (n == passage.size()) {
-        lo = 1.e30;
-        for (std::size_t j = 1; j < n; ++j) {
-            auto const &a = passage[j - 1];
-            auto const &b = passage[j];
-            double const v = (b.front - a.front) / (b.time - a.time);
-            lo = std::min(lo, v);
-            hi = std::max(hi, v);
-            double const delta = (b.heat - a.heat) / (p.density() * (b.front - a.front));
-            sustained &= b.compressed && b.lag < p.radius && b.original < 0.01 &&
-                b.specific > 1.e17 && delta > 1.e17 &&
-                (!p.carbon() || b.ash[isotope(8,16)] < 0.4);
-        }
-        auto const &first = passage.front();
-        auto const &last = passage.back();
-        speed = (last.front - first.front) / (last.time - first.time);
-        q = (last.heat - first.heat) / (p.density() * (last.front - first.front));
-        sustained &= lo > 1.5 * sim.ambient.sound && hi < 1.15 * lo;
-    }
+    auto const [sustained, speed, lo, hi, q] = assess(std::span(passage).first(n),
+        p.carbon(), p.radius, p.density(), sim.ambient.sound);
+    if (n == passage.size() && track && marker.time < sim.time)
+        parcel(sim, p, marker, passage.back().front);
     std::cout << "result sustained=" << sustained << " probes=" << n
+              << " sound=" << sim.ambient.sound
               << " reach_R=" << furthest / p.radius << " steps=" << sim.steps
               << " D=" << speed << " Dmin=" << lo << " Dmax=" << hi << " q=" << q
               << " heat=" << sim.nuclearHeat() << " mass_err=" << err.mass
@@ -183,22 +218,29 @@ int main(int argc, char **argv) try {
         checks();
         return 0;
     }
-    require(argc == 9, "planar co|he|mix gradient|slab R_cm zones CFL fraction amr|uniform live|inert|coast");
+    require(argc >= 9 && argc <= 11, "planar co|he|mix gradient|slab R_cm zones CFL fraction "
+        "amr|uniform|edge6|edge8 live|inert|coast [mask|unmask [extent_R]]");
     require(argv[1] == "co"sv || argv[1] == "he"sv || argv[1] == "mix"sv, "Unknown fuel");
     require(argv[2] == "gradient"sv || argv[2] == "slab"sv, "Unknown start");
-    require(argv[7] == "amr"sv || argv[7] == "uniform"sv, "Unknown mesh");
+    require(argv[7] == "amr"sv || argv[7] == "uniform"sv ||
+        argv[7] == "edge6"sv || argv[7] == "edge8"sv, "Unknown mesh");
     require(argv[8] == "live"sv || argv[8] == "inert"sv || argv[8] == "coast"sv, "Unknown burn mode");
+    require(argc < 10 || argv[9] == "mask"sv || argv[9] == "unmask"sv, "Unknown shock mask");
+    require(argc < 11 || argv[8] != "coast"sv, "Coast requires the original probe window");
     Problem const p{argv[1] == "co"sv ? Fuel::carbonOxygen :
         (argv[1] == "he"sv ? Fuel::helium : Fuel::polluted),
         argv[2] == "slab"sv ? Start::slab : Start::gradient,
         number<double>(argv[3]), number<int>(argv[4]), number<double>(argv[5]),
-        {number<double>(argv[6])}, argv[7] == "amr"sv, argv[8] != "inert"sv};
+        {number<double>(argv[6])}, argv[7] == "amr"sv, argv[8] != "inert"sv,
+        argc < 10 || argv[9] == "mask"sv, argv[7] == "edge6"sv ? 6 : argv[7] == "edge8"sv ? 8 : 0,
+        argc == 11 ? number<int>(argv[10]) : 12};
     p.validate();
     std::cout << std::setprecision(12) << "case network=" << nuclear::name
               << " fuel=" << argv[1] << " start=" << argv[2] << " rho=" << p.density()
               << " T0=" << p.ambient() << " Tmax=" << p.temperature(0) << " R=" << p.radius
               << " dx=" << p.radius / p.zones << " CFL=" << p.cfl << " f=" << p.policy.fraction
-              << " mesh=" << argv[7] << " burn=" << argv[8] << std::endl;
+              << " mesh=" << argv[7] << " burn=" << argv[8] << " mask=" << p.mask
+              << " extent=" << p.extent << std::endl;
     run(p, argv[8] == "coast"sv);
     return 0;
 } catch (std::exception const &error) {

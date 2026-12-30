@@ -87,7 +87,7 @@ public:
     template <typename Mesh>
     void apply(Mesh &mesh, double length, std::span<dark_matter::Particle const> bodies,
         std::span<double const> before, std::span<double const> after,
-        Field const &phi, Field &work) const {
+        Field const &phi, Field &work, double scale = 1.) const {
         work.resize(mesh.size());
         // Only build the old spatial index if adaptation actually occurred.
         // No face lists, ghost cells or solution modes are needed.
@@ -99,8 +99,8 @@ public:
             work[p].resize(rho.size());
             forEach(box, [&](auto const &x) {
                 auto const i = box.flatten(x);
-                work[p][i] = sample(old, level, x, rho[i] - background_) -
-                    0.5 * (rho[i] - background_) * phi[p][i];
+                work[p][i] = scale * (sample(old, level, x, rho[i] - background_) -
+                    0.5 * (rho[i] - background_) * phi[p][i]);
             });
         });
         auto const add = [&](dark_matter::Vector const &x, double delta) {
