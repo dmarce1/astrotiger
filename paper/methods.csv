@@ -393,3 +393,50 @@ Relativistic radiation,Thermal pair spectrum coupling,17.29,78,https://github.co
 Relativistic radiation,Distributed face data,17.29,78,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/src/grrad_parallel.cpp#L268-L368
 Relativistic radiation,Thermal pair fluxes,17.29,78,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/src/grrad_transport.cpp#L602-L615
 Relativistic radiation,Distributed spectrum regression,17.29,78,https://github.com/dmarce1/octoII/blob/66953d2139ce18e1c6f90f1b9fbb513cbce9ee2f/tests/grrad_parallel_spectrum.cpp#L229-L282
+Gravity,Static leaf and auxiliary choices,17.30,78,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/src/amr_static_gravity.ipp#L350-L362
+Gravity,Subface gradient,17.30,78,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/src/amr_composite_poisson.ipp#L31-L98
+Gravity,Scaled defect and correction,17.30,78,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/src/amr_composite_poisson.ipp#L153-L205
+Gravity,Force reconstruction test,17.30,78,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/tests/check_amr_static_gravity.py#L317-L367
+Distributed AMR,Trace or volume transfer,17.30,78,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/src/amr_mms_dg.hpp#L202-L294
+Distributed AMR,Stage updates,17.30,78,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/src/amr_mms_stages.hpp#L138-L182
+Distributed AMR,Convergence and decomposition checks,17.30,78,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/tests/check_amr_mms_dg.py#L151-L232
+Particles,Periodic cutoff symmetry,17.30,78,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/include/dark_matter_p3m.hpp#L216-L246
+Cosmology,Polar longitude and quadrant boundaries,17.30,78,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/src/lightcone_map.cpp#L53-L90
+Relativistic AMR,Common step and update,17.31,79,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/include/relativistic_amr.hpp#L445-L489
+Relativistic AMR,Matter flux and geometry fluctuations,17.31,79,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/include/relativistic_amr.hpp#L165-L228
+Relativistic AMR,Mesh transfer,17.31,79,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/include/relativistic_amr.hpp#L279-L391
+Relativistic AMR,Gauge wave and magnetized star,17.31,79,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/docs/relativistic_amr.md#L105-L156
+Spacetime,QC-0 time samples,17.31,79,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/benchmark/movie_review/mergers/production.py#L21-L67
+Spacetime,Orbit and horizon interpretation,17.31,79,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/benchmark/movie_review/mergers/README.md#L276-L315
+Nuclear burning,Cold parcel rate bound,17.32,80,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/src/nuclear/cold_burn.hpp#L13-L51
+Nuclear burning,Pointwise burn path,17.32,80,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/include/nuclear_dg.hpp#L125-L145
+Nuclear burning,Screened parcel checks,17.32,80,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/docs/cold_burn.md#L77-L111
+White dwarfs,Binary driving impulse,17.32,80,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/tools/supernova/merger_stability.py#L48-L63
+White dwarfs,Signed budgets,17.32,80,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/tools/supernova/merger_stability.py#L65-L82
+White dwarfs,Drive cutoff,17.32,80,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/tools/supernova/merger_stability.py#L110-L130
+White dwarfs,Helium layer diagnostics,17.32,80,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/tools/supernova/merger_stability_profiles.py#L53-L128
+White dwarfs,Transfer history,17.32,80,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/tools/supernova/merger_stability_history.py#L116-L197
+White dwarfs,Radial mapping and drift,17.32,80,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/docs/merger_stability.md#L190-L279
+Nuclear burning,Dense replay rates and screening,17.32,80,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/tools/supernova/dense.py#L145-L161
+Nuclear burning,Kinetic evolution and weak charge,17.32,80,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/tools/supernova/dense.py#L182-L232
+Nuclear burning,Hot dense endpoint controls,17.32,80,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/docs/high_density_nucleosynthesis.md#L165-L198
+Magnetospheres,Stationary Maxwell update,18.1,82,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/include/ffe_gr.hpp#L134-L185
+Magnetospheres,Current closure,18.1,82,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/include/ffe.hpp#L48-L73
+Magnetospheres,Projection and field limit,18.1,82,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/include/ffe.hpp#L84-L128
+Magnetospheres,Magnetic seed and stellar boundary,18.1,82,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/include/ffe_magnetosphere.hpp#L51-L155
+Magnetospheres,Metric data,18.1,82,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/include/ffe_metric.hpp#L80-L126
+Magnetospheres,Wind test,18.1,82,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/tests/test_ffe.cpp#L123-L189
+Magnetospheres,Oblique dipole checks,18.1,82,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/FFE.md#L421-L465
+Polar cap,Discrete charge and electric flux,18.2,82,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/src/polar_cap_gap.cpp#L191-L285
+Polar cap,Orbit update,18.2,82,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/src/polar_cap_gap.cpp#L52-L145
+Polar cap,Screening checks,18.2,82,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/tests/polar_cap_gap/check.cpp#L181-L265
+Polar cap,Tube examples,18.2,82,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/docs/polar_cap_gap.md#L163-L205
+Kinetic pairs,Polarized thresholds and rates,18.3,83,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/include/kinetic_magnetic_pairs_rates.hpp#L94-L189
+Kinetic pairs,Landau kinematics,18.3,83,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/include/kinetic_magnetic_pairs.hpp#L44-L97
+Kinetic pairs,Prompt de-excitation,18.3,83,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/include/kinetic_magnetic_pairs.hpp#L101-L138
+Kinetic pairs,Shell deposition,18.3,83,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/include/kinetic_magnetic_pairs_slab.hpp#L39-L105
+Kinetic pairs,Optical depth controls,18.3,83,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/docs/kinetic_magnetic_pairs.md#L166-L188
+Radiation reaction,Phase and power,18.3,83,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/src/curvature_synchrotron.cpp#L17-L124
+Radiation reaction,Number and energy spectra,18.3,83,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/src/curvature_synchrotron.cpp#L139-L229
+Radiation reaction,Downward transfer,18.3,83,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/src/curvature_synchrotron.cpp#L278-L363
+Radiation reaction,Cooling and floor checks,18.3,83,https://github.com/dmarce1/octoII/blob/656b9bd02ec6445b2b22b0867cf83dc4dd0841b7/docs/curvature_synchrotron.md#L219-L250

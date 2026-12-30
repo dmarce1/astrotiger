@@ -30,7 +30,7 @@ def inventory(name="octoII"):
 def index():
     audit = (HERE / "equation_audit.md").read_text()
     rows = re.findall(r"^\| \[(\d+)\]\((.+?)\) \| (.+)$", audit, re.M)
-    assert len(rows) == 131
+    assert len(rows) == 144
     assert [(int(n), link) for n, link, _ in rows] == list(enumerate(inventory(), 1))
     assert all(re.search(r"/blob/[a-f0-9]{40}/.+#L\d+-L\d+", text) for _, _, text in rows)
 
@@ -487,6 +487,50 @@ def coupled_checks():
     assert q*(lapse*v-shift) == z*(d*lapse*v-d*shift)
 
 
+def field_and_binary_checks():
+    # Match a nonuniform fine layer to a tangentially varying reconstruction.
+    h = F(3, 8)
+    coarse = [F(x) for x in (4, 7, 6, 3)]
+    fine = [(F(a), F(b)) for a, b in ((9, 8), (7, 7), (3, 1), (6, 8))]
+    ghosts = [(3*a-b+2*c)/4 for (a, b), c in zip(fine, coarse)]
+    gradient = sum((pair[0]-g)/h for pair, g in zip(fine, ghosts))/4
+    assert gradient == (sum(a+b for a, b in fine)/8 - sum(coarse)/4)/(2*h)
+
+    # Recover losses from the post-kick state and test a balanced budget.
+    s = F(9, 10)
+    q = s*s - 1
+    mu, a, v = 3, 7, F(5)
+    work = mu*(v*s)**2*q/(2*s*s)
+    torque = mu*a*v*s*q/(s*(1+s))
+    assert work == mu*((s*v)**2-v*v)/2 and torque == mu*a*v*(s-1)
+    for initial, out, added, source in [(3, 2, 4, 0), (50, 6, 2, 5+work), (105, 0, 0, torque)]:
+        final = initial + added + source - out
+        assert final - initial + out - added - source == 0
+
+    # A uniform imposed current leaves the Gauss difference invariant.
+    imposed, left, right = F(7, 11), F(-1, 3), F(4, 5)
+    assert (imposed-right)-(imposed-left) == left-right
+    # Exact mass shells at two ends of an orbit piece with a lapse gradient.
+    u0, u1, g0, g1 = F(0), F(3, 4), F(1), F(5, 4)
+    lapse0, lapse1 = F(3, 4), F(7, 8)
+    ds = (lapse0+lapse1)/2*(u0+u1)/(g0+g1)
+    force = u1-u0 + (lapse1-lapse0)/ds*(g0+g1)/2
+    assert lapse1*g1-lapse0*g0 == force*ds
+
+    # For b=3/2, levels 5 and 1 have transverse masses 4 and 2.
+    w, b = F(7), F(3, 2)
+    p2 = (w*w-36)*(w*w-4)/(4*w*w)
+    e = w/2 + 4*b/w
+    assert e*e-16 == (w-e)**2-4 == p2
+    d, g = 0.003, 0.005
+    mean = sum((d-g)**2+4*d*g*math.sin(math.pi*(j+0.5)/16)**2
+               for j in range(16))/16
+    assert math.isclose(mean, d*d+g*g)
+    for z in [F(0), F(1, 5), F(500)]:
+        moved = 17*z/(1+z)
+        assert moved == z*(17-moved)
+
+
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Enable Python assertions to run equation checks.")
@@ -506,4 +550,5 @@ if __name__ == "__main__":
     particle_checks()
     stellar_checks()
     coupled_checks()
-    print("131 indexed equations and selected independent algebra checks passed.")
+    field_and_binary_checks()
+    print("144 indexed equations and selected independent algebra checks passed.")
