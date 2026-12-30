@@ -49,6 +49,45 @@ TEST(LiteratureHydro, FVShockFlagsResetAndRespectPhysicalEnds) {
     }
 }
 
+// Repeat the uniform HLLC odd-even test on the standalone FV sweeps.
+// Use the shock-tube ends in x and an even number of periodic rows in y.
+TEST(LiteratureHydro, StationaryShockDampsAlternatingRows) {
+    constexpr int n = 12;
+    constexpr double gamma = Monatomic::kGamma;
+    Domain d("leblanc", n);
+    d.ny = n;
+    d.dx = d.dz = 1. / n;
+    for (double const mach : {7., 20.}) {
+        SCOPED_TRACE(mach);
+        Grid<Monatomic> mesh(d);
+        auto const at = [&](int i, int j) -> Monatomic & { return mesh.cells[d.index(i, j)]; };
+        double const p = 1. / (gamma * mach * mach);
+        double const downstream = (gamma - 1 + 2. / (mach * mach)) / (gamma + 1);
+        for (int i = 0; i < n; ++i) {
+            double const v = i < n / 2 ? 1. : downstream;
+            for (int j = 0; j < n; ++j) {
+                double const delta = i == n / 2 ? (j % 2 ? 1.e-7 : -1.e-7) : 0.;
+                at(i, j) = gas<Monatomic>(1. / v + delta, v, 0., p + (1. - v));
+            }
+        }
+        auto const inlet = at(0, 0), outlet = at(n - 1, 0);
+        double time = 0.;
+        for (int step = 0; step < 1200; ++step) {
+            time += mesh.advance(time, .2 / n, 1);
+            for (int j = 0; j < n; ++j) {
+                at(0, j) = inlet;
+                at(n - 1, j) = outlet;
+            }
+        }
+        EXPECT_NEAR(time, 20., 1.e-11);
+        EXPECT_LT(at(2, 0).getDensity(), 1.1);
+        EXPECT_GT(at(n - 3, 0).getDensity(), 3.);
+        for (int i = 1; i < n - 1; ++i)
+            for (int j = 1; j < n; ++j)
+                EXPECT_NEAR(at(i, j).getDensity(), at(i, 0).getDensity(), 1.e-9);
+    }
+}
+
 TEST(LiteratureHydro, RectangularFVUsesTransverseControlOnlyBesideCompression) {
     Domain const d("double_mach", 6);
     Grid<Air> mesh(d);
