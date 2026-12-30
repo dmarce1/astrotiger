@@ -14,11 +14,13 @@ namespace moving_interface {
     };
 
     inline void validateNormal(Vec3 const& normal) {
+#ifndef NDEBUG
         for (double component : normal) {
             if (!std::isfinite(component)) {
                 throw std::invalid_argument("interface normal must be finite and unit length");
             }
         }
+#endif
         double const norm = std::sqrt(radiation_frame::dot(normal, normal));
         if (!std::isfinite(norm) || std::abs(norm - 1.0) > 1.0e-12) {
             throw std::invalid_argument("interface normal must be finite and unit length");

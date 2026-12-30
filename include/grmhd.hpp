@@ -37,6 +37,10 @@ struct Point {
         double *correctedTau = nullptr);
     Conserved flux(fo_ccz4::State const &g, Conserved const &u, int axis) const;
 
+    double magneticVelocity() const {
+        return magneticVelocity_;
+    }
+
 private:
     double magneticVelocity_{}; // B_i v^i
 };

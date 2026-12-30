@@ -177,16 +177,8 @@ Coupled::Fluctuations Coupled::fluctuations(State const &l, State const &r, int 
         result.right.geometry = jump.right;
     }
     auto const gl = MetricOnly{}(l.geometry), gr = MetricOnly{}(r.geometry);
-    valencia::Point const left(gl, l.fluid, p.gamma), right(gr, r.fluid, p.gamma);
-    auto const fl = left.flux(gl, l.fluid, axis), fr = right.flux(gr, r.fluid, axis);
-    auto const a = valencia::Coupled::bounds(gl, left, axis);
-    auto const b = valencia::Coupled::bounds(gr, right, axis);
-    auto const shared = valencia::hll(l.fluid, r.fluid, fl, fr,
-        std::min(a.lower, b.lower), std::max(a.upper, b.upper));
-    for (std::size_t i = 0; i < shared.size(); ++i) {
-        result.left.fluid[i] = shared[i] - fl[i];
-        result.right.fluid[i] = fr[i] - shared[i];
-    }
+    valencia::hllCorrections(gl, l.fluid, gr, r.fluid, p.gamma, axis,
+        result.left.fluid, result.right.fluid);
     return result;
 }
 

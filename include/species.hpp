@@ -91,8 +91,13 @@ struct Field {
     // a uniform mixture by ONE factor so all modes still sum to gas density.
     template <int D, int P, Degree G>
     void limit(int n, auto const& gas, Field const* anchor = nullptr) {
+        limitCells<D, P, G>(n, gas, 0, cells, anchor);
+    }
+
+    template <int D, int P, Degree G>
+    void limitCells(int n, auto const &gas, size_t first, size_t end, Field const *anchor = nullptr) {
         constexpr int M = kModeSize<D, P, G>;
-        for (size_t i = 0; i < cells; ++i) {
+        for (size_t i = first; i < end; ++i) {
             auto const rho = cell_simd::load<double>(gas, i);
             if (n == 1) {
                 store(0, i, rho);

@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "hydro_faces.hpp"
+#include "step_checks.hpp"
 
 namespace mcfld {
 namespace {
@@ -89,6 +90,11 @@ namespace hydro_detail {
         if (reliableThermalEnergy(gas, conservativeThermal) || shockThermalReliable) {
             gas.thermalEnergy = conservativeThermal;
             entropy = entropyDensity((gamma - 1.0) * conservativeThermal, gamma);
+#ifdef NDEBUG
+        } else {
+            // The unmodified tracer was checked on entry.
+            return true;
+#endif
         }
         return entropy > EnergyDensity{} && units::isfinite(entropy);
     }
@@ -903,6 +909,11 @@ Time hydroTimeStep(Grid const& grid, Config const& config) {
 }
 
 void hydroStep(Grid& grid, Config const& config, Time dt, Diagnostics& diagnostics) {
+    step_detail::advanceHydro(grid, config, dt, diagnostics, step_detail::Input::unchecked);
+}
+
+void step_detail::advanceHydro(
+    Grid& grid, Config const& config, Time dt, Diagnostics& diagnostics, Input input) {
     if (dt == Time{}) {
         return;
     }
@@ -913,11 +924,16 @@ void hydroStep(Grid& grid, Config const& config, Time dt, Diagnostics& diagnosti
     if (!(dt > Time{}) || !units::isfinite(dt)) {
         throw std::runtime_error("Hydro timestep must be finite and positive");
     }
-    if (!physical(grid.gas)) {
-        throw std::runtime_error("Hydro input contains nonphysical gas states");
-    }
-    if (coupled && !physicalRadiation(grid, grid.radiation)) {
-        throw std::runtime_error("Hydro input contains nonphysical radiation states");
+#ifndef NDEBUG
+    input = Input::unchecked;
+#endif
+    if (input == Input::unchecked) {
+        if (!physical(grid.gas)) {
+            throw std::runtime_error("Hydro input contains nonphysical gas states");
+        }
+        if (coupled && !physicalRadiation(grid, grid.radiation)) {
+            throw std::runtime_error("Hydro input contains nonphysical radiation states");
+        }
     }
     if (config.subcycle && grid.mesh) {
         HydroSubcycle(grid, config, coupled).step(dt, diagnostics);

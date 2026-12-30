@@ -117,16 +117,21 @@ std::vector<Particle> sample() {
     for (int i = 0; i < 261; ++i)
         bodies.push_back({{x(engine), x(engine), x(engine)}, {}, (1 + i % 7) * 1.e-6});
     bodies.back().position = bodies[2].position;
+    // Two unequal subgroups in one compact node, and an observer
+    // outside its opening radius on the 8^3 mesh.
+    bodies.push_back({{.75, .5, .75}, {}, 1.e-6});
+    for (int i = 0; i < 32; ++i)
+        bodies.push_back({{1.125 + (i % 2 ? .011 : .004), .5, .75}, {}, (1 + i % 2) * 1.e-6});
     return bodies;
 }
 
-void checkCutoffAndRange() {
-    auto const force = [](Mode mode, double x, double y, double constant = 1., double mass = 1.) {
+void checkCutoffAndRange(gravity::Method method) {
+    auto const force = [method](Mode mode, double x, double y, double constant = 1., double mass = 1.) {
         ScopedMode const select(mode);
         std::array<std::array<double, 3>, 2> g{};
         dark_matter::detail::addPairs(2, 16, 16., constant, [&](std::size_t i) {
             return dark_matter::detail::PairPoint{{i * x, i * y, 0.}, mass, g[i].data()};
-        }, [](auto const &, double) {});
+        }, [](auto const &, double) {}, method);
         return g;
     };
     auto const zero = force(Mode::cpu, 0., 0.);
@@ -145,9 +150,14 @@ void checkCutoffAndRange() {
     }
 }
 
-TEST(CudaP3m, DirectPairsAreRepeatableIncludingTinyBoxes) {
+class CudaP3mParticles : public ::testing::TestWithParam<gravity::Method> {};
+
+INSTANTIATE_TEST_SUITE_P(Split, CudaP3mParticles, ::testing::Values(p3m, gravity::Method::treepm),
+    [](auto const &info) { return info.param == p3m ? "P3M" : "TreePM"; });
+
+TEST_P(CudaP3mParticles, RepeatableIncludingTinyBoxes) {
     if (!astro_cuda::available()) GTEST_SKIP() << "CUDA device unavailable";
-    checkCutoffAndRange();
+    checkCutoffAndRange(GetParam());
     auto const bodies = sample();
     for (int n : {4, 8, 32}) {
         SCOPED_TRACE(n);
@@ -162,7 +172,7 @@ TEST(CudaP3m, DirectPairsAreRepeatableIncludingTinyBoxes) {
                 return dark_matter::detail::PairPoint{body.position, body.mass, data[i].data()};
             }, [](dark_matter::detail::PairPoint const &target, double phi) {
                 target.force[3] += phi;
-            });
+            }, GetParam());
             checkTransfers(before, mode);
             return data;
         };
@@ -187,15 +197,15 @@ void compareParticles(std::span<Particle const> host, std::span<Particle const> 
     }
 }
 
-TEST(CudaP3m, StandaloneKicksAndWrappedDrifts) {
+TEST_P(CudaP3mParticles, StandaloneKicksAndWrappedDrifts) {
     if (!astro_cuda::available()) GTEST_SKIP() << "CUDA device unavailable";
     for (int n : {8, 32}) {
         SCOPED_TRACE(n);
         auto a = sample(), b = a;
         ScopedMode const cpu(Mode::cpu);
-        dark_matter::Evolution host(a, n, length, G, 4, p3m);
+        dark_matter::Evolution host(a, n, length, G, 4, GetParam());
         ScopedMode const gpu(Mode::gpu);
-        dark_matter::Evolution device(b, n, length, G, 4, p3m);
+        dark_matter::Evolution device(b, n, length, G, 4, GetParam());
         cosmology::State state{1., 0.}, other = state;
         EXPECT_NEAR(host.potentialEnergy(), device.potentialEnergy(), 2.e-13);
         for (int step = 0; step < 3; ++step) {
@@ -229,7 +239,7 @@ long double energy(auto const &mesh, double binding, std::span<Particle const> b
 }
 
 template <typename Mesh>
-void compareMixed(TimeStepping mode) {
+void compareMixed(TimeStepping mode, gravity::Method method) {
     using Gas = EulerStateHLLC<double, 3>;
     ScopedMode const cpu(Mode::cpu);
     Mesh host(4, 1);
@@ -240,10 +250,10 @@ void compareMixed(TimeStepping mode) {
     auto device = host;
     auto const split = host.layout();
     auto a = movingPair(), b = a;
-    amr::PeriodicGravity reference(host, length, G, a, p3m);
+    amr::PeriodicGravity reference(host, length, G, a, method);
     ScopedMode const gpu(Mode::gpu);
     auto const before = astro_cuda::transfers();
-    amr::PeriodicGravity mixed(device, length, G, b, p3m);
+    amr::PeriodicGravity mixed(device, length, G, b, method);
     checkTransfers(before, Mode::gpu);
     auto const initial = energy(host, reference.potentialEnergy(), a);
     auto const compare = [&] {
@@ -287,12 +297,12 @@ void compareMixed(TimeStepping mode) {
     }
 }
 
-TEST(CudaP3m, MixedParticlesAndGasThroughRegrids) {
+TEST_P(CudaP3mParticles, MixedParticlesAndGasThroughRegrids) {
     if (!astro_cuda::available()) GTEST_SKIP() << "CUDA device unavailable";
     for (auto mode : {TimeStepping::synchronized, TimeStepping::subcycle}) {
         SCOPED_TRACE(int(mode));
-        compareMixed<amr::Hydro3D>(mode);
-        compareMixed<amr::AderHydro3D>(mode);
+        compareMixed<amr::Hydro3D>(mode, GetParam());
+        compareMixed<amr::AderHydro3D>(mode, GetParam());
     }
 }
 

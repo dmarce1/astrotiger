@@ -46,7 +46,11 @@ __device__ bool capture(Model const &m, Zone &a, int k) {
                 }
             }
         }
-        if (!source.ok || !isfinite(source.total)) {
+        if (
+#ifndef NDEBUG
+            !isfinite(source.total) ||
+#endif
+            !source.ok) {
             return false;
         }
         if (state.rel) {

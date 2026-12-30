@@ -303,9 +303,11 @@ namespace {
                     a.reduction = std::fma(w, error, a.reduction);
                 }
             }
+#ifndef NDEBUG
             if (!(volume > 0 && std::isfinite(a.hamiltonian + a.momentum + a.reduction + x))) {
                 throw std::domain_error("Invalid binary constraint norm");
             }
+#endif
             a.hamiltonian = std::sqrt(a.hamiltonian / volume);
             a.momentum = std::sqrt(a.momentum / volume);
             a.reduction = std::sqrt(a.reduction / volume);
@@ -351,6 +353,11 @@ Diagnostics evolve(Run const &run) {
                         "hamiltonian_rms,momentum_rms,reduction_rms\n";
     }
     auto record = [&] {
+#ifdef NDEBUG
+        // Only the final diagnostics are returned when there is no output.
+        if (t < run.endTime && !run.history && !run.observe)
+            return;
+#endif
         result = m.measure(u, x, t, step);
         if (run.history) {
             auto &s = *run.history;
@@ -401,11 +408,14 @@ Diagnostics evolve(Run const &run) {
                         v[f] = std::fma(weight, predictor - u[at][f], u[at][f]);
                     }
                     project(v);
-                    if (!(v[logAlpha] > 0 && v[logPhi] > 0) ||
-                        !std::all_of(
-                            v.begin(), v.end(), [](double a) { return std::isfinite(a); })) {
+                    if (!(v[logAlpha] > 0 && v[logPhi] > 0)) {
                         throw std::domain_error("Invalid FO-CCZ4 head-on state");
                     }
+#ifndef NDEBUG
+                    if (!std::all_of(v.begin(), v.end(), [](double a) { return std::isfinite(a); })) {
+                        throw std::domain_error("Nonfinite FO-CCZ4 head-on state");
+                    }
+#endif
                 }
             }
             m.reflect(dst);

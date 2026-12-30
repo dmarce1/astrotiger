@@ -86,7 +86,11 @@ struct Sweep {
 __device__ bool exchange(double *cell, MaterialBand const *bands, std::size_t groups,
     MaterialUnits units, double lightTravel) {
     double const initial = cell[groups] / units.gasUnit;
-    if (!(initial > 0 && isfinite(initial))) return false;
+    if (
+#ifndef NDEBUG
+        !isfinite(initial) ||
+#endif
+        !(initial > 0)) return false;
     double total = initial;
     for (std::size_t g = 0; g < groups; ++g) {
         double const old = cell[g] / units.radUnit;
@@ -100,7 +104,11 @@ __device__ bool exchange(double *cell, MaterialBand const *bands, std::size_t gr
     double const scale = units.aR / units.radUnit;
     for (int it = 0; it < 96; ++it) {
         double const t = units.tempFactor * heat;
-        if (!(t > 0 && isfinite(t))) return false;
+        if (
+#ifndef NDEBUG
+            !isfinite(t) ||
+#endif
+            !(t > 0)) return false;
         double const blackbody = scale * t * t * t * t;
         if (!isfinite(blackbody)) return false;
         double residual = heat - total, slope = 1;
@@ -147,7 +155,11 @@ __device__ bool exchange(double *cell, MaterialBand const *bands, std::size_t gr
                     double const k = lightTravel * band.absorption;
                     double const old = cell[g] / units.radUnit;
                     double const next = old / (1 + k) + k / (1 + k) * (blackbody * fraction);
-                    if (!(next >= 0 && isfinite(next))) return false;
+                    if (
+#ifndef NDEBUG
+                        !isfinite(next) ||
+#endif
+                        !(next >= 0)) return false;
                     change += next - old;
                     if (next != old) {
                         cell[g] = next * units.radUnit;

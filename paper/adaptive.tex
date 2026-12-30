@@ -57,7 +57,7 @@ Over the next 16 intervals it reproduced all 1905 recorded quantities. The mesh 
 \subsection{Grain Mixtures, Radiation Pressure, and Molecular Equilibrium}\label{sec:mixture}
 \runin{One gas impulse}
 Multiple pressureless grain sizes share a dust mesh that can refine independently of the gas.
-Each size conserves its own mass. The total grain density controls tagging.
+In this fixed-size model each bin conserves its own mass (see Section~\ref{sec:phase} for phase change). The total grain density controls tagging.
 Updating the gas sequentially for each size would make the answer depend on their order.
 The \currentguide{include/dust_drag.hpp}{implicit drag operator} instead freezes one gas state for all sizes.
 When the gas is coarser, the single-size elimination extends to all overlapping cells and bins.
@@ -98,7 +98,7 @@ The deuterated hydronium partition sums and binding shifts are estimates. These 
 
 \subsection{Radiation on Fixed and Adaptive Grids}\label{sec:adaptive_light}
 \runin{Different tests for different geometries}
-Thirteen new radiation assignments bring the \currentguide{benchmark/amr_coverage.json}{distributed AMR inventory} to 135 common and 10 dedicated checks.
+At \texttt{15415489}, thirteen new radiation assignments brought the \currentguide{benchmark/amr_coverage.json}{distributed AMR inventory} to 135 common and 10 dedicated checks.
 One adds $\M{4}$ to the Cartesian homogeneous emitter in Section~\ref{sec:dispatch}. The fixed, synchronized CPU grid has one $2{:}1$ refinement level.
 Sending 25 independent double-precision moments per donor costs 200 bytes. Reconstructing the 21 fifth moments at the receiver saves 168 additional bytes and serves all three directions.
 In the six-step comparison on one to three localities, the maximum absolute leaf discrepancy was $\pow{4.44}{-16}$ on patches and $\pow{3.89}{-16}$ on octrees.
@@ -130,7 +130,7 @@ The estimate excludes roundoff, the material source, remapping, and error accumu
 The four-band checkpoint test changes the locality count from one to three, then two, then one, with $p=\pow{5}{-10}$.
 
 \runin{Streaming and diffusion}
-The hybrid Monte Carlo and diffusion driver allows planar cuts on a uniform CPU grid.
+At this revision the hybrid Monte Carlo and diffusion driver allowed planar cuts on a uniform CPU grid. Section~\ref{sec:across} describes the adaptive GPU extension.
 If $f_i>0$ is the diffusive volume fraction, the unknown $\sqrt{f_i}E_i$ makes the off-diagonal coupling $-K_{ij}/\sqrt{f_if_j}$ symmetric for paired conductance $K_{ij}$.
 The distributed preconditioned conjugate gradient solve requests each needed remote value once per neighbor exchange.
 The coordinator retains the accepted fields and packet census.
@@ -191,7 +191,7 @@ The \currentguide{include/fo_ccz4_dg.hpp}{ADER update} applies the same spatial 
 For the unmagnetized BSk24 star on meshes of width 8, 12, 16, and 20, the central density, lapse, and baryon mass stayed fixed to $t=2$.
 The initial Hamiltonian truncation error also persisted. Preserving the initial data cannot remove that error.
 
-The magnetized calculation now evaluates the curl of $C(-y,x,0)[\max(p-0.04p_c,0)]^2$ analytically.
+The untapered calculation in Figure~\ref{fig:balanced} evaluated the curl of $C(-y,x,0)[\max(p-0.04p_c,0)]^2$ analytically.
 Here $p_c$ is the central pressure and $C$ sets the orthonormal central field to $10^{-4}$.
 This fixes the peak field across resolutions, while interpolation leaves finite discrete divergence.
 For the $1.4\,M_\odot$ model the electromagnetic energy retained at $t=2$ rose from 86.35\% to 99.98\% between widths 8 and 32.
@@ -207,7 +207,7 @@ The central density response varied by several parts per million (Figure~\ref{fi
 If the signed endpoint change has a leading error proportional to $N^{-p}$, the successive differences at widths 8, 12, and 16 imply $p=2.86$.
 At 12, 16, and 20 the differences change sign. The last triplet, 20, 24, and 32, gives $p=0.82$.
 The corresponding history estimates for the first and last triplets are 2.91 and 0.56.
-The field derivative jumps at the pressure cutoff and the number of subcell updates varies with resolution.
+The field derivative jumps at the pressure cutoff, and the number of subcell updates varies with resolution. Section~\ref{sec:magnetic_update} tests a smooth cutoff.
 The small endpoint drift therefore supplies no consistent third-order result.
 
 \runin{Orbital punctures}
@@ -220,7 +220,7 @@ All 58 first-order fields evolve on a stretched three-dimensional grid of $(2N)^
 At $t=23.52$ in code units the rms Hamiltonian constraint on $1.5\leq r\leq3$ was 0.01170, 0.01552, 0.01388, and 0.003828 for $N=32,40,48,64$.
 All three shell norms improved at each of the 48 noninitial samples on both of the last two refinements.
 The first refinement failed this test.
-Only $N=64$ passed the late common-surface area criterion, with nine consecutive accepted marginally outer trapped surfaces from $t=19.60$ to 23.52.
+In this series only $N=64$ passed the late common-surface area criterion, with nine consecutive accepted marginally outer trapped surfaces from $t=19.60$ to 23.52.
 These samples support a merger on the finest mesh. They do not establish a converged formation time or waveform.
 The separate \currentguide{benchmark/movie_review/stars/README.md}{binary neutron star visualizations} use cell-centered finite volumes without equilibrium subtraction. Their dense-center diagnostic measures matter near the origin and cannot identify a horizon.
 

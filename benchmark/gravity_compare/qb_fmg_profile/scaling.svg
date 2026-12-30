@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1140" height="550" viewBox="0 0 1140 550" role="img" aria-labelledby="t d">
+<title id="t">Queen Bee gravity strong scaling at 256 cubed</title>
+<desc id="d">Warm gravity solve times on four nodes, by core count. Lines use up to four workers per HPX locality. Hollow markers compare thinner two-plane slabs at the same total core count.</desc>
+<rect x="0" y="0" width="1140" height="550" fill="#fcfcfc"/>
+<g font-family="DejaVu Sans, sans-serif">
+<text x="30" y="38" font-size="25" font-weight="700" text-anchor="start" fill="#213447">Warm gravity solve time on Queen Bee 4</text>
+<text x="30" y="67" font-size="16" font-weight="400" text-anchor="start" fill="#213447">256³ cells on four CPU nodes. Each point averages the two launch orders. Lower is faster.</text>
+<line x1="34" y1="102" x2="68" y2="102" stroke="#4a6171" stroke-width="3" stroke-dasharray="none"/>
+<circle cx="51" cy="102" r="4.5" fill="#4a6171"/>
+<text x="79" y="107" font-size="15" font-weight="400" text-anchor="start" fill="#213447">Current FMG</text>
+<line x1="250" y1="102" x2="284" y2="102" stroke="#b74816" stroke-width="3" stroke-dasharray="none"/>
+<circle cx="267" cy="102" r="4.5" fill="#b74816"/>
+<text x="295" y="107" font-size="15" font-weight="400" text-anchor="start" fill="#213447">Weighted FMG</text>
+<line x1="466" y1="102" x2="500" y2="102" stroke="#067b76" stroke-width="3" stroke-dasharray="none"/>
+<circle cx="483" cy="102" r="4.5" fill="#067b76"/>
+<text x="511" y="107" font-size="15" font-weight="400" text-anchor="start" fill="#213447">FFT4</text>
+<circle cx="714" cy="101" r="5" fill="#fff" stroke="#4a6171" stroke-width="2"/>
+<text x="728" y="106" font-size="15" font-weight="400" text-anchor="start" fill="#213447">128 localities × 2 workers (256 cores)</text>
+<text x="82" y="150" font-size="19" font-weight="700" text-anchor="start" fill="#213447">Periodic wave</text>
+<text x="489" y="150" font-size="14" font-weight="400" text-anchor="end" fill="#213447">ms</text>
+<line x1="82" y1="431" x2="507" y2="431" stroke="#d4dee5" stroke-width="1" stroke-dasharray="none"/>
+<text x="71" y="436" font-size="14" font-weight="400" text-anchor="end" fill="#213447">0</text>
+<line x1="82" y1="388.2" x2="507" y2="388.2" stroke="#d4dee5" stroke-width="1" stroke-dasharray="none"/>
+<text x="71" y="393.2" font-size="14" font-weight="400" text-anchor="end" fill="#213447">50</text>
+<line x1="82" y1="345.3" x2="507" y2="345.3" stroke="#d4dee5" stroke-width="1" stroke-dasharray="none"/>
+<text x="71" y="350.3" font-size="14" font-weight="400" text-anchor="end" fill="#213447">100</text>
+<line x1="82" y1="302.5" x2="507" y2="302.5" stroke="#d4dee5" stroke-width="1" stroke-dasharray="none"/>
+<text x="71" y="307.5" font-size="14" font-weight="400" text-anchor="end" fill="#213447">150</text>
+<line x1="82" y1="259.7" x2="507" y2="259.7" stroke="#d4dee5" stroke-width="1" stroke-dasharray="none"/>
+<text x="71" y="264.7" font-size="14" font-weight="400" text-anchor="end" fill="#213447">200</text>
+<line x1="82" y1="216.8" x2="507" y2="216.8" stroke="#d4dee5" stroke-width="1" stroke-dasharray="none"/>
+<text x="71" y="221.8" font-size="14" font-weight="400" text-anchor="end" fill="#213447">250</text>
+<line x1="82" y1="174" x2="507" y2="174" stroke="#d4dee5" stroke-width="1" stroke-dasharray="none"/>
+<text x="71" y="179" font-size="14" font-weight="400" text-anchor="end" fill="#213447">300</text>
+<text x="82" y="458" font-size="16" font-weight="700" text-anchor="middle" fill="#213447">32</text>
+<text x="82" y="482" font-size="14" font-weight="400" text-anchor="middle" fill="#476279">32 × 1</text>
+<text x="217" y="458" font-size="16" font-weight="700" text-anchor="middle" fill="#213447">64</text>
+<text x="217" y="482" font-size="14" font-weight="400" text-anchor="middle" fill="#476279">32 × 2</text>
+<text x="352" y="458" font-size="16" font-weight="700" text-anchor="middle" fill="#213447">128</text>
+<text x="352" y="482" font-size="14" font-weight="400" text-anchor="middle" fill="#476279">32 × 4</text>
+<text x="487" y="458" font-size="16" font-weight="700" text-anchor="middle" fill="#213447">256</text>
+<text x="487" y="482" font-size="14" font-weight="400" text-anchor="middle" fill="#476279">64 × 4</text>
+<polyline points="82,294.9 217,312.9 352,362.4 487,376.2" fill="none" stroke="#4a6171" stroke-width="3.2"/>
+<circle cx="82" cy="294.9" r="5" fill="#4a6171" stroke="#fff" stroke-width="1.1"/>
+<circle cx="217" cy="312.9" r="5" fill="#4a6171" stroke="#fff" stroke-width="1.1"/>
+<circle cx="352" cy="362.4" r="5" fill="#4a6171" stroke="#fff" stroke-width="1.1"/>
+<circle cx="487" cy="376.2" r="5" fill="#4a6171" stroke="#fff" stroke-width="1.1"/>
+<circle cx="503" cy="335.3" r="5" fill="#fff" stroke="#4a6171" stroke-width="2.1"/>
+<polyline points="82,329.7 217,344.8 352,377 487,388" fill="none" stroke="#b74816" stroke-width="3.2"/>
+<circle cx="82" cy="329.7" r="5" fill="#b74816" stroke="#fff" stroke-width="1.1"/>
+<circle cx="217" cy="344.8" r="5" fill="#b74816" stroke="#fff" stroke-width="1.1"/>
+<circle cx="352" cy="377" r="5" fill="#b74816" stroke="#fff" stroke-width="1.1"/>
+<circle cx="487" cy="388" r="5" fill="#b74816" stroke="#fff" stroke-width="1.1"/>
+<circle cx="503" cy="376.5" r="5" fill="#fff" stroke="#b74816" stroke-width="2.1"/>
+<polyline points="82,410.8 217,414.3 352,416.8 487,419.2" fill="none" stroke="#067b76" stroke-width="3.2"/>
+<circle cx="82" cy="410.8" r="5" fill="#067b76" stroke="#fff" stroke-width="1.1"/>
+<circle cx="217" cy="414.3" r="5" fill="#067b76" stroke="#fff" stroke-width="1.1"/>
+<circle cx="352" cy="416.8" r="5" fill="#067b76" stroke="#fff" stroke-width="1.1"/>
+<circle cx="487" cy="419.2" r="5" fill="#067b76" stroke="#fff" stroke-width="1.1"/>
+<circle cx="503" cy="412.8" r="5" fill="#fff" stroke="#067b76" stroke-width="2.1"/>
+<text x="636" y="150" font-size="19" font-weight="700" text-anchor="start" fill="#213447">Isolated sphere</text>
+<text x="1043" y="150" font-size="14" font-weight="400" text-anchor="end" fill="#213447">ms</text>
+<line x1="636" y1="431" x2="1061" y2="431" stroke="#d4dee5" stroke-width="1" stroke-dasharray="none"/>
+<text x="625" y="436" font-size="14" font-weight="400" text-anchor="end" fill="#213447">0</text>
+<line x1="636" y1="388.2" x2="1061" y2="388.2" stroke="#d4dee5" stroke-width="1" stroke-dasharray="none"/>
+<text x="625" y="393.2" font-size="14" font-weight="400" text-anchor="end" fill="#213447">50</text>
+<line x1="636" y1="345.3" x2="1061" y2="345.3" stroke="#d4dee5" stroke-width="1" stroke-dasharray="none"/>
+<text x="625" y="350.3" font-size="14" font-weight="400" text-anchor="end" fill="#213447">100</text>
+<line x1="636" y1="302.5" x2="1061" y2="302.5" stroke="#d4dee5" stroke-width="1" stroke-dasharray="none"/>
+<text x="625" y="307.5" font-size="14" font-weight="400" text-anchor="end" fill="#213447">150</text>
+<line x1="636" y1="259.7" x2="1061" y2="259.7" stroke="#d4dee5" stroke-width="1" stroke-dasharray="none"/>
+<text x="625" y="264.7" font-size="14" font-weight="400" text-anchor="end" fill="#213447">200</text>
+<line x1="636" y1="216.8" x2="1061" y2="216.8" stroke="#d4dee5" stroke-width="1" stroke-dasharray="none"/>
+<text x="625" y="221.8" font-size="14" font-weight="400" text-anchor="end" fill="#213447">250</text>
+<line x1="636" y1="174" x2="1061" y2="174" stroke="#d4dee5" stroke-width="1" stroke-dasharray="none"/>
+<text x="625" y="179" font-size="14" font-weight="400" text-anchor="end" fill="#213447">300</text>
+<text x="636" y="458" font-size="16" font-weight="700" text-anchor="middle" fill="#213447">32</text>
+<text x="636" y="482" font-size="14" font-weight="400" text-anchor="middle" fill="#476279">32 × 1</text>
+<text x="771" y="458" font-size="16" font-weight="700" text-anchor="middle" fill="#213447">64</text>
+<text x="771" y="482" font-size="14" font-weight="400" text-anchor="middle" fill="#476279">32 × 2</text>
+<text x="906" y="458" font-size="16" font-weight="700" text-anchor="middle" fill="#213447">128</text>
+<text x="906" y="482" font-size="14" font-weight="400" text-anchor="middle" fill="#476279">32 × 4</text>
+<text x="1041" y="458" font-size="16" font-weight="700" text-anchor="middle" fill="#213447">256</text>
+<text x="1041" y="482" font-size="14" font-weight="400" text-anchor="middle" fill="#476279">64 × 4</text>
+<polyline points="636,220.8 771,254.6 906,328.3 1041,355.1" fill="none" stroke="#4a6171" stroke-width="3.2"/>
+<circle cx="636" cy="220.8" r="5" fill="#4a6171" stroke="#fff" stroke-width="1.1"/>
+<circle cx="771" cy="254.6" r="5" fill="#4a6171" stroke="#fff" stroke-width="1.1"/>
+<circle cx="906" cy="328.3" r="5" fill="#4a6171" stroke="#fff" stroke-width="1.1"/>
+<circle cx="1041" cy="355.1" r="5" fill="#4a6171" stroke="#fff" stroke-width="1.1"/>
+<circle cx="1057" cy="328.4" r="5" fill="#fff" stroke="#4a6171" stroke-width="2.1"/>
+<polyline points="636,287.8 771,317.4 906,356.4 1041,372.7" fill="none" stroke="#b74816" stroke-width="3.2"/>
+<circle cx="636" cy="287.8" r="5" fill="#b74816" stroke="#fff" stroke-width="1.1"/>
+<circle cx="771" cy="317.4" r="5" fill="#b74816" stroke="#fff" stroke-width="1.1"/>
+<circle cx="906" cy="356.4" r="5" fill="#b74816" stroke="#fff" stroke-width="1.1"/>
+<circle cx="1041" cy="372.7" r="5" fill="#b74816" stroke="#fff" stroke-width="1.1"/>
+<circle cx="1057" cy="359.3" r="5" fill="#fff" stroke="#b74816" stroke-width="2.1"/>
+<polyline points="636,321.8 771,344.2 906,371.2 1041,391.7" fill="none" stroke="#067b76" stroke-width="3.2"/>
+<circle cx="636" cy="321.8" r="5" fill="#067b76" stroke="#fff" stroke-width="1.1"/>
+<circle cx="771" cy="344.2" r="5" fill="#067b76" stroke="#fff" stroke-width="1.1"/>
+<circle cx="906" cy="371.2" r="5" fill="#067b76" stroke="#fff" stroke-width="1.1"/>
+<circle cx="1041" cy="391.7" r="5" fill="#067b76" stroke="#fff" stroke-width="1.1"/>
+<circle cx="1057" cy="388.5" r="5" fill="#fff" stroke="#067b76" stroke-width="2.1"/>
+<text x="570" y="524" font-size="15" font-weight="400" text-anchor="middle" fill="#213447">Physical cores above HPX localities × workers. Hollow markers are offset for visibility.</text>
+</g>
+</svg>

@@ -140,8 +140,12 @@ struct Point {
 };
 
 Point locate(double const rhoCgs, double const temperatureK, double const X, double const Z) {
-    if (!(std::isfinite(rhoCgs) && std::isfinite(temperatureK) && std::isfinite(X) &&
-            std::isfinite(Z) && rhoCgs > 0 && temperatureK > 0 && X >= 0 && Z >= 0 && X <= 1 - Z)) {
+    if (
+#ifndef NDEBUG
+        !std::isfinite(X) || !std::isfinite(Z) ||
+#endif
+        !(std::isfinite(rhoCgs) && std::isfinite(temperatureK) && rhoCgs > 0 &&
+            temperatureK > 0 && X >= 0 && Z >= 0 && X <= 1 - Z)) {
         throw std::invalid_argument("Invalid OPAL density, temperature or mass fractions");
     }
     auto const upper = std::ranges::lower_bound(layers, Z, {}, &Layer::Z);

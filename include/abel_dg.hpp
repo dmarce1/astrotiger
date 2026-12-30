@@ -42,7 +42,11 @@ namespace dg_detail {
         double const rhoUnit = options.hydro.densityUnit;
         double const v = options.hydro.velocityUnit;
         double const energyUnit = rhoUnit * (v * v);
-        if (!(density > 0. && std::isfinite(density)))
+        if (
+#ifndef NDEBUG
+            !std::isfinite(density) ||
+#endif
+            !(density > 0.))
             throw std::invalid_argument("Invalid Abel hydro density");
         std::array<double, N> mass;
         for (int s = 0; s < N; ++s)

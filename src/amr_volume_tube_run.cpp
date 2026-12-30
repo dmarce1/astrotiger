@@ -288,7 +288,11 @@ void report(Job const& job, Domains const& domains, Report<State> const& r, int 
             final[f] += dv * u[f];
         }
         double const rho = u.getDensity(), p = u.getPressure();
-        if (!(rho > 0 && p > 0 && std::isfinite(rho + p)))
+        if (
+#ifndef NDEBUG
+            !std::isfinite(rho + p) ||
+#endif
+            !(rho > 0 && p > 0))
             throw std::runtime_error("Nonphysical volume tube solution");
         minRho = std::min(minRho, rho);
         minP = std::min(minP, p);

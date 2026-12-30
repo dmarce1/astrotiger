@@ -60,7 +60,7 @@
     }
 
 #ifdef OCTOII_CUDA
-    // Retain the host's SIMD reduction order and its global projection.
+    // Retain the host's cell order and its global projection.
     // The final limiter exported only the lost linear moments and the two
     // lower bounds. No other pre-limiter coefficients are needed here.
     void collectLimited(auto &scratch, Moments &budget, auto const &batch, std::size_t patch,
@@ -76,7 +76,7 @@
             };
             for (int k = 0; k < Moments::count; ++k) {
                 auto const value = gather([k](auto const &loss) { return loss.removed[k]; });
-                removed.sums[k] += Moments::sum(value);
+                removed.accumulate(k, value);
             }
             if (collectWeights) {
                 State<V> mean;

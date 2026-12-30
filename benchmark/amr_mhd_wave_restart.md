@@ -285,3 +285,75 @@ matched the serial EMF values and all 28,080 endpoint values bitwise.
 Cycle 5 integral drift stayed below 2.221e−16, divergence below
 1.388e−16 and normal jumps below 5.552e−16. Both singleton steps
 reported zero traffic. The table excludes checkpoint I/O and HPX framing.
+
+## Restart with two retiring peers
+
+Configure both `OCTOII_AMR_LAUNCHER` and `OCTOII_AMR_THREE_LAUNCHER`
+with two- and three-locality HPX launch commands respectively. To run the
+three-locality writer, singleton, three-locality reader and their cleanup,
+use the fixture dependency on the return job.
+
+```sh
+cmake --build "$build" --target check_amr_mhd_owners
+ctest --test-dir "$build" -V -R '^AmrDistributed[.]MhdWaveThreeReturn$'
+```
+
+This extends the restart and CT checks above with a second peer. As in
+[AMReX's restart example](https://amrex-codes.github.io/amrex/tutorials_html/GuidedTutorials.html),
+the new jobs rebuild the ownership map from the checkpoint layout.
+The test assigns nested patch `p` to `(p + 1) % 3`. Owners 1 and 2
+evaluate the two finest patches. The singleton loads cycle 3, restricts
+the mesh, and takes two accepted steps. At cycle 5 it tries to load
+the older cycle 3 file again after replacing the last potential coefficient
+of cell 175 with a NaN. This cell belonged to the retired owner 2.
+
+The singleton must reject the file, preserve the live solution, repair
+that one double and reproduce the restriction and both intervals. Only
+the repaired run writes cycle 4. The existing background mismatch test
+then runs against this file. The fresh three-locality job assigns the
+coarsened patches to `p % 3` and advances to cycle 5. It checks rejection
+of a damaged cycle 4, restores the repaired file and swaps owners 1 and
+2 for the protocol error and physical retry. The swap keeps the same
+diagnostic faces in the same order. Both peers must have nonempty work
+at injection, and owner 1 must still return its complete batch when
+owner 2 vetoes.
+
+Every refused read checks the live clock, all 28,080 solution and potential
+coefficients, conserved totals, divergence, normal jump, both step counters
+and all traffic counters. A temporary stream checks all 17,280 values of
+the live electric field workspace bitwise before and after refusal. This
+uses 138,240 bytes of temporary storage per refusal and a 144-double
+comparison buffer. Each accepted interval also checks shared EMFs against
+the serial record as before. This exercise concerns file-mediated restart
+and HPX evaluation of a staged grid.
+
+### Three-locality results on MrCharlie
+
+The focused strict CPU build passed 11 tests. All 190 recorded observations
+from the two-locality fixture and original owner matrix matched the
+previous build exactly. Both integrators passed all three rejection cases
+in the three-locality fixture and both in the two-locality fixture.
+
+Of the 176 nested cells, 152 had been assigned to the peers before
+restarting on a single locality. The restored three-locality layout
+assigned 64 of the 120 coarsened cells to peers. On retry, 24 moved
+to owner 1 and 40 to owner 2. Both clean and retried cycle 5 results
+matched every serial endpoint value and every sampled shared EMF
+coefficient bitwise. The largest change when restoring redundant magnetic
+modes was below 1.388e−17. The cycle 5 integral drift stayed below
+2.221e−16, divergence below 1.388e−16 and normal jump below 5.552e−16.
+
+| Cycle 5 check | RK3 | ADER |
+|---|---:|---:|
+| Shared EMF values per accepted interval | 23,424 | 5,856 |
+| Clean peer cell evaluations | 288 | 128 |
+| Clean electric lines on owner 1 / owner 2 | 394 / 243 | 162 / 104 |
+| Clean logical bytes / buffers | 2,049,733 / 64 | 773,786 / 16 |
+| Truncated reply call, bytes / buffers | 1,623,493 / 48 | 773,786 / 16 |
+| Physical veto before retry, bytes / buffers | 1,622,509 / 48 | 771,842 / 16 |
+| Veto and retry, bytes / buffers | 3,672,242 / 112 | 1,542,460 / 32 |
+
+The singleton reported zero traffic. The table counts application payloads
+and excludes HPX framing and file I/O. The serial fixture and the startup
+and runtime CPU-affinity observer used the same settings as the earlier
+two-locality proof.

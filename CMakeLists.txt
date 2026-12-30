@@ -327,7 +327,7 @@ target_link_options(amr_hydro INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,und
 
 add_library(dust INTERFACE)
 target_link_libraries(dust INTERFACE amr_hydro)
-add_library(dust_thermal STATIC src/dust_thermal.cpp src/planck.cpp src/constants.cpp)
+add_library(dust_thermal STATIC src/dust_thermal.cpp src/dust_phase.cpp src/planck.cpp src/constants.cpp)
 target_link_libraries(dust_thermal PUBLIC dust)
 target_compile_options(dust_thermal PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
@@ -1071,6 +1071,14 @@ if(BUILD_TESTING)
         $<TARGET_FILE:octoII> --compare $<TARGET_FILE:compare_patch_fields> ${dm_check_args})
       set_tests_properties(AmrDistributed.P3M AmrDistributed.P3MMixed PROPERTIES PROCESSORS 2 TIMEOUT 480
         ENVIRONMENT "APEX_DISABLE=1")
+      add_test(NAME AmrDistributed.TreePM COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_dark_matter_distributed.py
+        $<TARGET_FILE:octoII> --launcher "${OCTOII_AMR_LAUNCHER}" --treepm)
+      add_test(NAME AmrDistributed.TreePMMixed COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_mixed_p3m.py
+        $<TARGET_FILE:octoII> --compare $<TARGET_FILE:compare_patch_fields> ${dm_check_args} --treepm)
+      set_tests_properties(AmrDistributed.TreePM AmrDistributed.TreePMMixed PROPERTIES PROCESSORS 2 TIMEOUT 480
+        ENVIRONMENT "APEX_DISABLE=1")
     endif()
     set_tests_properties(AmrDistributed.DarkMatter PROPERTIES PROCESSORS 2 TIMEOUT 480
       ENVIRONMENT "APEX_DISABLE=1")
@@ -1148,6 +1156,14 @@ if(BUILD_TESTING)
         --initial.particleCount=128 --lpt.closePack=true --grid.cellsPerAxis=4 --run.finalTime=1e-5)
       set_tests_properties(Problems.P3MCosmology PROPERTIES PASS_REGULAR_EXPRESSION "solver=p3m")
     endif()
+    problem_test(TreePMDarkMatter --run.problem=dark_matter --grid.cellsPerAxis=16
+      --initial.particleCount=37 --gravity.solver=treepm --run.finalTime=.0001)
+    problem_test(TreePMMixed --run.problem=sedov_3d --grid.cellsPerAxis=8
+      --gravity.darkMatter=true --initial.particleCount=37 --gravity.solver=treepm --run.finalTime=.0001)
+    set_tests_properties(Problems.TreePMDarkMatter Problems.TreePMMixed
+      PROPERTIES PASS_REGULAR_EXPRESSION "solver=treepm")
+    problem_test(TreePMNoParticles --run.problem=gravity --gravity.solver=treepm)
+    set_tests_properties(Problems.TreePMNoParticles PROPERTIES WILL_FAIL TRUE)
     problem_test(P3MPlanar --run.problem=gravity --gravity.solver=p3m --gravity.dimensions=2)
     set_tests_properties(Problems.P3MPlanar PROPERTIES WILL_FAIL TRUE)
     foreach(boundary IN ITEMS periodic multipole james)
@@ -1855,6 +1871,10 @@ if(BUILD_TESTING)
   target_compile_options(dark_matter_tests PRIVATE
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
   gtest_discover_tests(dark_matter_tests)
+  add_executable(treepm_tests tests/test_treepm.cpp src/constants.cpp src/random.cpp)
+  target_link_libraries(treepm_tests PRIVATE gravity dark_matter amr_hydro GTest::gtest_main
+    HPX::hpx grid_io ${OCTOII_STACKTRACE_LIBRARY})
+  gtest_discover_tests(treepm_tests PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   foreach(test IN ITEMS rockstar rockstar_catalogue rockstar_potential)
     add_executable(${test}_tests tests/test_${test}.cpp)
     target_include_directories(${test}_tests PRIVATE src)

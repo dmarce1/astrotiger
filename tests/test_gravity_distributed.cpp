@@ -19,12 +19,14 @@
 #include <hpx/hpx_init.hpp>
 
 #include "amr_collectives.hpp"
+#include "amr_gas_range.hpp"
 #include "amr_launch.hpp"
 #include "amr_poisson.hpp"
 #include "distributed_fft.hpp"
 #include "gravity.hpp"
 #include "options.hpp"
 #include "problems.hpp"
+#include "signed_gravity_check.hpp"
 
 namespace {
 namespace dist = amr::distributed;
@@ -186,6 +188,7 @@ void periodicTree(int n) {
         if (pass == 1)
             continue;
         auto const slabPhi = slab.potentialSlab();
+        check(gas_range::samePotential(slab, n), "Incorrect local multigrid potential layout");
         if (pass == 2) {
             check(!report.poissonCycles && !residual && slab.background() == source.front() &&
                 std::ranges::all_of(slabPhi, [](double v) { return v == 0.; }),
@@ -489,6 +492,7 @@ void checkAdapter(Method method) {
     dist::Result traffic{};
     double const residual = field.solve(traffic);
     bool ok = residual == 0 && !field.device() && field.background() == 1.125;
+    ok &= gas_range::samePotential(field, n);
     for (int i = field.firstPlane(); i < field.firstPlane() + field.planeCount(); ++i) {
         auto const row = field.potentialRow(i, -1);
         ok &= row.size() == n && row.back() == field.potential(i, n - 1, -1);
@@ -532,6 +536,19 @@ int run(hpx::program_options::variables_map &options) {
             smoothing<dist::PeriodicPoisson>(n);
             smoothing<dist::IsolatedPoisson>(n);
         }
+        for (auto const method : {Method::multigrid, Method::fft}) {
+            namespace sg = signed_gravity;
+            check(sg::scalar(method), "Signed periodic scalar scaling changed the field");
+            dist::PeriodicPoisson field(sg::width, 1., sg::smallG, 0, false, method);
+            dist::PeriodicPoisson control(sg::width, 1., sg::referenceG, 0, false, method);
+            check(sg::compare(field, control, field.firstPlane(), [](auto &grid, auto) {
+                dist::Result result{};
+                double const residual = grid.solve(result);
+                return std::pair{result.poissonCycles, residual};
+            }), "Signed periodic slab scaling changed the field");
+        }
+        check(gas_range::verify(1.), "Ordinary gas gather failed");
+        check(gas_range::verify(1.6e308), "Overflow in a finite gas-cell force");
         periodicTree(4);
         periodicTree(64);
         isolatedMultigrid(4, 0);

@@ -111,11 +111,7 @@ public:
         radiationCells([&](Point const &x, int n, Light const &old, Light &scratch) {
             double chi = 0;
             radiation_detail::overlaps(mesh_, x, n, [&](std::size_t i, double fraction, double) {
-                auto const bins = mesh_.cell(i);
-                double sum = 0;
-                for (std::size_t k = 0; k < bins.size(); ++k)
-                    sum = std::fma(pressure_.opacity(k), bins[k].rho, sum);
-                chi = std::fma(fraction, sum, chi);
+                chi = std::fma(fraction, pressure_.extinction(mesh_.cell(i)), chi);
             });
             auto const [damping, duration] = pressure_.relax(chi, dt);
             // Reuse the staging space for the factors until the energy pass.

@@ -1,0 +1,1141 @@
+path	71146545	51f470a6	argument	decision	reason
+include/abel_dg.hpp	45	45	density	Debug	Density already checked by hydro
+include/abel_dg.hpp	191	191	thermal	Release	Reject invalid thermal node for retry
+include/amr_corner_fv.hpp	283.1	283.1	heat	Release	Vote against nonphysical heat or tracer
+include/amr_corner_fv.hpp	283.2	283.2	u.getTau()	Release	Vote against nonphysical heat or tracer
+include/amr_coupled_io.hpp	106	106	x	Release	Validate restart fields
+include/amr_coupling_source.hpp	129	129	dt	Release	Validate coupling interval
+include/amr_dust_checkpoint.hpp	94	66	time	Release	Validate checkpoint clock, fields and recovered heat
+include/amr_dust_checkpoint.hpp	215	249	value	Release	Validate checkpoint clock, fields and recovered heat
+include/amr_dust_checkpoint.hpp	227	261	e	Release	Validate checkpoint clock, fields and recovered heat
+include/amr_dust_checkpoint.hpp	-	158.1	radius	Retired	Superseded by dust model changes before this pass
+include/amr_dust_checkpoint.hpp	-	158.2	density	Retired	Superseded by dust model changes before this pass
+include/amr_dust_drag.hpp	89.1	83.1	rho	Debug	Per-mean diagnostic norm and component checks
+include/amr_dust_drag.hpp	89.2	83.2	u[4]	Debug	Per-mean diagnostic norm and component checks
+include/amr_dust_drag.hpp	90	84	u[5]	Debug	Per-mean diagnostic norm and component checks
+include/amr_dust_drag.hpp	94.1	88.1	internal	Debug	Per-mean diagnostic norm and component checks
+include/amr_dust_drag.hpp	94.2	88.2	drag_detail::norm2(v)	Debug	Per-mean diagnostic norm and component checks
+include/amr_dust_drag.hpp	291	283	mass	Release	Select extended precision for mass and drag
+include/amr_dust_drag.hpp	348	340	total	Release	Select extended precision for mass and drag
+include/amr_dust_drag.hpp	422	414	tracer+u[5][0][i]	Release	Vote on all candidates before publication
+include/amr_dust_drag.hpp	434	426	result	Release	Vote on all candidates before publication
+include/amr_dust_drag.hpp	439	431	energy	Release	Vote on all candidates before publication
+include/amr_dust_links.hpp	62	62	dt	Release	Collective interval agreement prevents divergent communication
+include/amr_dust_run.hpp	63	63	gasThreshold	Release	Validate refinement settings
+include/amr_dust_run.hpp	66	66	threshold	Release	Validate refinement settings
+include/amr_dust_step.hpp	68.1	68.1	time_	Release	Require owner clock and refinement agreement before advance
+include/amr_dust_step.hpp	68.2	68.2	finalTime	Release	Require owner clock and refinement agreement before advance
+include/amr_dust_step.hpp	116	115	threshold	Release	Require owner clock and refinement agreement before advance
+include/amr_frame.hpp	22.1	22.1	length_	Release	Validate frame scale and epoch at construction
+include/amr_frame.hpp	22.2	22.2	time	Release	Validate frame scale and epoch at construction
+include/amr_frame.hpp	36.1	36.1	omega_[0]	Release	Reject undefined rotation vector before deriving rotation
+include/amr_frame.hpp	36.2	36.2	omega_[1]	Release	Reject undefined rotation vector before deriving rotation
+include/amr_frame.hpp	36.3	36.3	omega_[2]	Release	Reject undefined rotation vector before deriving rotation
+include/amr_frame.hpp	45	45	rate	Debug	Wide norm from finite rotation components already bounded by derived speed
+include/amr_gravity_dispatch.ipp	17	17	dt	Release	Reject invalid distributed steps including CUDA returns
+include/amr_gravity_work.hpp	79	79	next	Release	Collective energy veto before owner commit
+include/amr_io.hpp	105	105	boxLength	Release	Validate checkpoint clock, EOS, gravity, geometry and serialized values
+include/amr_io.hpp	477	476	gravity->length	Release	Validate checkpoint clock, EOS, gravity, geometry and serialized values
+include/amr_io.hpp	478	477	gravity->constant	Release	Validate checkpoint clock, EOS, gravity, geometry and serialized values
+include/amr_io.hpp	597	596	gamma	Release	Validate checkpoint clock, EOS, gravity, geometry and serialized values
+include/amr_io.hpp	669	668	tau	Release	Validate checkpoint clock, EOS, gravity, geometry and serialized values
+include/amr_io.hpp	682	681	step.time	Release	Validate checkpoint clock, EOS, gravity, geometry and serialized values
+include/amr_io.hpp	780	779	value	Release	Validate checkpoint clock, EOS, gravity, geometry and serialized values
+include/amr_io.hpp	882	881	x	Release	Validate checkpoint clock, EOS, gravity, geometry and serialized values
+include/amr_mhd_tube_step.hpp	137	137	x	Release	Trigger collective rejection and retry on invalid waves or state
+include/amr_mhd_tube_step.hpp	143	143	v	Release	Trigger collective rejection and retry on invalid waves or state
+include/amr_moment_checkpoint.hpp	239	239	time	Release	Validate checkpoint clock and gap metadata
+include/amr_moment_checkpoint.hpp	242	242	values[9]	Release	Validate checkpoint clock and gap metadata
+include/amr_moment_diffusion.hpp	117	117	v	Release	Reject invalid diffusion trial
+include/amr_moment_diffusion.hpp	425	425	next	Release	Agree step and clock progress
+include/amr_moment_diffusion_checkpoint.hpp	178	178	h[2]	Release	Check diffusion restart metadata
+include/amr_moment_owners.hpp	106	106	mode[i]	Release	Reject invalid modes before limiting
+include/amr_moment_owners.hpp	366	366	dt	Release	Agree step and light ratio
+include/amr_moment_owners.hpp	367	367	lightRatio	Release	Agree step and light ratio
+include/amr_moment_remap.hpp	84	84	g.threshold	Release	Validate tagging settings
+include/amr_moment_remap.hpp	356	356	threshold	Release	Validate tagging settings
+include/amr_moment_remap.hpp	380	380	next	Release	Enforce clock progress
+include/amr_noh_fv.hpp	220.1	220.1	heat	Release	Reject invalid Noh heat or tracer
+include/amr_noh_fv.hpp	220.2	220.2	u.getTau()	Release	Reject invalid Noh heat or tracer
+include/amr_planar_step.hpp	395.1	395.1	pressure	Release	Reject invalid pressure, heat or tracer before step commit
+include/amr_planar_step.hpp	395.2	395.2	heat	Release	Reject invalid pressure, heat or tracer before step commit
+include/amr_planar_step.hpp	396	396	u.getTau()	Release	Reject invalid pressure, heat or tracer before step commit
+include/amr_radiation.hpp	313	313	threshold	Release	Check tagging threshold, energy scale and integration inputs
+include/amr_radiation.hpp	314	314	energyScale	Release	Check tagging threshold, energy scale and integration inputs
+include/amr_radiation.hpp	374	374	length	Release	Check tagging threshold, energy scale and integration inputs
+include/amr_radiation.hpp	376.1	376.1	remaining	Release	Check tagging threshold, energy scale and integration inputs
+include/amr_radiation.hpp	376.2	376.2	chi	Release	Check tagging threshold, energy scale and integration inputs
+include/amr_radiation.hpp	376.3	376.3	ratio	Release	Check tagging threshold, energy scale and integration inputs
+include/amr_shadow.hpp	143	143	threshold	Release	Validate refinement setting
+include/amr_shadow.hpp	186.1	186.1	a	Release	Check shadow geometry
+include/amr_shadow.hpp	186.2	186.2	b	Release	Check shadow geometry
+include/amr_spacetime.hpp	134	134	x	Release	Corrector failure must reach every owner before publication
+include/amr_spacetime.hpp	240	240	dt	Release	Agree step before exchange
+include/amr_species_owners.hpp	56	56	dt	Release	Validate time interval before remote mutation
+include/amr_species_owners.hpp	100	100	result.result.sourceHeat	Release	Reject invalid heat transfer before owner commit
+include/amr_species_owners.hpp	103	103	delta	Release	Reject invalid heat transfer before owner commit
+include/amr_volume_exchange.hpp	96.1	96.1	g[5]	Release	Validate submitted material state before exchange
+include/amr_volume_exchange.hpp	96.2	96.2	g[4]	Release	Validate submitted material state before exchange
+include/amr_volume_exchange.hpp	104	104	x	Release	Validate submitted material state before exchange
+include/amr_volume_m1.hpp	83	63	threshold	Release	Check refinement and integration settings
+include/amr_volume_m1.hpp	84.1	64.1	ratio	Release	Check refinement and integration settings
+include/amr_volume_m1.hpp	84.2	64.2	end	Release	Check refinement and integration settings
+include/amr_volume_m1.hpp	109	87	peak	Release	Require representable source peak
+include/amr_volume_m1.hpp	139	117	a	Release	Reject inadmissible moment state
+include/amr_volume_m1.hpp	286	263	speed	Release	Signal speed failure before reduction
+include/amr_volume_m1.hpp	301	278	base.length	Release	Check benchmark setup and physical time scale
+include/amr_volume_m1.hpp	304	280	job.end*base.timeUnit	Release	Check benchmark setup and physical time scale
+include/amr_volume_m1.hpp	307	283	base.sourceEnd	Release	Check benchmark setup and physical time scale
+include/amr_volume_m1.hpp	491	458	time_+dt	Release	Agree clock progress
+include/amr_volume_marshak.hpp	79	79	value	Release	Reject invalid initialized or exchanged heat before commit
+include/amr_volume_marshak.hpp	144	144	value	Release	Reject invalid initialized or exchanged heat before commit
+include/amr_volume_sphere.hpp	72	66	physical(stop())	Release	Check time scale, source and medium configuration
+include/amr_volume_sphere.hpp	114	100	peak	Release	Check time scale, source and medium configuration
+include/amr_volume_sphere.hpp	209	194	s.source	Release	Check time scale, source and medium configuration
+include/amr_volume_sphere.hpp	251	232	opacity.chi	Release	Check time scale, source and medium configuration
+include/amr_volume_sphere.hpp	351	318	initialReport_	Release	Check initial energy for budget balance
+include/amr_volume_sphere.hpp	358	325	v	Release	Protect vacuum and closure selection
+include/amr_volume_sphere.hpp	459	421	dt	Release	Require physical step and clock progress
+include/amr_volume_sphere.hpp	460	422	time_+tick	Release	Require physical step and clock progress
+include/amr_volume_sphere.hpp	525.1	484.1	source+source_	Release	Veto overflow in cumulative source or escape
+include/amr_volume_sphere.hpp	525.2	484.2	escaped+escape_	Release	Veto overflow in cumulative source or escape
+include/amr_volume_thermal.hpp	57	-	s.heat	Release	Reject invalid sphere state before thermal solve
+include/amr_volume_thermal.hpp	58	-	s.source	Release	Reject invalid sphere state before thermal solve
+include/amr_volume_thermal.hpp	82	-	scale	Release	Reject overflow in optical depth before attenuation
+include/amr_volume_thermal.hpp	89	-	trial[i]	Release	Prevent publication of invalid trial heat
+include/binary_puncture_snapshot.hpp	20	20	x.back()	Release	Interpolation domain
+include/binary_puncture_snapshot.hpp	85	85	y	Release	Check float range before snapshot
+include/bowen_york.hpp	85.1	85.1	L	Release	Set admissible binary initial data before solving
+include/bowen_york.hpp	85.2	85.2	m	Release	Set admissible binary initial data before solving
+include/bowen_york.hpp	85.3	85.3	p	Release	Set admissible binary initial data before solving
+include/bowen_york.hpp	161	161	du	Release	Prevent NaN from disappearing in the maximum correction used for convergence
+include/checkpoint.hpp	44	44	*finalTime	Release	Reject invalid restart horizon or cycle time
+include/checkpoint.hpp	155	155	rho[i]	Release	Reject malformed checkpoint density or species
+include/checkpoint.hpp	161	161	value	Release	Reject malformed checkpoint density or species
+include/checkpoint.hpp	206	206	value	Release	Reject corrupt checkpoint components or inconsistent mass sum
+include/checkpoint.hpp	212.1	212.1	sum	Release	Reject corrupt checkpoint components or inconsistent mass sum
+include/checkpoint.hpp	212.2	212.2	rho[m][i]	Release	Reject corrupt checkpoint components or inconsistent mass sum
+include/checkpoint.hpp	307	307	step.time	Release	Reject invalid restart horizon or cycle time
+include/checkpoint.hpp	332	332	value	Release	Reject nonfinite serialized state at checkpoint boundary
+include/checkpoint.hpp	378	378	value	Release	Reject nonfinite serialized state at checkpoint boundary
+include/constrained_transport.hpp	210	210	v	Release	Prevent invalid magnetic field passing divergence maximum
+include/cuda_euler_cycle.hpp	76	76	length	Release	Initialize geometry and gravity
+include/cuda_euler_cycle.hpp	77	77	constant	Release	Initialize geometry and gravity
+include/cuda_euler_cycle.hpp	325.1	325.1	time	Release	Validate advance interval
+include/cuda_euler_cycle.hpp	325.2	325.2	end	Release	Validate advance interval
+include/dark_matter.hpp	97	97	length	Release	Validate initial particles and box length
+include/dark_matter.hpp	101	101	particle.mass	Release	Validate initial particles and box length
+include/dark_matter.hpp	106	106	particle.momentum[d]	Release	Validate initial particles and box length
+include/dark_matter_detail.hpp	71	71	x	Release	Protect drift reduction and grid indexing
+include/dark_matter_detail.hpp	166.1	166.1	constant	Release	Validate time limit inputs
+include/dark_matter_detail.hpp	166.2	166.2	a	Release	Validate time limit inputs
+include/dust.hpp	48.1	48.1	rho	Debug	Per-cell diagnostic norm and scalar checks
+include/dust.hpp	48.2	48.2	mean[4]	Debug	Per-cell diagnostic norm and scalar checks
+include/dust.hpp	49	49	mean[5]	Debug	Per-cell diagnostic norm and scalar checks
+include/dust.hpp	54.1	54.1	internal	Debug	Per-cell diagnostic norm and scalar checks
+include/dust.hpp	54.2	54.2	drag_detail::norm2(v)	Debug	Per-cell diagnostic norm and scalar checks
+include/dust.hpp	207.1	207.1	time	Release	Check requested and accepted interval
+include/dust.hpp	207.2	207.2	finalTime	Release	Check requested and accepted interval
+include/dust.hpp	220	220	dt	Release	Check requested and accepted interval
+include/dust_collisions.hpp	57.1	54.1	next	Release	Validate the candidate before publishing any gas updates. Skip the duplicate on replay
+include/dust_collisions.hpp	57.2	54.2	total	Release	Validate the candidate before publishing any gas updates. Skip the duplicate on replay
+include/dust_collisions.hpp	66	63	next	Release	Validate the candidate before publishing any grain updates. Skip the duplicate on replay
+include/dust_collisions.hpp	203	135	mu	Release	Validate heat capacities and interval
+include/dust_collisions.hpp	208	144	gasCv_	Release	Validate heat capacities and interval
+include/dust_collisions.hpp	220	139	c	Release	Validate heat capacities and interval
+include/dust_collisions.hpp	238	150	dt	Release	Validate heat capacities and interval
+include/dust_drag.hpp	30	30	column	Release	Check grain column and interval
+include/dust_drag.hpp	31	31	dt	Release	Check grain column and interval
+include/dust_material.hpp	49	-	x	Release	Require a legal interpolation index at entry. Reuse the checked interval in energy()
+include/dust_material.hpp	55	-	cv	Release	Check material table at construction
+include/dust_material.hpp	65.1	-	t[j]	Release	Check material table at construction
+include/dust_material.hpp	65.2	-	cv[j]	Release	Check material table at construction
+include/dust_material.hpp	71	-	e	Release	Check material table at construction
+include/dust_radiation.hpp	102	102	dt	Release	Check requested and accepted hydro intervals
+include/dust_radiation.hpp	196.1	196.1	time	Release	Check requested and accepted hydro intervals
+include/dust_radiation.hpp	196.2	196.2	finalTime	Release	Check requested and accepted hydro intervals
+include/dust_radiation.hpp	205	205	dt	Release	Check requested and accepted hydro intervals
+include/dust_radiation_pressure.hpp	51	51	column	Release	Validate grain optics and model constants
+include/dust_radiation_pressure.hpp	52	52	scatter	Release	Validate grain optics and model constants
+include/dust_radiation_pressure.hpp	53	53	absorb	Release	Validate grain optics and model constants
+include/dust_radiation_pressure.hpp	58	58	opacity	Release	Validate grain optics and model constants
+include/dust_radiation_pressure.hpp	67.1	67.1	ratio	Release	Validate grain optics and model constants
+include/dust_radiation_pressure.hpp	67.2	67.2	c_	Release	Validate grain optics and model constants
+include/dust_radiation_pressure.hpp	99	98	value	Prior Debug	Dust impulse diagnostics
+include/dust_radiation_pressure.hpp	109.1	107.1	chi	Release	Validate duration and opacity before applying impulse
+include/dust_radiation_pressure.hpp	109.2	107.2	dt	Release	Validate duration and opacity before applying impulse
+include/dust_radiation_pressure.hpp	129	126	result[d]	Prior Debug	Dust impulse diagnostics
+include/dust_radiation_pressure.hpp	142	137	impulse[d]	Prior Debug	Dust impulse diagnostics
+include/dust_radiation_pressure.hpp	161	155	value	Release	Protect cone exponent scaling
+include/dust_thermal.hpp	42.1	37.1	aR_	Release	Validate model constants at construction
+include/dust_thermal.hpp	42.2	37.2	c_	Release	Validate model constants at construction
+include/dust_thermal.hpp	43	38	ratio	Release	Validate model constants at construction
+include/dust_thermal.hpp	-	47	cv[k]	Retired	Superseded by dust model changes before this pass
+include/dust_thermal_hydro.hpp	54	54	dt	Release	Check requested and accepted hydro intervals
+include/dust_thermal_hydro.hpp	175.1	175.1	time	Release	Check requested and accepted hydro intervals
+include/dust_thermal_hydro.hpp	175.2	175.2	finalTime	Release	Check requested and accepted hydro intervals
+include/dust_thermal_hydro.hpp	183	183	dt	Release	Check requested and accepted hydro intervals
+include/dust_transport.hpp	28	28	u.rho	Release	Validate vacuum, CFL and step before exponent conversion
+include/dust_transport.hpp	30	30	u.thermal	Release	Validate vacuum, CFL and step before exponent conversion
+include/dust_transport.hpp	34	34	m	Debug	Vacuum or velocity already checks momentum
+include/dust_transport.hpp	38	38	v	Release	Validate vacuum, CFL and step before exponent conversion
+include/dust_transport.hpp	177	177	dt	Release	Validate vacuum, CFL and step before exponent conversion
+include/euler_state.hpp	424	424	pLR	Release	Select HLLC or fallback from star pressure
+include/fo_ccz4_dg.hpp	424	424	box_.length	Release	Validate box and step
+include/fo_ccz4_dg.hpp	532	532	local	Release	Stop invalid CFL speed before max
+include/fo_ccz4_dg.hpp	575	575	dt	Release	Validate box and step
+include/fo_ccz4_metric.hpp	29	29	det	Release	Singular or overflowing metric determinant invalidates the inverse
+include/gravity_density.hpp	55	55	h	Release	Validate reconstruction spacing for physical derivatives
+include/gray_exchange.hpp	59.1	59.1	dt	Release	Check step, light speed ratio and density before advance
+include/gray_exchange.hpp	59.2	59.2	ratio	Release	Check step, light speed ratio and density before advance
+include/gray_exchange.hpp	60	60	rho	Release	Check step, light speed ratio and density before advance
+include/grrad_parallel_spectrum.hpp	23	23	dt	Release	Check step and gas parameters once per batch
+include/grrad_parallel_spectrum.hpp	61	61	mu	Release	Check step and gas parameters once per batch
+include/helmholtz_state.hpp	298	296	pressure	Release	Select fallback when star pressure fails
+include/hyper_subgrid/advance.ipp	435.1	407.1	time	Release	Validate clock before retry and progress loops
+include/hyper_subgrid/advance.ipp	435.2	407.2	dt	Release	Validate clock before retry and progress loops
+include/hyper_subgrid/advance.ipp	485.1	438.1	time	Release	Validate clock before retry and progress loops
+include/hyper_subgrid/advance.ipp	485.2	438.2	finalTime	Release	Validate clock before retry and progress loops
+include/hyper_subgrid/timestep.ipp	187	179	dt	Release	Select CUDA scattering or CPU fallback
+include/hyper_subgrid/timestep.ipp	188.1	180.1	chi	Release	Select CUDA scattering or CPU fallback
+include/hyper_subgrid/timestep.ipp	188.2	180.2	faceDepth	Release	Select CUDA scattering or CPU fallback
+include/hyper_subgrid/timestep.ipp	189	181	cellWidth_	Release	Select CUDA scattering or CPU fallback
+include/implicit_ader.hpp	67	67	depth	Release	Validate imposed relaxation depth
+include/lepton_dg.hpp	118	118	u[0]	Release	Invalid shells trigger modal contraction and fallback
+include/lepton_transport.hpp	53	53	z	Release	Pair count controls predictor acceptance and covariance normalization
+include/linear_gr_dg.hpp	195	195	length	Release	Check length and representable spacing
+include/linear_gr_dg.hpp	199	199	2/dx_	Release	Check length and representable spacing
+include/linear_gr_dg.hpp	236.1	236.1	time	Release	Reject overflowing clock
+include/linear_gr_dg.hpp	236.2	236.2	time+dt	Release	Reject overflowing clock
+include/linear_gr_poisson.hpp	39.1	39.1	u.phi	Release	Require invertible Poisson metric
+include/linear_gr_poisson.hpp	39.2	39.2	u.psi	Release	Require invertible Poisson metric
+include/linear_gr_poisson.hpp	306	306	length	Release	Validate mesh size
+include/linear_gr_poisson_dg.hpp	346	346	dt	Release	Require valid step before mutation
+include/linear_gr_svt.hpp	76	76	a	Release	Validate external tensor velocity as required by test_linear_gr_svt
+include/literature_hydro_fv.hpp	271.1	271.1	heat	Release	Reject heat synchronization and halve step
+include/literature_hydro_fv.hpp	271.2	271.2	u.getTau()	Release	Reject heat synchronization and halve step
+include/matrix.hpp	130	120	x	Release	Select scaling before frexp to avoid intermediate overflow
+include/mcfld/moving_interface.hpp	18	18	component	Debug	Norm catches invalid components
+include/mcfld/moving_interface.hpp	23	23	norm	Release	Require unit normal for tangent construction
+include/mcfld/opacity_transport.hpp	39	39	opticalDepth	Release	Distinguish invalid distance or depth from no-collision infinity
+include/mcfld/opacity_transport.hpp	40	40	maximumDistance	Release	Distinguish invalid distance or depth from no-collision infinity
+include/mcfld/opacity_transport.hpp	53	53	scale	Release	Reject unrepresentable inverse scale
+include/mms_norms.hpp	119	119	error	Release	Prevent NaN masking in error norms
+include/multigroup_dg.hpp	108	108	count	Release	Validate initial populations and integration request
+include/multigroup_dg.hpp	113	113	count	Release	Validate initial populations and integration request
+include/multigroup_dg.hpp	118	118	count	Release	Validate initial populations and integration request
+include/multigroup_dg.hpp	123	123	*initialPairs	Release	Validate initial populations and integration request
+include/multigroup_dg.hpp	132	132	z	Release	Validate initial populations and integration request
+include/multigroup_dg.hpp	193.1	193.1	dt	Release	Validate initial populations and integration request
+include/multigroup_dg.hpp	193.2	193.2	dx	Release	Validate initial populations and integration request
+include/multigroup_dg.hpp	194.1	194.1	ratio	Release	Validate initial populations and integration request
+include/multigroup_dg.hpp	194.2	194.2	rho	Release	Validate initial populations and integration request
+include/multigroup_dg.hpp	195.1	195.1	mu	Release	Validate initial populations and integration request
+include/multigroup_dg.hpp	195.2	195.2	gamma	Release	Validate initial populations and integration request
+include/nodal_stellar.hpp	407	407	capacity	Release	Retry on momentum capacity failure
+include/nodal_stellar.hpp	687	687	dt	Release	Validate SSPRK duration
+include/nodal_stellar_predictor.inc	67	67	pressure(bad)	Release	Select heat repair or predictor redistribution
+include/nodal_stellar_state.hpp	233.1	233.1	u[E]	Release	Trigger rollback and smaller stellar steps
+include/nodal_stellar_state.hpp	233.2	233.2	u[rho]	Release	Trigger rollback and smaller stellar steps
+include/nodal_stellar_state.hpp	234	234	u[tau]	Release	Trigger rollback and smaller stellar steps
+include/nodal_stellar_state.hpp	291	291	room	Release	Trigger rollback and smaller stellar steps
+include/nodal_stellar_state.hpp	347	347	c	Release	Trigger rollback and smaller stellar steps
+include/nodal_stellar_state.hpp	359.1	359.1	u[E]	Release	Trigger rollback and smaller stellar steps
+include/nodal_stellar_state.hpp	359.2	359.2	u[rho]	Release	Trigger rollback and smaller stellar steps
+include/nodal_stellar_state.hpp	360	360	u[tau]	Release	Trigger rollback and smaller stellar steps
+include/nodal_stellar_state.hpp	363	363	before	Release	Trigger rollback and smaller stellar steps
+include/nodal_stellar_state.hpp	386.1	386.1	u[E]	Release	Trigger rollback and smaller stellar steps
+include/nodal_stellar_state.hpp	386.2	386.2	floor[j]	Release	Trigger rollback and smaller stellar steps
+include/pn_dg.hpp	35	35	dx	Release	Validate grid size and spacing at construction
+include/pn_dg.hpp	84	84	chi	Debug	Rechecked opacity in the DG cell path
+include/pn_dg.hpp	201.1	201.1	dt	Release	Validate integration interval and reduced light speed
+include/pn_dg.hpp	201.2	201.2	ratio	Release	Validate integration interval and reduced light speed
+include/real.hpp	242	242	a.value	Prior Debug	Real arithmetic trap
+include/scattering.hpp	49.1	49.1	dt	Release	Check step, opacity and ratio before CPU or CUDA dispatch
+include/scattering.hpp	49.2	49.2	chi	Release	Check step, opacity and ratio before CPU or CUDA dispatch
+include/scattering.hpp	50	50	clight_rsla	Release	Check step, opacity and ratio before CPU or CUDA dispatch
+include/sod_shock_tube.hpp	21.1	21.1	gamma_	Release	Validate both user-specified Riemann states and EOS at construction
+include/sod_shock_tube.hpp	21.2	21.2	rhoL_	Release	Validate both user-specified Riemann states and EOS at construction
+include/sod_shock_tube.hpp	21.3	21.3	rhoR_	Release	Validate both user-specified Riemann states and EOS at construction
+include/sod_shock_tube.hpp	22.1	22.1	pL_	Release	Validate both user-specified Riemann states and EOS at construction
+include/sod_shock_tube.hpp	22.2	22.2	pR_	Release	Validate both user-specified Riemann states and EOS at construction
+include/sod_shock_tube.hpp	22.3	22.3	uL_	Release	Validate both user-specified Riemann states and EOS at construction
+include/sod_shock_tube.hpp	23	23	uR_	Release	Validate both user-specified Riemann states and EOS at construction
+include/util.hpp	82.1	82.1	n	Release	Exclude nonfinite arguments before binomial recurrence
+include/util.hpp	82.2	82.2	k	Release	Exclude nonfinite arguments before binomial recurrence
+src/abel.cpp	21	21	value	Release	Invalid reactions trigger a smaller step. Also validates supplied fluxes and rates
+src/abel.cpp	185	185	e	Release	Validate density, flux and energy domain
+src/abel.cpp	453	453	a[p][i]	Release	Reject singular pivot
+src/abel.cpp	511	511	error	Release	Reject failed adaptive error
+src/abel.cpp	625	625	q.net()	Debug	Repeated channel sum and source array scan
+src/abel.cpp	662	662	value	Release	Check public source overflow as required by test_abel
+src/abel.cpp	781.1	781.1	internal	Release	Validate coupled energy and EOS before integration
+src/abel.cpp	781.2	781.2	gamma	Release	Validate coupled energy and EOS before integration
+src/abel_modern.cpp	22	22	length	Release	Set the allowed shielding length
+src/abel_modern.cpp	81	81	q.net()	Debug	Diagnostic sum of computed cooling channels
+src/abel_modern.cpp	120	120	x	Release	Reject invalid species or electron populations before reactions
+src/abel_rates.cpp	188	188	d	Release	Check supplied particle densities before rates
+src/amr_advected_pulse.hpp	165.1	165.1	g[1]	Debug	Per-cell profile sanity before storage
+src/amr_advected_pulse.hpp	165.2	165.2	pressure	Debug	Per-cell profile sanity before storage
+src/amr_advected_pulse.hpp	166.1	166.1	g[0]	Debug	Per-cell profile sanity before storage
+src/amr_advected_pulse.hpp	166.2	166.2	g[2]	Debug	Per-cell profile sanity before storage
+src/amr_advected_pulse.hpp	166.3	166.3	g[3]	Debug	Per-cell profile sanity before storage
+src/amr_advected_pulse.hpp	167	167	u.e	Debug	Per-cell profile sanity before storage
+src/amr_advected_pulse.hpp	398.1	398.1	std::abs(mode)	Debug	Complex mode report
+src/amr_advected_pulse.hpp	398.2	398.2	std::abs(expected)	Debug	Complex mode report
+src/amr_advected_pulse.hpp	418	418	run.finalTime*p.time	Release	Validate requested physical duration
+src/amr_corner_checkpoint.cpp	80	80	x	Release	Validate checkpoint fields and pressure
+src/amr_corner_checkpoint.cpp	233	233	x	Release	Validate checkpoint fields and pressure
+src/amr_corner_checkpoint.cpp	236	236	p	Release	Validate checkpoint fields and pressure
+src/amr_corner_mesh.cpp	173	173	u.getPressure()	Release	Propagate invalid initial pressure to collective
+src/amr_coupling_workers.hpp	98	98	dt	Release	Enforce physical progress of gas and radiation clocks
+src/amr_coupling_workers.hpp	104	104	step	Release	Enforce physical progress of gas and radiation clocks
+src/amr_emitting_sphere.hpp	164	164	right.e	Release	Reject unphysical right state or moment update
+src/amr_emitting_sphere.hpp	192	192	u[0]	Release	Reject unphysical right state or moment update
+src/amr_ensman.hpp	276.1	276.1	a.gas[2]	Release	Reject inadmissible exchanged state
+src/amr_ensman.hpp	276.2	276.2	u.e	Release	Reject inadmissible exchanged state
+src/amr_ensman.hpp	519	519	total.peak	Release	Reject failed energy or peak budget
+src/amr_equilibrium_sphere.hpp	218	218	u[0]	Release	Reject invalid equilibrium radiation state
+src/amr_gaussian_moments.hpp	212	212	e	Debug	Analytic pulse initialization
+src/amr_gravity.cpp	51	51	length	Release	Validate 2LPT box size
+src/amr_gray_slab.hpp	150	150	cell.gas	Release	Require valid coupled gray state
+src/amr_hydro.cpp	54.1	54.1	time	Release	Check clock and acceleration before CFL selection
+src/amr_hydro.cpp	54.2	54.2	finalTime	Release	Check clock and acceleration before CFL selection
+src/amr_hydro.cpp	57	57	kick.maxAcceleration	Release	Check clock and acceleration before CFL selection
+src/amr_hydro_endpoint.ipp	58	58	rate	Release	Replay invalid GPU rate through ordinary solver
+src/amr_hydro_mesh.ipp	203	203	w	Debug	Ordered wide-product bound excludes infinity
+src/amr_hydro_mesh.ipp	895	895	threshold	Release	Check refinement threshold
+src/amr_interval.hpp	39	39	dt	Debug	Duplicate step bound for a finite interval
+src/amr_launch.cpp	366	366	time	Release	Check launch interval, length and gravity
+src/amr_launch.cpp	367	367	end	Release	Check launch interval, length and gravity
+src/amr_launch.cpp	369.1	369.1	length	Release	Check launch interval, length and gravity
+src/amr_launch.cpp	369.2	369.2	constant	Release	Check launch interval, length and gravity
+src/amr_light.cpp	124	124	cell[3]	Release	Reject inadmissible material before exchange
+src/amr_light.cpp	476	476	threshold	Release	Check refinement request
+src/amr_light_remap.ipp	13	13	u[3]	Release	Reject inadmissible remapped material
+src/amr_lpt.hpp	59	59	internal	Release	Validate initial density and tracer heat before division
+src/amr_lpt.hpp	74	74	rho	Release	Validate initial density and tracer heat before division
+src/amr_lpt.hpp	88	88	heat	Release	Validate initial density and tracer heat before division
+src/amr_magnetic_launch.cpp	70	70	common	Release	Verify magnetic agreement and communicated values
+src/amr_magnetic_launch.cpp	98	98	x	Release	Verify magnetic agreement and communicated values
+src/amr_mhd.cpp	656	656	v	Release	Map invalid jumps and divergence to infinity before maximum
+src/amr_mhd.cpp	697	697	jump	Release	Map invalid jumps and divergence to infinity before maximum
+src/amr_mhd.cpp	733	733	threshold	Release	Validate refinement threshold
+src/amr_noh_checkpoint.cpp	109	109	h.time	Release	Validate restart time, boundary fluxes, conserved fields and recovered pressure
+src/amr_noh_checkpoint.cpp	141.1	141.1	h.wall[k]	Release	Validate restart time, boundary fluxes, conserved fields and recovered pressure
+src/amr_noh_checkpoint.cpp	141.2	141.2	h.inlet[k]	Release	Validate restart time, boundary fluxes, conserved fields and recovered pressure
+src/amr_noh_checkpoint.cpp	216	216	x	Release	Validate restart time, boundary fluxes, conserved fields and recovered pressure
+src/amr_noh_checkpoint.cpp	219	219	p	Release	Validate restart time, boundary fluxes, conserved fields and recovered pressure
+src/amr_noh_checkpoint.cpp	331	331	finalTime	Release	Validate restart time, boundary fluxes, conserved fields and recovered pressure
+src/amr_noh_mesh.cpp	208	208	u.getPressure()	Release	Reject invalid mesh pressure in failure vote
+src/amr_planar_fv.cpp	255	255	v	Release	Reject corrupt flux integral
+src/amr_planar_fv.cpp	264	264	scale	Release	Reject infinite budget scale that could mask conservation error
+src/amr_planar_radiation.hpp	196.1	-	g[1]	Debug	Per-cell planar profile sanity before storage
+src/amr_planar_radiation.hpp	196.2	-	pressure	Debug	Per-cell planar profile sanity before storage
+src/amr_planar_radiation.hpp	197.1	-	g[0]	Debug	Per-cell planar profile sanity before storage
+src/amr_planar_radiation.hpp	197.2	-	g[2]	Debug	Per-cell planar profile sanity before storage
+src/amr_planar_radiation.hpp	197.3	-	g[3]	Debug	Per-cell planar profile sanity before storage
+src/amr_planar_radiation.hpp	198	-	u.e	Debug	Per-cell planar profile sanity before storage
+src/amr_planar_radiation.hpp	496	-	run.finalTime*p.time	Release	Validate requested physical duration
+src/amr_pn_cartesian.hpp	103	103	ratio_	Release	Check light ratio
+src/amr_pn_cartesian.hpp	177	177	x	Release	Reject nonrealizable trial
+src/amr_pn_cartesian.hpp	271	271	time_+dt	Release	Require collective clock progress
+src/amr_pn_cube.hpp	145.1	145.1	e	Debug	Output profile sanity
+src/amr_pn_cube.hpp	145.2	145.2	gas	Debug	Output profile sanity
+src/amr_pn_pulse.hpp	114	114	u[0]	Release	Reject inadmissible pulse update
+src/amr_pn_pulse.hpp	140	140	e	Debug	Analytic pulse initialization
+src/amr_pn_zero.hpp	180.1	180.1	e	Debug	Reporting-only comparison profile
+src/amr_pn_zero.hpp	180.2	180.2	a	Debug	Reporting-only comparison profile
+src/amr_pn_zero.hpp	180.3	180.3	b	Debug	Reporting-only comparison profile
+src/amr_poisson.cpp	165.1	165.1	length	Release	Validate mesh
+src/amr_poisson.cpp	165.2	165.2	constant	Release	Validate mesh
+src/amr_poisson.cpp	515	511	value	Release	Vote on invalid reductions and inactive ranks
+src/amr_poisson.cpp	566	562	all[0]	Release	Vote on invalid reductions and inactive ranks
+src/amr_poisson.cpp	592	584	sum	Release	Reject failed convergence
+src/amr_poisson.cpp	621	613	rho	Release	Propagate invalid source before exponent scaling
+src/amr_poisson.cpp	628	620	peak	Release	Propagate invalid source before exponent scaling
+src/amr_radiation_hydro.cpp	18	18	u[3]	Release	Prevent committing inadmissible material state
+src/amr_radiation_hydro.cpp	59.1	59.1	mu	Release	Validate model parameters once for all AMR exchanges
+src/amr_radiation_hydro.cpp	59.2	59.2	ratio	Release	Validate model parameters once for all AMR exchanges
+src/amr_radiation_hydro.cpp	60	60	opacity.kappa	Release	Validate model parameters once for all AMR exchanges
+src/amr_radiation_hydro.cpp	61	61	opacity.chi	Release	Validate model parameters once for all AMR exchanges
+src/amr_radiation_hydro.cpp	75	-	Gas::State::kGamma	Static	Compile-time EOS constraint
+src/amr_radiation_hydro.cpp	179	178	value	Release	Reject unrepresentable AMR candidate before publication
+src/amr_radiation_hydro.cpp	205	204	dt	Release	Check the requested exchange duration once
+src/amr_resident.cpp	228	228	mass	Release	Validate mass at setup
+src/amr_volume_m1_run.hpp	77	75	source	Release	Check submitted source
+src/amr_volume_m1_run.hpp	86	-	v	Release	Reject invalid boundary transfer in owner agreement
+src/amr_volume_physical_run.cpp	268	268	scale	Release	Reject overflow masking conservation error
+src/amr_volume_sphere_run.hpp	176.1	159.1	double(rows.initial)	Debug	Energy report totals
+src/amr_volume_sphere_run.hpp	176.2	159.2	double(rows.source)	Debug	Energy report totals
+src/amr_volume_sphere_run.hpp	177	160	double(rows.escape)	Debug	Energy report totals
+src/amr_volume_tube_run.cpp	291	291	rho+p	Debug	Profile summary sum
+src/amr_volume_tube_run.cpp	402	402	run.finalTime	Release	Check requested end time
+src/angular_compton.hpp	384	384	value	Debug	Repeated component check in Compton setup
+src/angular_compton.hpp	407	407	bb	Release	Reject invalid equilibrium normalization
+src/binary_inspiral.cpp	292	292	volume+a.hamiltonian+a.momentum+a.reduction+a.x+a.y+a.turns	Debug	Orbital diagnostics
+src/binary_inspiral.cpp	391	384	val	Prior Debug	State scan
+src/binary_puncture.cpp	32	32	r2	Release	Validate radius and lapse before reciprocal or log
+src/binary_puncture.cpp	51	51	u[q]	Release	Validate radius and lapse before reciprocal or log
+src/binary_puncture.cpp	306	306	a.hamiltonian+a.momentum+a.reduction+x	Debug	Constraint report
+src/binary_puncture.cpp	333	333	run.endTime	Release	Stop time and integer step count
+src/binary_puncture.cpp	388	383	ratio	Release	Stop time and integer step count
+src/binary_puncture.cpp	413	406	a	Prior Debug	State scan
+src/chemistry.cpp	365	364	x	Release	Check supplied abundance
+src/constants.cpp	13	13	code2cm	Release	Validate the user length scale
+src/constants.cpp	19	19	code2g_	Release	Mass conversion can overflow for finite length
+src/cosmology.cpp	16	16	a	Release	Validate model and time with infinite CFL sentinel
+src/cosmology.cpp	24.1	24.1	rate	Release	Validate model and time with infinite CFL sentinel
+src/cosmology.cpp	24.2	24.2	h0	Release	Validate model and time with infinite CFL sentinel
+src/cosmology.cpp	62	62	amplitude	Release	Guard Friedmann scaling
+src/cosmology.cpp	82	82	value	Release	Guard Friedmann scaling
+src/cosmology.cpp	150	150	speed	Release	Guard Friedmann scaling
+src/cosmology.cpp	178.1	178.1	elapsed	Release	Validate model and time with infinite CFL sentinel
+src/cosmology.cpp	178.2	178.2	start.adot	Release	Validate model and time with infinite CFL sentinel
+src/cosmology.cpp	234.1	234.1	relative	Release	Prevent max from masking adaptive failure
+src/cosmology.cpp	234.2	234.2	next[i]	Release	Prevent max from masking adaptive failure
+src/cosmology.cpp	272	272	remaining	Release	Validate model and time with infinite CFL sentinel
+src/cuda_euler_field.cu	183	183	result	Release	Protect frexp exponent
+src/cuda_euler_field.cu	466.1	466.1	length	Release	Validate geometry at creation
+src/cuda_euler_field.cu	466.2	466.2	constant	Release	Validate geometry at creation
+src/cuda_euler_field.cu	546	546	diagnostics.maximum	Release	Check impulse before correction
+src/cuda_euler_field.cu	547	547	diagnostics.binding	Release	Check impulse before correction
+src/cuda_euler_particles.cuh	127	127	value	Release	Carry invalid trials through maximum
+src/cuda_euler_particles.cuh	135	135	body.mass	Release	Reject particle before deposition
+src/cuda_euler_particles.cuh	137	137	body.momentum[d]	Release	Reject particle before deposition
+src/cuda_euler_particles.cuh	170	170	density	Release	Change product order on overflow
+src/cuda_euler_particles.cuh	252	252	body.position[d]	Release	Protect stencil indexing
+src/cuda_euler_particles.cuh	257	257	v	Release	Carry invalid trials through maximum
+src/cuda_euler_particles.cuh	258	258	a[d]	Release	Carry invalid trials through maximum
+src/cuda_euler_work.cu	56	56	next	Release	Distinguish invalid work from heat deficit
+src/cuda_euler_work.cu	226	226	threshold	Release	Validate refinement threshold
+src/cuda_gravity.cu	416	416	norm	Release	Abort divergence
+src/cuda_gravity.cu	446	446	sourceNorm	Release	Validate periodic normalization
+src/cuda_hydro.cu	52	52	speed	Release	Propagate invalid waves and means to CFL rejection
+src/cuda_hydro.cu	60	60	mean	Release	Propagate invalid waves and means to CFL rejection
+src/cuda_hydro.cu	333	333	rate	Release	Propagate invalid waves and means to CFL rejection
+src/cuda_hydro_endpoint.cuh	69	69	modes[0]	Release	Mark invalid mean density in device error status
+src/cuda_hydro_endpoint.cuh	140	140	s.modes[0]	Release	Mark invalid mean density in device error status
+src/cuda_hydro_endpoint.cuh	169	169	v	Release	Map invalid wave speed to infinity for CFL reduction
+src/cuda_hydro_endpoint.cuh	177	177	mean	Release	Guard normalization of species by mean density
+src/cuda_hydro_endpoint.cuh	241	241	total	Release	Reject failed residual repair before accepting species
+src/cuda_hydro_flux.cuh	244	244	p	Release	Select HLLE fallback on invalid star pressure
+src/cuda_hydro_limiter.cuh	191	191	magnitude	Release	Guard ilogb scaling
+src/cuda_hydro_limiter.cuh	381	381	value	Release	Set device retry or replay status
+src/cuda_owner_gravity.cu	68	68	next	Release	Distinguish invalid energy from heat deficit
+src/cuda_p3m_mesh.cu	165	-	split	Release	Validate splitting length during setup
+src/cuda_p3m_pairs.cu	161	-	rows[j].mass	Release	Detect NaN requesting wide host retry
+src/cuda_radiation.cu	225.1	225.1	u.f[0]	Release	Trigger M1 fallback before max hides NaN
+src/cuda_radiation.cu	225.2	225.2	u.f[1]	Release	Trigger M1 fallback before max hides NaN
+src/cuda_radiation.cu	225.3	225.3	u.f[2]	Release	Trigger M1 fallback before max hides NaN
+src/cuda_radiation.cu	225.4	225.4	u.f[3]	Release	Trigger M1 fallback before max hides NaN
+src/cuda_radiation.cu	732	732	dt	Release	Check geometry and physics at launch
+src/cuda_radiation.cu	733.1	733.1	dx	Release	Check geometry and physics at launch
+src/cuda_radiation.cu	733.2	733.2	chi	Release	Check geometry and physics at launch
+src/cuda_radiation.cu	734	734	depth	Release	Check geometry and physics at launch
+src/cuda_radiation.cu	751.1	751.1	scale	Release	Reject overflow in step scale and optical depth
+src/cuda_radiation.cu	751.2	751.2	z	Release	Reject overflow in step scale and optical depth
+src/cuda_slab_particles.cu	75	75	v	Release	Carry invalid impulses through maximum
+src/cuda_slab_particles.cu	76	76	a	Release	Carry invalid impulses through maximum
+src/cuda_slab_particles.cu	171	171	maxima[d]	Release	Carry invalid impulses through maximum
+src/cuda_slab_particles.cu	255	255	rho	Release	Change density product order on overflow
+src/dark_matter.cpp	55	55	kick	Release	Check step inputs before particle mutation
+src/dark_matter.cpp	82.1	82.1	kick	Release	Check step inputs before particle mutation
+src/dark_matter.cpp	82.2	82.2	drift	Release	Check step inputs before particle mutation
+src/dark_matter.cpp	182	181	remaining	Release	Check step inputs before particle mutation
+src/dark_matter_io.cpp	24	24	state.time	Release	Validate checkpoint particles and restart horizon
+src/dark_matter_io.cpp	25.1	25.1	a	Release	Validate checkpoint particles and restart horizon
+src/dark_matter_io.cpp	25.2	25.2	adot	Release	Validate checkpoint particles and restart horizon
+src/dark_matter_io.cpp	126	126	finalTime	Release	Validate checkpoint particles and restart horizon
+src/dark_matter_run.cpp	34	34	total	Release	Validate mass, final time and box length
+src/dark_matter_run.cpp	174.1	174.1	end	Release	Validate mass, final time and box length
+src/dark_matter_run.cpp	174.2	174.2	config.length	Release	Validate mass, final time and box length
+src/dust_thermal.cpp	48	46	chi	Release	Overflow can falsely zero duration
+src/dust_thermal.cpp	304	262	rhs[i]	Release	Prevent false convergence on NaN
+src/dust_thermal.cpp	374	315	dt	Release	Validate step at entry
+src/eb/background.cpp	32	32	p.omegaB+p.omegaC	Release	Verify cosmology and thermal table at construction
+src/eb/background.cpp	40	40	photons+neutrinos	Release	Verify cosmology and thermal table at construction
+src/eb/background.cpp	78	78	amax	Release	Verify cosmology and thermal table at construction
+src/eb/background.cpp	102	102	value	Release	Verify cosmology and thermal table at construction
+src/eb/background.cpp	113	113	opacity	Release	Verify cosmology and thermal table at construction
+src/eb/boltzmann.cpp	114	114	bg.opacity	Debug	Derived drag already checked
+src/eb/boltzmann.cpp	115.1	115.1	bg.soundSpeed2	Release	Reject invalid sound speed or expansion before dividing in the stiff solve
+src/eb/boltzmann.cpp	115.2	115.2	bg.expansion	Release	Reject invalid sound speed or expansion before dividing in the stiff solve
+src/eb/boltzmann.cpp	116.1	116.1	bg.eps	Release	Check expansion and drag coefficients before the stiff solve
+src/eb/boltzmann.cpp	116.2	116.2	bg.drag	Release	Check expansion and drag coefficients before the stiff solve
+src/eb/boltzmann.cpp	307.1	307.1	full.tau	Release	Prevent false adaptive acceptance
+src/eb/boltzmann.cpp	307.2	307.2	half.tau	Release	Prevent false adaptive acceptance
+src/eb/boltzmann.cpp	320.1	320.1	half.values[field]	Release	Prevent false adaptive acceptance
+src/eb/boltzmann.cpp	320.2	320.2	full.values[field]	Release	Prevent false adaptive acceptance
+src/eb/boltzmann.cpp	375	375	normalization	Debug	Bounded normalization
+src/eb/boltzmann.cpp	428	428	estimate	Release	Prevent false adaptive acceptance
+src/eb/boltzmann.cpp	481	481	k	Release	Validate wavenumber, options and scales
+src/eb/boltzmann.cpp	485	485	options.relativeTolerance	Release	Validate wavenumber, options and scales
+src/eb/boltzmann.cpp	486.1	486.1	options.absoluteTolerance	Release	Validate wavenumber, options and scales
+src/eb/boltzmann.cpp	486.2	486.2	options.maxLogStep	Release	Validate wavenumber, options and scales
+src/eb/boltzmann.cpp	492	492	scale	Release	Validate wavenumber, options and scales
+src/eb/solve.hpp	28	28	a[pivot][j]	Release	Return failure on invalid pivot or back substitution
+src/eb/solve.hpp	48	48	b[i]	Release	Return failure on invalid pivot or back substitution
+src/fld.cpp	218	218	length	Release	Validate caller geometry and field spans
+src/fld.cpp	266	266	defect	Release	Stop solver on convergence failure
+src/fld.cpp	303	303	x	Release	Validate caller geometry and field spans
+src/fld.cpp	306	306	lightTravel	Release	Validate caller geometry and field spans
+src/fld_amr.cpp	52	52	dx	Release	Validate grid spacing
+src/fld_amr.cpp	352	352	dots[1]	Release	Stop failed Krylov step before normalization
+src/fld_amr.cpp	362	362	factor	Release	Stop failed Krylov step before normalization
+src/fld_amr.cpp	411	411	alpha	Release	Stop failed Krylov step before normalization
+src/fld_amr.cpp	465	465	x	Release	Signal invalid inputs in joint solver vote
+src/fld_amr.cpp	468	468	courant	Release	Signal invalid inputs in joint solver vote
+src/fld_checkpoint.cpp	90	90	a.threshold	Release	Validate clock, history and fields at restart
+src/fld_checkpoint.cpp	95.1	95.1	epoch.time	Release	Validate clock, history and fields at restart
+src/fld_checkpoint.cpp	95.2	95.2	finalTime	Release	Validate clock, history and fields at restart
+src/fld_checkpoint.cpp	172	172	history->initialMean	Release	Validate clock, history and fields at restart
+src/fld_checkpoint.cpp	374	374	block[i]	Release	Validate clock, history and fields at restart
+src/fld_checkpoint.cpp	375	375	block[i+1]	Release	Validate clock, history and fields at restart
+src/fld_gpu.cu	314.1	314.1	pair.x	Release	Handle reduction failure sentinel
+src/fld_gpu.cu	314.2	314.2	pair.y	Release	Handle reduction failure sentinel
+src/fld_gpu.cu	390	390	factor	Release	Stop failed device solve
+src/fld_gpu.cu	427	427	alpha	Release	Stop failed device solve
+src/fld_gpu.cu	472	472	courant	Release	Validate Courant number
+src/fld_gpu_reduce.cuh	53	53	e	Release	Carry invalid data through maximum as infinity
+src/fld_gpu_reduce.cuh	60	60	x[i]	Release	Carry invalid data through maximum as infinity
+src/fld_group_owner.cpp	80	80	x	Release	Validate remapped fields and material before owner commit
+src/fld_group_owner.cpp	81	81	x	Release	Validate remapped fields and material before owner commit
+src/fld_group_owner.cpp	177	177	control.contrast	Release	Validate solver tolerance
+src/fld_group_owner.cpp	430	430	next	Release	Enforce progress and owner agreement
+src/fld_group_owner.cpp	529	529	goal.finalTime	Release	Enforce progress and owner agreement
+src/fld_group_owner_checkpoint.cpp	98	98	a.threshold	Release	Validate terminal band, history and fields at restart
+src/fld_group_owner_checkpoint.cpp	103	103	v	Release	Validate terminal band, history and fields at restart
+src/fld_group_owner_checkpoint.cpp	113	113	band.extinction()	Release	Validate terminal band, history and fields at restart
+src/fld_group_owner_checkpoint.cpp	119.1	119.1	epoch.time	Release	Validate terminal band, history and fields at restart
+src/fld_group_owner_checkpoint.cpp	119.2	119.2	finalTime	Release	Validate terminal band, history and fields at restart
+src/fld_group_owner_checkpoint.cpp	274	268	history->initialMean	Release	Validate terminal band, history and fields at restart
+src/fld_group_owner_checkpoint.cpp	492	485	block[i+j]	Release	Validate terminal band, history and fields at restart
+src/fld_group_owner_checkpoint.cpp	495.1	488.1	heat	Release	Validate terminal band, history and fields at restart
+src/fld_group_owner_checkpoint.cpp	495.2	488.2	pressure	Release	Validate terminal band, history and fields at restart
+src/fld_material.cu	89	89	initial	Debug	Later total, blackbody or stored output already checked
+src/fld_material.cu	94.1	94.1	old	Release	Propagate solver failure to atomic status
+src/fld_material.cu	94.2	94.2	k	Release	Propagate solver failure to atomic status
+src/fld_material.cu	97	97	total	Release	Propagate solver failure to atomic status
+src/fld_material.cu	103	103	t	Debug	Later total, blackbody or stored output already checked
+src/fld_material.cu	105	105	blackbody	Release	Propagate solver failure to atomic status
+src/fld_material.cu	133.1	133.1	slope	Release	Propagate solver failure to atomic status
+src/fld_material.cu	133.2	133.2	residual	Release	Propagate solver failure to atomic status
+src/fld_material.cu	150	150	next	Debug	Later total, blackbody or stored output already checked
+src/fld_material.cu	154	154	cell[g]	Release	Propagate solver failure to atomic status
+src/fld_material.cu	163	163	cell[groups]	Release	Propagate solver failure to atomic status
+src/fld_owner_adapt.cpp	333	333	a.threshold	Release	Validate refinement request
+src/fld_owner_evolve.cpp	67	67	goal.finalTime	Release	Reject invalid goal or threshold before collective
+src/fld_owner_evolve.cpp	70	70	a.threshold	Release	Reject invalid goal or threshold before collective
+src/fld_owner_run.cpp	216	216	report.history.initialMean	Release	Budget denominator must be representable
+src/fld_owners.cpp	49	49	x	Release	Check initial or remapped data
+src/fld_owners.cpp	51	51	m.lightRatio	Release	Check initial or remapped data
+src/fld_owners.cpp	52	52	m.absorption+m.scattering	Release	Check initial or remapped data
+src/fld_owners.cpp	85	85	values[i]	Release	Check initial or remapped data
+src/fld_owners.cpp	101.1	101.1	gas[3]	Release	Signal owner rejection
+src/fld_owners.cpp	101.2	101.2	energy	Release	Signal owner rejection
+src/fld_owners.cpp	177	177	dt	Release	Enforce interval agreement and progress
+src/fld_owners.cpp	198	198	next	Release	Enforce interval agreement and progress
+src/fld_regrid.cpp	27	27	a.threshold	Release	Validate refinement request
+src/fo_ccz4.cpp	377	365	value	Release	Check damping and speed
+src/fo_ccz4.cpp	387	375	data.lapse	Release	Require positive lapse before log
+src/fo_ccz4.cpp	495	-	largest	Release	Protect frexp scaling
+src/fo_ccz4_run.cpp	71	71	state+lapse+h+m	Debug	Final printed sum
+src/gravity.cpp	500	500	length	Release	Validate mesh and G
+src/gravity.cpp	501	501	opts.gravitationalConstant	Release	Validate mesh and G
+src/gravity.cpp	644	644	norm	Release	Abort divergent multigrid iteration
+src/gravity.cpp	684	684	peak	Release	Guard exponent normalization
+src/gravity.cpp	725	725	peak	Release	Guard exponent normalization
+src/gravity.cpp	749	749	norm	Release	Prevent false convergence on invalid source
+src/gravity.cpp	788	788	peak	Release	Guard exponent normalization
+src/gravity.cpp	800	800	norm2	Release	Prevent false convergence on invalid source
+src/gravity_fft_distributed.cpp	385	340	v	Release	Vote before shared normalization
+src/gravity_fft_distributed.cpp	531	470	dst[j]	Release	Reject overflow in collective output
+src/gravity_fft_distributed.cpp	613.1	551.1	length	Release	Validate geometry and G
+src/gravity_fft_distributed.cpp	613.2	551.2	G	Release	Validate geometry and G
+src/gravity_multipole.cpp	290	290	x	Release	Prevent max hiding invalid supplied moments
+src/gravity_multipole.cpp	327	327	length	Release	Check derivative scale
+src/gravity_run.cpp	173	173	p.mass	Release	Validate configured mass
+src/grmhd.cpp	28	28	s2	Release	Guard scaled primitive recovery and reciprocal geometry
+src/grmhd.cpp	84	84	v.cleaning	Debug	Cleaning field sanity
+src/grmhd.cpp	108	108	volume	Release	Guard scaled primitive recovery and reciprocal geometry
+src/grmhd.cpp	123	123	b2	Release	Guard scaled primitive recovery and reciprocal geometry
+src/grmhd.cpp	146	146	u[tau]	Release	Guard scaled primitive recovery and reciprocal geometry
+src/grmhd.cpp	164	164	u[cleaning]	Debug	Cleaning field sanity
+src/grmhd.cpp	184.1	184.1	volume	Release	Guard scaled primitive recovery and reciprocal geometry
+src/grmhd.cpp	184.2	184.2	lapse	Release	Guard scaled primitive recovery and reciprocal geometry
+src/grmhd.cpp	191	191	energy	Release	Guard scaled primitive recovery and reciprocal geometry
+src/grmhd_coupled.cpp	13	13	damping	Release	Validate cleaning damping
+src/grrad.cpp	110	110	adm.lapse	Release	Guard frame inversion
+src/grrad.cpp	122	122	entry	Release	Guard frame inversion
+src/grrad.cpp	140.1	139.1	adm.shift[i]	Prior Debug	Metric derivative scan
+src/grrad.cpp	140.2	139.2	adm.dLapse[i]	Prior Debug	Metric derivative scan
+src/grrad.cpp	145.1	144.1	adm.dShift[i][j]	Prior Debug	Metric derivative scan
+src/grrad.cpp	145.2	144.2	adm.extrinsic[ij]	Prior Debug	Metric derivative scan
+src/grrad.cpp	149	148	adm.dSpatial[k][ij]	Prior Debug	Metric derivative scan
+src/grrad.cpp	163	155	volume	Release	Guard frame inversion
+src/grrad.cpp	269	261	energy	Release	Exclude invalid energy and flux from M1 cone before hypot masks NaN
+src/grrad.cpp	284	276	component	Release	Exclude invalid energy and flux from M1 cone before hypot masks NaN
+src/grrad.cpp	289.1	281.1	energy	Release	Exclude invalid energy and flux from M1 cone before hypot masks NaN
+src/grrad.cpp	289.2	281.2	norm	Release	Exclude invalid energy and flux from M1 cone before hypot masks NaN
+src/grrad.cpp	312.1	304.1	absorption+scattering	Release	Check material energy and opacity
+src/grrad.cpp	312.2	304.2	equilibrium	Release	Check material energy and opacity
+src/grrad_angles.cpp	148	148	u[0]	Release	Require valid normalizing energy
+src/grrad_angles.cpp	251	251	objective	Release	Stop failed entropy solve
+src/grrad_angles.cpp	303	303	v	Release	Reject invalid supplied coefficients before signed PN reconstruction, tested by test_grrad_angles
+src/grrad_case.hpp	47	47	m.energy	Debug	Profile reporting diagnostic
+src/grrad_cg.cu	29	29	r[i]	Release	Map NaN to infinity before convergence maximum
+src/grrad_channels.cpp	148	148	length	Release	Check packet coordinates before owner indexing
+src/grrad_channels.cpp	153	153	x	Release	Check packet coordinates before owner indexing
+src/grrad_cuda_angular.cuh	148	148	residual[k]	Release	Prevent false convergence
+src/grrad_cuda_angular.cuh	205	205	norm	Release	Prevent false convergence
+src/grrad_cuda_angular.cuh	306.1	306.1	node.logWeight	Release	Guard frequency lookup and detailed balance
+src/grrad_cuda_angular.cuh	306.2	306.2	node.occupation	Release	Guard frequency lookup and detailed balance
+src/grrad_cuda_compton.cu	85	85	a.local->lapse	Debug	Frame already checked lapse
+src/grrad_cuda_compton.cu	105	105	a.density	Release	Protect photon and domain normalization
+src/grrad_cuda_compton.cu	125	125	u[k]	Release	Protect photon and domain normalization
+src/grrad_cuda_compton.cu	211	211	pivot	Release	Reject invalid matrix pivot
+src/grrad_cuda_compton.cu	248	248	a.trial[k]	Release	Guard trial convergence
+src/grrad_cuda_compton.cu	333	333	value	Release	Guard trial convergence
+src/grrad_cuda_compton.cu	355	355	a.answer[f]	Debug	Final exchange rechecks photons
+src/grrad_cuda_compton.cu	362	362	a.abundance[k]	Release	Validate abundances before copy
+src/grrad_cuda_compton.cu	370	370	value	Release	Validate abundances before copy
+src/grrad_cuda_cooling.cu	122.1	122.1	p	Release	Protect scaled energy and weight before clamp
+src/grrad_cuda_cooling.cu	122.2	122.2	x	Release	Protect scaled energy and weight before clamp
+src/grrad_cuda_cooling.cu	122.3	122.3	scale	Release	Protect scaled energy and weight before clamp
+src/grrad_cuda_cooling.cu	132.1	132.1	dot	Release	Protect scaled energy and weight before clamp
+src/grrad_cuda_cooling.cu	132.2	132.2	norm	Release	Protect scaled energy and weight before clamp
+src/grrad_cuda_cooling.cu	149.1	149.1	photon	Release	Protect photon binning and recoil
+src/grrad_cuda_cooling.cu	149.2	149.2	cross	Release	Protect photon binning and recoil
+src/grrad_cuda_cooling.cu	150	150	delta	Release	Protect photon binning and recoil
+src/grrad_cuda_cooling.cu	225	225	total	Release	Reject invalid accumulated tile totals
+src/grrad_cuda_cooling.cu	247	247	total	Release	Reject invalid accumulated tile totals
+src/grrad_cuda_cooling.cu	262	262	total	Release	Reject invalid accumulated tile totals
+src/grrad_cuda_entropy.cuh	129	129	objective	Release	Decide entropy solver acceptance
+src/grrad_cuda_entropy.cuh	138	138	pivot	Release	Decide entropy solver acceptance
+src/grrad_cuda_entropy.cuh	166	166	step	Release	Decide entropy solver acceptance
+src/grrad_cuda_entropy.cuh	173	173	component	Release	Choose vacuum or beam branch
+src/grrad_cuda_exchange.cpp	61	61	dt	Release	Validate batch inputs
+src/grrad_cuda_exchange.cpp	73	73	op.absorption+op.scattering	Release	Validate batch inputs
+src/grrad_cuda_exchange.cpp	74	74	op.radiationConstant	Release	Validate batch inputs
+src/grrad_cuda_exchange.cpp	88	88	cells[i].gas[grmhd::cleaning]	Debug	Cleaning field unused in exchange
+src/grrad_cuda_exchange.cpp	159	159	mu	Release	Validate batch inputs
+src/grrad_cuda_exchange.cpp	180	180	group.upper	Release	Identify infinite terminal band
+src/grrad_cuda_exchange.cu	62.1	62.1	lapse	Release	Require invertible frame
+src/grrad_cuda_exchange.cu	62.2	62.2	volume	Release	Require invertible frame
+src/grrad_cuda_exchange.cu	85.1	85.1	q[0]	Release	Guard primitive recovery, line search and differencing
+src/grrad_cuda_exchange.cu	85.2	85.2	q[1]	Release	Guard primitive recovery, line search and differencing
+src/grrad_cuda_exchange.cu	85.3	85.3	q[2]	Release	Guard primitive recovery, line search and differencing
+src/grrad_cuda_exchange.cu	85.4	85.4	q[3]	Release	Guard primitive recovery, line search and differencing
+src/grrad_cuda_exchange.cu	100	100	density+excess	Release	Guard primitive recovery, line search and differencing
+src/grrad_cuda_exchange.cu	109	109	s2	Release	Guard primitive recovery, line search and differencing
+src/grrad_cuda_exchange.cu	126	126	fluid.temperature	Release	Guard primitive recovery, line search and differencing
+src/grrad_cuda_exchange.cu	189	189	thermal	Release	Guard primitive recovery, line search and differencing
+src/grrad_cuda_exchange.cu	326	326	v	Release	Reject invalid final state before commit
+src/grrad_cuda_exchange.cu	384	384	v	Release	Reject invalid final state before commit
+src/grrad_cuda_exchange.cu	409	409	u[k]	Release	Reject invalid final state before commit
+src/grrad_cuda_exchange.cu	413	413	v	Release	Reject invalid final state before commit
+src/grrad_cuda_material.cuh	68.1	68.1	u[3]	Release	Protect exponent scaling
+src/grrad_cuda_material.cuh	68.2	68.2	u[4]	Release	Protect exponent scaling
+src/grrad_cuda_material.cuh	83	83	delta	Debug	Scaled squares bounded and positive difference excludes NaN
+src/grrad_cuda_material.cuh	105.1	105.1	rho	Release	Check recovery, abundance and thermal domain for backtracking
+src/grrad_cuda_material.cuh	105.2	105.2	pressure	Release	Check recovery, abundance and thermal domain for backtracking
+src/grrad_cuda_material.cuh	135.1	135.1	a.unit	Release	Check recovery, abundance and thermal domain for backtracking
+src/grrad_cuda_material.cuh	135.2	135.2	a.dt	Release	Check recovery, abundance and thermal domain for backtracking
+src/grrad_cuda_material.cuh	139	139	a.z[i]	Release	Check recovery, abundance and thermal domain for backtracking
+src/grrad_cuda_material.cuh	190	190	a.theta	Release	Check recovery, abundance and thermal domain for backtracking
+src/grrad_cuda_material.cuh	191.1	191.1	a.bb	Release	Check recovery, abundance and thermal domain for backtracking
+src/grrad_cuda_material.cuh	191.2	191.2	a.w	Release	Check recovery, abundance and thermal domain for backtracking
+src/grrad_cuda_material.cuh	227	227	component	Debug	Final exchange rechecks gas values
+src/grrad_cuda_moments.cpp	54	54	x[0]	Release	Check M1 cone before launch
+src/grrad_cuda_moments.cpp	59.1	59.1	f	Release	Check M1 cone before launch
+src/grrad_cuda_moments.cpp	59.2	59.2	x[1]	Release	Check M1 cone before launch
+src/grrad_cuda_moments.cpp	59.3	59.3	x[2]	Release	Check M1 cone before launch
+src/grrad_cuda_moments.cpp	60	60	x[3]	Release	Check M1 cone before launch
+src/grrad_cuda_moments.cpp	153	153	v	Debug	Repeated moment array scan
+src/grrad_cuda_packets.cpp	33	33	x	Release	Validate packet and reservoir
+src/grrad_cuda_packets.cpp	211	211	event.energyGain	Release	Detect device collision failure marker
+src/grrad_cuda_packets.cu	71	71	energy	Release	Reject momentum via error sentinel
+src/grrad_cuda_packets.cu	99	99	e	Release	Reject momentum via error sentinel
+src/grrad_cuda_packets.cu	155	155	q[i]	Release	Signal invalid gradient to host
+src/grrad_cuda_pairs.cu	25	25	x	Release	Validate physical rates and normalization
+src/grrad_cuda_pairs.cu	29	29	x	Release	Validate physical rates and normalization
+src/grrad_cuda_pairs.cu	98	98	axial	Release	Guard kinematics before clamp or histogram
+src/grrad_cuda_pairs.cu	362	362	invariant	Release	Guard kinematics before clamp or histogram
+src/grrad_cuda_pairs.cu	430	430	a.lab[d]	Release	Reject invalid ray before angular projection
+src/grrad_cuda_pairs.cu	437	437	gamma	Release	Validate table before indexing
+src/grrad_cuda_pairs.cu	582	582	sum	Release	Reject overflow before publishing injection
+src/grrad_cuda_ps.cu	31	31	norm	Release	Check capture normalization
+src/grrad_cuda_ps.cu	49	49	source.total	Debug	Source included in accumulated total
+src/grrad_cuda_ps.cu	60	60	a.extra[k]	Release	Reject overflow in bound-state totals
+src/grrad_cuda_ps.cu	108	108	a.extra[k]	Release	Reject overflow in bound-state totals
+src/grrad_cuda_ps.cu	233.1	233.1	events	Release	Determine valid dissociation, loss and absorption
+src/grrad_cuda_ps.cu	233.2	233.2	opacity[lane]	Release	Determine valid dissociation, loss and absorption
+src/grrad_cuda_ps.cu	244.1	244.1	node.loss	Release	Determine valid dissociation, loss and absorption
+src/grrad_cuda_ps.cu	244.2	244.2	a.absorption[g]	Release	Determine valid dissociation, loss and absorption
+src/grrad_cuda_ps_capture.cuh	24.1	24.1	gain	Release	Guard deposition weight and energy
+src/grrad_cuda_ps_capture.cuh	24.2	24.2	energy	Release	Guard deposition weight and energy
+src/grrad_cuda_ps_capture.cuh	144	144	high/scale	Release	Bound panel loop
+src/grrad_cuda_scatter.cuh	20	20	x	Release	Guard energy and transfer probability normalization
+src/grrad_cuda_scatter.cuh	24	24	x	Release	Guard energy and transfer probability normalization
+src/grrad_cuda_scatter.cuh	49	49	particle.parallel	Debug	Particle components feed checked energy and norm
+src/grrad_cuda_scatter.cuh	194	194	dot	Release	Prevent fmax hiding invalid angle
+src/grrad_cuda_scatter.cuh	295	295	total	Release	Reject overflow in accumulated gain
+src/grrad_cuda_scatter.cuh	338	338	m.rest	Release	Validate launch model
+src/grrad_cuda_scatter.cuh	339	339	m.chi	Release	Validate launch model
+src/grrad_cuda_three.cu	91.1	91.1	width	Release	Guard table extent conversion
+src/grrad_cuda_three.cu	91.2	91.2	1.5*highest	Release	Guard table extent conversion
+src/grrad_cuda_three.cu	165	165	total	Release	Check normalization before division and max
+src/grrad_cuda_three.cu	179	179	invariant	Release	Check normalization before division and max
+src/grrad_cuda_three.cu	322	322	knots[g]	Release	Guard knot binning
+src/grrad_cuda_three.cu	415	415	value	Release	Reject accumulated flux overflow
+src/grrad_cuda_three_axis.cuh	44	44	w	Release	Check interpolation domain and reaction rate acceptance
+src/grrad_cuda_three_rates.cuh	28	28	a+b+c	Release	Guard energy sum for kinematics
+src/grrad_cuda_three_rates.cuh	105	105	weight	Debug	Intermediate quadrature weight
+src/grrad_cuda_three_rates.cuh	251	251	norm	Release	Protect projection norm
+src/grrad_dg.cpp	64	64	width[d]	Release	Validate initial cell spacing
+src/grrad_diffusion.cpp	23	23	x	Release	Check physical coefficient domain
+src/grrad_diffusion.cpp	64	64	q[i]	Release	Protect normalization when hypot masks NaN
+src/grrad_diffusion.cpp	141	141	newUnitDensity	Release	Validate closure and packet normalization or reject step
+src/grrad_diffusion.cpp	147	147	J	Release	Validate closure and packet normalization or reject step
+src/grrad_diffusion.cpp	156	156	energy	Release	Validate closure and packet normalization or reject step
+src/grrad_diffusion.cpp	270	270	width	Release	Check face and mesh data
+src/grrad_diffusion.cpp	271.1	271.1	area	Release	Check face and mesh data
+src/grrad_diffusion.cpp	271.2	271.2	opacity	Release	Check face and mesh data
+src/grrad_diffusion.cpp	358	358	dx	Release	Check face and mesh data
+src/grrad_diffusion.cpp	367	367	k	Debug	Opacity already checked by material validation
+src/grrad_diffusion.cpp	399.1	399.1	pivot	Release	Reject invalid pivot or RHS before backsolve
+src/grrad_diffusion.cpp	399.2	399.2	rhs	Release	Reject invalid pivot or RHS before backsolve
+src/grrad_dispatch.cpp	145	145	stop	Release	Check stop time
+src/grrad_exchange.cpp	53	53	dt	Release	Check requested duration
+src/grrad_exchange.cpp	86	86	a	Release	Select Newton stencil and backtracking
+src/grrad_fld.cpp	75	75	dx[d]	Release	Validate mesh and step
+src/grrad_fld.cpp	83	83	dt	Release	Validate mesh and step
+src/grrad_fld.cpp	103	103	energy[i]	Release	Reject invalid input and output energy
+src/grrad_fld.cpp	156	156	value	Release	Reject invalid residual or CG denominator
+src/grrad_fld.cpp	189	189	pap	Release	Reject invalid residual or CG denominator
+src/grrad_fld.cpp	205	205	x[i]	Release	Reject invalid input and output energy
+src/grrad_parallel.cpp	139	139	dt	Release	Check stage duration
+src/grrad_parallel.cpp	367	367	J	Release	Validate reservoir before collective
+src/grrad_parallel_fld.cpp	91	91	dt	Release	Verify distributed inputs
+src/grrad_parallel_fld.cpp	96	96	dx[d]	Release	Verify distributed inputs
+src/grrad_parallel_fld.cpp	104	104	energy[i]	Release	Verify distributed inputs
+src/grrad_parallel_fld.cpp	193	193	r[i]	Release	Signal solver failure or convergence
+src/grrad_parallel_fld.cpp	199.1	199.1	sums[0]	Release	Signal solver failure or convergence
+src/grrad_parallel_fld.cpp	199.2	199.2	sums[1]	Release	Signal solver failure or convergence
+src/grrad_parallel_fld.cpp	203	203	sums[4]	Release	Signal solver failure or convergence
+src/grrad_parallel_fld.cpp	242	242	pap	Release	Signal solver failure or convergence
+src/grrad_parallel_fld.cpp	264	264	x[i]	Release	Reject invalid state before commit
+src/grrad_parallel_packets.cpp	171	171	stop	Release	Agree final time before packet loop
+src/grrad_run.cpp	191	191	finalTime	Release	Validate requested final time
+src/grrad_spectrum.cpp	18	18	upper	Release	Disallow infinite interior edges
+src/grrad_transport.cpp	122	122	energy	Release	Check initial beam and isotropic energies
+src/grrad_transport.cpp	138	138	energy	Release	Check initial beam and isotropic energies
+src/grrad_transport.cpp	321	321	dt	Release	Check step and active spacing
+src/grrad_transport.cpp	330	330	dx[d]	Release	Check step and active spacing
+src/helmholtz_eos.cpp	105	105	gas.pressure	Release	Select failed EOS fallback
+src/helmholtz_eos.cpp	106.1	106.1	gas.sound	Release	Select failed EOS fallback
+src/helmholtz_eos.cpp	106.2	106.2	gas.energy	Release	Select failed EOS fallback
+src/hybrid_recovery.hpp	29	29	pressure	Release	Guard EOS and momentum
+src/hybrid_recovery.hpp	69	69	sb	Release	Guard EOS and momentum
+src/hybrid_recovery.hpp	116.1	116.1	pressure	Release	Decide correction acceptance
+src/hybrid_recovery.hpp	116.2	116.2	correction	Release	Decide correction acceptance
+src/hybrid_recovery.hpp	149	149	trial	Debug	Strict interior bracket excludes infinity
+src/hybrid_recovery.hpp	155	155	hi	Release	Recognize infinity sentinel
+src/inverse_three.hpp	23	23	a+b+c	Release	Guard kinematics before indexing
+src/inverse_three.hpp	99	99	weight	Debug	Quadrature and final rate diagnostics
+src/inverse_three.hpp	196	196	rate	Debug	Quadrature and final rate diagnostics
+src/kerr_schild.cpp	17	17	sigma	Release	Require valid radius before roots and division
+src/kerr_schild_run.cpp	84	84	*value	Debug	L2 report
+src/kerr_schild_run.cpp	138	138	s.finalTime	Release	Validate stop time
+src/klein_nishina.hpp	30	30	a+b	Release	Protect unchecked photon-bin indexing against overflow
+src/klein_nishina.hpp	67	67	x	Release	Reject invalid photon energy before taking logarithmic integration bounds
+src/klein_nishina.hpp	97	97	theta	Release	Set admissible temperature for the electron quadrature
+src/klein_nishina.hpp	142	142	blackbody	Release	Reject an unrepresentable equilibrium distribution before normalization
+src/klein_nishina.hpp	227	227	pivot	Release	Stop invalid matrix elimination
+src/kompaneets.hpp	73	73	multiplier	Release	Reject overflow in the scattering coefficient before solving
+src/kompaneets.hpp	113	113	pivot	Release	Reject singular tridiagonal elimination
+src/kompaneets.hpp	153	153	hi	Release	Stop expanding a failed root bracket
+src/kompaneets.hpp	166	166	residual	Release	Reject failed residual before updating bracket
+src/lightcone.cpp	29.1	29.1	length	Release	Check shell and observer geometry
+src/lightcone.cpp	29.2	29.2	outer	Release	Check shell and observer geometry
+src/lightcone.cpp	120	120	length	Release	Check shell and observer geometry
+src/lightcone_map.cpp	49	49	size	Release	Protect ilogb
+src/lightcone_map.cpp	57	57	r	Debug	Rescaled norm bounded
+src/lightcone_map.cpp	99	99	weight	Release	Reject overflow in deposited weight
+src/linear_gr_poisson_run.cpp	135	135	drift+speed+lapse+curvature+slip+shift+wave	Debug	Printed diagnostic sum
+src/linear_gr_run.cpp	42	42	h+state+gauge+rate+reduction	Debug	Printed diagnostic sum
+src/linear_gr_valencia.cpp	25	25	alpha2	Release	Require physical lapse
+src/linear_gr_valencia.cpp	37	37	t	Release	Validate reference stress
+src/linear_gr_valencia_run.cpp	91	91	corrected+harmonic+rate+reduction+peakV+peakH	Debug	Printed diagnostic sum
+src/literature_gravity.cpp	42	42	phi+g	Debug	Reported error diagnostic
+src/literature_hydro.cpp	245	245	rho+u+v+w+p	Debug	Per-cell reporting sum
+src/literature_radiation.cpp	253	252	u.e	Debug	Benchmark profile reporting checks
+src/literature_radiation.cpp	283.1	282.1	pressure	Debug	Benchmark profile reporting checks
+src/literature_radiation.cpp	283.2	282.2	vel	Debug	Benchmark profile reporting checks
+src/lpt/generator.cpp	50.1	50.1	parameters.sigma8	Release	Check supplied model and lattice mass or expansion
+src/lpt/generator.cpp	50.2	50.2	parameters.spectralIndex	Release	Check supplied model and lattice mass or expansion
+src/lpt/generator.cpp	60.1	60.1	mass	Release	Check supplied model and lattice mass or expansion
+src/lpt/generator.cpp	60.2	60.2	a2H	Release	Check supplied model and lattice mass or expansion
+src/lpt/spectrum.cpp	49	49	span	Release	Guard grid size conversion
+src/lpt/spectrum.cpp	87.1	87.1	logPower[i]	Release	Validate transfers before publication
+src/lpt/spectrum.cpp	87.2	87.2	density	Release	Validate transfers before publication
+src/lpt/spectrum.cpp	87.3	87.3	derivative	Release	Validate transfers before publication
+src/lpt/spectrum.cpp	131	131	amplitude	Release	Ensure finite sigma-eight normalization
+src/m2_closure.cpp	194	194	energy	Release	Decide realizability
+src/m2_closure.cpp	400	400	energy	Release	Prevent infinite normalization yielding spurious zero moments
+src/m2_transport.cpp	82	82	dx	Release	Reject invalid grid and rate before touching output per test_radiation_transport
+src/m2_transport.cpp	83.1	83.1	dt	Release	Reject invalid grid and rate before touching output per test_radiation_transport
+src/m2_transport.cpp	83.2	83.2	chi	Release	Reject invalid grid and rate before touching output per test_radiation_transport
+src/m2_transport.cpp	83.3	83.3	clight_rsla	Release	Reject invalid grid and rate before touching output per test_radiation_transport
+src/m2_transport.cpp	200.1	200.1	clight_rsla	Release	Reject nonfinite arguments even on zero-rate or no-op paths per test_m2_exchange
+src/m2_transport.cpp	200.2	200.2	rho	Release	Reject nonfinite arguments even on zero-rate or no-op paths per test_m2_exchange
+src/m2_transport.cpp	201.1	201.1	mu	Release	Reject nonfinite arguments even on zero-rate or no-op paths per test_m2_exchange
+src/m2_transport.cpp	201.2	201.2	gamma	Release	Reject nonfinite arguments even on zero-rate or no-op paths per test_m2_exchange
+src/m2_transport.cpp	201.3	201.3	dt	Release	Reject nonfinite arguments even on zero-rate or no-op paths per test_m2_exchange
+src/m2_transport.cpp	202.1	202.1	opacity.kappa	Release	Reject nonfinite arguments even on zero-rate or no-op paths per test_m2_exchange
+src/m2_transport.cpp	202.2	202.2	opacity.chi	Release	Reject nonfinite arguments even on zero-rate or no-op paths per test_m2_exchange
+src/m3_closure.cpp	24	24	energy	Release	Reject infinite normalizer that would make all finite moments appear isotropic
+src/m3_slab.cpp	227	227	e	Release	Decide realizability and vacuum branch
+src/m3_slab.cpp	274	274	u[0]	Release	Decide realizability and vacuum branch
+src/m3_slab.cpp	321	321	e	Release	Exclude infinite closure normalizer
+src/m3_slab.cpp	368	368	energy	Release	Exclude infinite closure normalizer
+src/m4_closure.cpp	51	51	energy	Release	Require valid energy for normalized closure
+src/m4_slab.cpp	257	257	e	Release	Decide boundedness and realizability
+src/m4_slab.cpp	363	363	u[0]	Release	Decide boundedness and realizability
+src/m4_slab.cpp	410	410	e	Release	Prevent false normalization in slab closure
+src/m4_slab.cpp	442	442	energy	Release	Prevent false normalization in slab closure
+src/marshak.cpp	276	276	u[1]	Release	Reject failed Marshak state
+src/mcfld/census.cpp	150	150	converted[cell]	Release	Force diffusion demotion or report failure
+src/mcfld/census.cpp	164	164	coefficients.leakage	Release	Force diffusion demotion or report failure
+src/mcfld/census.cpp	231	231	removed	Release	Accept remapped volume and recoil projection
+src/mcfld/census.cpp	288	288	scale	Release	Accept remapped volume and recoil projection
+src/mcfld/census.cpp	358	358	projectedRadiation[cell]	Release	Force diffusion demotion or report failure
+src/mcfld/census.cpp	456	456	scale	Release	Accept remapped volume and recoil projection
+src/mcfld/census.cpp	558	558	gas.density	Release	Validate initial density and LTE
+src/mcfld/census.cpp	613	613	grid.radiation[cell]	Release	Validate initial density and LTE
+src/mcfld/checkpoint.cpp	140	140	clock.time	Release	Validate checkpoint configuration, inventory and packet state
+src/mcfld/checkpoint.cpp	141	141	clock.initial	Release	Validate checkpoint configuration, inventory and packet state
+src/mcfld/checkpoint.cpp	142	142	clock.residual	Release	Validate checkpoint configuration, inventory and packet state
+src/mcfld/checkpoint.cpp	149.1	149.1	d.escapedRadiation	Release	Validate checkpoint configuration, inventory and packet state
+src/mcfld/checkpoint.cpp	149.2	149.2	d.escapedGas	Release	Validate checkpoint configuration, inventory and packet state
+src/mcfld/checkpoint.cpp	150	150	d.injectedRadiation	Release	Validate checkpoint configuration, inventory and packet state
+src/mcfld/checkpoint.cpp	151.1	151.1	d.externalWork	Release	Validate checkpoint configuration, inventory and packet state
+src/mcfld/checkpoint.cpp	151.2	151.2	d.mcToDiffusion	Release	Validate checkpoint configuration, inventory and packet state
+src/mcfld/checkpoint.cpp	151.3	151.3	d.diffusionToMc	Release	Validate checkpoint configuration, inventory and packet state
+src/mcfld/checkpoint.cpp	252	252	r.plane.offset	Release	Validate checkpoint configuration, inventory and packet state
+src/mcfld/checkpoint.cpp	254	254	x	Release	Validate checkpoint configuration, inventory and packet state
+src/mcfld/checkpoint.cpp	269	269	g.radiationLab[i]	Release	Validate checkpoint configuration, inventory and packet state
+src/mcfld/checkpoint.cpp	273	273	p.mean	Release	Validate checkpoint configuration, inventory and packet state
+src/mcfld/checkpoint.cpp	274	274	x	Release	Validate checkpoint configuration, inventory and packet state
+src/mcfld/checkpoint.cpp	280.1	280.1	supplied	Release	Validate checkpoint configuration, inventory and packet state
+src/mcfld/checkpoint.cpp	280.2	280.2	accounted	Release	Validate checkpoint configuration, inventory and packet state
+src/mcfld/checkpoint.cpp	287	287	p.energy	Release	Validate checkpoint configuration, inventory and packet state
+src/mcfld/core.cpp	13	12	dt	Release	Check grid, configuration and requested interval
+src/mcfld/core.cpp	85	80	c.amrThreshold	Release	Check grid, configuration and requested interval
+src/mcfld/core.cpp	103	98	x	Release	Check grid, configuration and requested interval
+src/mcfld/core.cpp	110	105	c.sphereLuminosity	Release	Check grid, configuration and requested interval
+src/mcfld/core.cpp	114	109	c.diffusionThreshold	Release	Check grid, configuration and requested interval
+src/mcfld/core.cpp	123	118	c.subcellMinStreamingFraction	Release	Check grid, configuration and requested interval
+src/mcfld/core.cpp	127	122	c.interfaceTailFraction	Release	Check grid, configuration and requested interval
+src/mcfld/core.cpp	141	136	speed	Release	Check grid, configuration and requested interval
+src/mcfld/core.cpp	162	157	spacing	Release	Check grid, configuration and requested interval
+src/mcfld/core.cpp	167	162	volume	Release	Check grid, configuration and requested interval
+src/mcfld/core.cpp	345.1	328.1	gas.density	Release	Validate external density and energies or reject an invalid step
+src/mcfld/core.cpp	345.2	328.2	gas.energy	Release	Validate external density and energies or reject an invalid step
+src/mcfld/core.cpp	345.3	328.3	gas.thermalEnergy	Release	Validate external density and energies or reject an invalid step
+src/mcfld/core.cpp	348	332	value	Release	Check external momentum. Skip the scan after checking the final recoil speed
+src/mcfld/core.cpp	353	337	fraction	Debug	Ordered fraction bounds exclude infinity
+src/mcfld/core.cpp	355	339	grid.radiationStreaming[cell]	Release	Veto an invalid streaming energy after a cut-cell census
+src/mcfld/core.cpp	357	341	grid.radiationLab[cell]	Release	Validate externally supplied state or veto failed update
+src/mcfld/core.cpp	362	349	grid.radiation[cell]	Release	Reject invalid radiation energy after a census update
+src/mcfld/core.cpp	371	348	temp	Release	Reject invalid temperature before accepting the gas state
+src/mcfld/core.cpp	374	347	p	Release	Validate externally supplied state or veto failed update
+src/mcfld/core.cpp	375	350	grid.kappaAbsorption[cell]	Release	Validate externally supplied state or veto failed update
+src/mcfld/core.cpp	376	351	grid.kappaScattering[cell]	Release	Validate externally supplied state or veto failed update
+src/mcfld/cuda_diffusion.cu	189	189	sum.x	Release	Fail PCG on invalid denominator or dot product
+src/mcfld/cuda_diffusion.cu	203.1	203.1	sum.y	Release	Fail PCG on invalid denominator or dot product
+src/mcfld/cuda_diffusion.cu	203.2	203.2	sum.x	Release	Fail PCG on invalid denominator or dot product
+src/mcfld/cuda_transport.cpp	134.1	97.1	cell.absorption	Release	Validate staged geometry, extinction and migrating flight data
+src/mcfld/cuda_transport.cpp	134.2	97.2	cell.scattering	Release	Validate staged geometry, extinction and migrating flight data
+src/mcfld/cuda_transport.cpp	166	57	dt	Release	Validate staged geometry, extinction and migrating flight data
+src/mcfld/cuda_transport.cpp	192	113	packet.energy	Release	Validate staged geometry, extinction and migrating flight data
+src/mcfld/cuda_transport.cpp	200.1	121.1	ray.position[d]	Release	Validate staged geometry, extinction and migrating flight data
+src/mcfld/cuda_transport.cpp	200.2	121.2	ray.direction[d]	Release	Validate staged geometry, extinction and migrating flight data
+src/mcfld/cuda_transport.cpp	274	259	ray.energy	Release	Validate staged geometry, extinction and migrating flight data
+src/mcfld/cuda_transport.cpp	353.1	199.1	cell.absorption	Release	Validate staged geometry, extinction and migrating flight data
+src/mcfld/cuda_transport.cpp	353.2	199.2	cell.scattering	Release	Validate staged geometry, extinction and migrating flight data
+src/mcfld/cuda_transport.cu	194	189	scale	Release	Distinguish invalid flight from no-collision infinity
+src/mcfld/cuda_transport.cu	576.1	417.1	ray.energy	Release	Reject device boost overflow
+src/mcfld/cuda_transport.cu	576.2	417.2	ray.remaining	Release	Reject device boost overflow
+src/mcfld/cut_cell.cpp	222.1	222.1	lower[axis]	Release	Validate box and plane geometry
+src/mcfld/cut_cell.cpp	222.2	222.2	width[axis]	Release	Validate box and plane geometry
+src/mcfld/cut_cell.cpp	223	223	lower[axis]+width[axis]	Release	Validate box and plane geometry
+src/mcfld/cut_cell.cpp	233	233	value	Debug	Ordered fraction bounds exclude infinity
+src/mcfld/cut_cell.cpp	243.1	243.1	magnitude	Release	Validate box and plane geometry
+src/mcfld/cut_cell.cpp	243.2	243.2	planeOffset	Release	Validate box and plane geometry
+src/mcfld/cut_cell.cpp	479	479	value	Release	Reject invalid position before face tests
+src/mcfld/diffusion.cpp	25.1	25.1	a	Release	Guard frexp resistance scaling, reject failed solves and retry
+src/mcfld/diffusion.cpp	25.2	25.2	b	Release	Guard frexp resistance scaling, reject failed solves and retry
+src/mcfld/diffusion.cpp	25.3	25.3	travel	Release	Guard frexp resistance scaling, reject failed solves and retry
+src/mcfld/diffusion.cpp	26	26	h	Release	Guard frexp resistance scaling, reject failed solves and retry
+src/mcfld/diffusion.cpp	56	56	x[cell]	Release	Guard frexp resistance scaling, reject failed solves and retry
+src/mcfld/diffusion.cpp	61	61	residualNorm	Release	Guard frexp resistance scaling, reject failed solves and retry
+src/mcfld/diffusion.cpp	226	226	resistance	Release	Guard frexp resistance scaling, reject failed solves and retry
+src/mcfld/diffusion.cpp	388	388	tau	Release	Guard frexp resistance scaling, reject failed solves and retry
+src/mcfld/distributed_diffusion.cpp	260.1	260.1	diagonal[i]	Release	Check solver inputs, diagonal and HPX rows
+src/mcfld/distributed_diffusion.cpp	260.2	260.2	rhs[i]	Release	Check solver inputs, diagonal and HPX rows
+src/mcfld/distributed_diffusion.cpp	281	281	rows.weight[k]	Release	Check solver inputs, diagonal and HPX rows
+src/mcfld/distributed_diffusion.cpp	331	331	target	Release	Check solver inputs, diagonal and HPX rows
+src/mcfld/distributed_diffusion.cpp	379.1	379.1	sum[0]	Release	Require positive definite system and convergence
+src/mcfld/distributed_diffusion.cpp	379.2	379.2	sum[1]	Release	Require positive definite system and convergence
+src/mcfld/hpx_hydro.cpp	63	63	job.gamma	Release	Check gamma on received HPX job
+src/mcfld/hydro.cpp	32	31	radiation[cell]	Release	Trigger CFL rejection, stage retry or first-order fallback
+src/mcfld/hydro.cpp	46.1	45.1	peak	Release	Select scaled kinetic energy
+src/mcfld/hydro.cpp	46.2	45.2	gas.density	Release	Select scaled kinetic energy
+src/mcfld/hydro.cpp	60	59	thermal	Release	Control dual energy recovery and entropy synchronization
+src/mcfld/hydro.cpp	77	76	gas.density	Release	Control dual energy recovery and entropy synchronization
+src/mcfld/hydro.cpp	78	77	entropy	Release	Control dual energy recovery and entropy synchronization
+src/mcfld/hydro.cpp	84	83	gas.thermalEnergy	Release	Control dual energy recovery and entropy synchronization
+src/mcfld/hydro.cpp	88	87	conservativeThermal	Release	Control dual energy recovery and entropy synchronization
+src/mcfld/hydro.cpp	94	93	entropy	Release	Validate a recomputed entropy tracer. Reuse the entry check on an unchanged tracer
+src/mcfld/hydro.cpp	101.1	100.1	gas.density	Release	Trigger CFL rejection, stage retry or first-order fallback
+src/mcfld/hydro.cpp	101.2	100.2	gas.energy	Release	Trigger CFL rejection, stage retry or first-order fallback
+src/mcfld/hydro.cpp	102	101	gas.thermalEnergy	Release	Trigger CFL rejection, stage retry or first-order fallback
+src/mcfld/hydro.cpp	107	106	momentum	Release	Trigger CFL rejection, stage retry or first-order fallback
+src/mcfld/hydro.cpp	112	111	thermal	Release	Trigger CFL rejection, stage retry or first-order fallback
+src/mcfld/hydro.cpp	221	220	radiation[cell]	Release	Trigger CFL rejection, stage retry or first-order fallback
+src/mcfld/hydro.cpp	462	461	energy	Release	Trigger CFL rejection, stage retry or first-order fallback
+src/mcfld/hydro.cpp	838	837	gas.thermalEnergy	Release	Control dual energy recovery and entropy synchronization
+src/mcfld/hydro.cpp	919	913	dt	Release	Validate hydro duration
+src/mcfld/material.cpp	14.1	14.1	density	Release	Check physical inputs, fractional powers, limiter or pressure divisor and trigger retry
+src/mcfld/material.cpp	14.2	14.2	temp	Release	Check physical inputs, fractional powers, limiter or pressure divisor and trigger retry
+src/mcfld/material.cpp	23	23	result.absorption	Release	Check physical inputs, fractional powers, limiter or pressure divisor and trigger retry
+src/mcfld/material.cpp	36	36	material.kramersCoefficient	Release	Check physical inputs, fractional powers, limiter or pressure divisor and trigger retry
+src/mcfld/material.cpp	37	37	material.scattering	Release	Check physical inputs, fractional powers, limiter or pressure divisor and trigger retry
+src/mcfld/material.cpp	100	100	polynomial.mean	Release	Check physical inputs, fractional powers, limiter or pressure divisor and trigger retry
+src/mcfld/material.cpp	106	105	slope	Prior Debug	Reconstruction slope
+src/mcfld/material.cpp	113	110	excursion	Release	Check physical inputs, fractional powers, limiter or pressure divisor and trigger retry
+src/mcfld/material.cpp	162	159	p	Release	Check physical inputs, fractional powers, limiter or pressure divisor and trigger retry
+src/mcfld/packet_owners.cpp	271	271	ray.energy	Release	Validate migrated packets and owner tally before collective commit
+src/mcfld/packet_owners.cpp	286	286	m.density	Release	Validate migrated packets and owner tally before collective commit
+src/mcfld/packet_owners.cpp	287	287	m.absorption	Release	Validate migrated packets and owner tally before collective commit
+src/mcfld/packet_owners.cpp	288	288	m.scattering	Release	Validate migrated packets and owner tally before collective commit
+src/mcfld/packet_owners.cpp	296	296	tally.escaped	Release	Validate migrated packets and owner tally before collective commit
+src/mcfld/packet_owners.cpp	299	299	tally.materialEnergy[i]	Release	Validate migrated packets and owner tally before collective commit
+src/mcfld/packet_owners.cpp	302	302	p	Release	Validate migrated packets and owner tally before collective commit
+src/mcfld/packet_owners.cpp	341	341	dt	Release	Validate migrated packets and owner tally before collective commit
+src/mcfld/packet_owners.cpp	859	859	value	Release	Reject overflow before global marking
+src/mcfld/packet_owners_checkpoint.cpp	118.1	118.1	c.time	Release	Check restart clocks and cumulative ledgers
+src/mcfld/packet_owners_checkpoint.cpp	118.2	118.2	c.last	Release	Check restart clocks and cumulative ledgers
+src/mcfld/packet_owners_checkpoint.cpp	120.1	120.1	c.next	Release	Check restart clocks and cumulative ledgers
+src/mcfld/packet_owners_checkpoint.cpp	120.2	120.2	c.time+c.next	Release	Check restart clocks and cumulative ledgers
+src/mcfld/packet_owners_checkpoint.cpp	190	190	h.escaped	Release	Check restart clocks and cumulative ledgers
+src/mcfld/packet_owners_checkpoint.cpp	259	259	r[9]	Release	Check restart clocks and cumulative ledgers
+src/mcfld/packet_owners_checkpoint.cpp	652	652	clock.next	Release	Check restart clocks and cumulative ledgers
+src/mcfld/packet_owners_checkpoint.cpp	695	695	dt	Release	Check restart clocks and cumulative ledgers
+src/mcfld/packet_owners_hydro.cpp	72	72	g.energy	Release	Reject failed momentum or energy recovery
+src/mcfld/packet_owners_hydro.cpp	73	73	x	Release	Reject failed momentum or energy recovery
+src/mcfld/packet_owners_thermal.cpp	55	55	weightSum_	Release	Normalize source and validate momentum before packet creation
+src/mcfld/packet_owners_thermal.cpp	65	65	energy	Release	Normalize source and validate momentum before packet creation
+src/mcfld/packet_owners_thermal.cpp	66	66	pc	Release	Normalize source and validate momentum before packet creation
+src/mcfld/packet_owners_thermal.cpp	91	91	gas.energy	Release	Retry invalid owner endpoint
+src/mcfld/packet_owners_thermal.cpp	92	92	gas.thermalEnergy	Release	Retry invalid owner endpoint
+src/mcfld/packet_owners_thermal.cpp	93	93	gas.density	Release	Retry invalid owner endpoint
+src/mcfld/packet_owners_thermal.cpp	97	97	temp	Release	Retry invalid owner endpoint
+src/mcfld/packet_owners_thermal.cpp	103.1	103.1	p	Release	Retry invalid owner endpoint
+src/mcfld/packet_owners_thermal.cpp	103.2	103.2	a	Release	Retry invalid owner endpoint
+src/mcfld/packet_owners_thermal.cpp	103.3	103.3	s	Release	Retry invalid owner endpoint
+src/mcfld/packet_owners_thermal.cpp	193	193	speedSquared	Release	Retry invalid owner endpoint
+src/mcfld/packet_owners_thermal.cpp	231	231	external	Release	Normalize source and validate momentum before packet creation
+src/mcfld/packet_owners_thermal.cpp	258	258	s.total	Release	Normalize source and validate momentum before packet creation
+src/mcfld/packet_owners_thermal.cpp	331	331	u	Release	Retry invalid owner endpoint
+src/mcfld/radiation.cpp	166	165	finalSpeedSquared	Release	Trigger velocity, energy, stiffness or temperature retry
+src/mcfld/radiation.cpp	246	245	trial.radiation[cell]	Release	Trigger velocity, energy, stiffness or temperature retry
+src/mcfld/radiation.cpp	269	268	trial.radiation[cell]	Release	Trigger velocity, energy, stiffness or temperature retry
+src/mcfld/radiation.cpp	277	276	trial.gas[cell].thermalEnergy	Release	Trigger velocity, energy, stiffness or temperature retry
+src/mcfld/radiation.cpp	281	280	auxiliary	Debug	Failure detail only
+src/mcfld/radiation.cpp	350	349	endpoint	Release	Trigger velocity, energy, stiffness or temperature retry
+src/mcfld/radiation.cpp	394	392	dt	Release	Check step input
+src/mcfld/radiation_detail.hpp	167.1	167.1	projected.density	Release	Select diffusion demotion and recoil correction
+src/mcfld/radiation_detail.hpp	167.2	167.2	projected.energy	Release	Select diffusion demotion and recoil correction
+src/mcfld/radiation_detail.hpp	168	168	projected.thermalEnergy	Release	Select diffusion demotion and recoil correction
+src/mcfld/radiation_detail.hpp	172	172	value	Release	Select diffusion demotion and recoil correction
+src/mcfld/radiation_detail.hpp	183.1	183.1	temp	Release	Select diffusion demotion and recoil correction
+src/mcfld/radiation_detail.hpp	183.2	183.2	p	Release	Select diffusion demotion and recoil correction
+src/mcfld/radiation_detail.hpp	184	184	speedSquared	Release	Select diffusion demotion and recoil correction
+src/mcfld/regions.cpp	125	125	result.distance	Release	Check optical geometry and paired-face coefficient
+src/mcfld/regions.cpp	129	129	result.opticalDepth	Release	Check optical geometry and paired-face coefficient
+src/mcfld/regions.cpp	391	391	fraction	Debug	Ordered fraction bounds exclude infinity
+src/mcfld/run.cpp	34	34	options.hydro.gamma	Release	Check driver EOS, length and physical duration
+src/mcfld/run.cpp	120	120	c.length	Release	Check driver EOS, length and physical duration
+src/mcfld/run.cpp	126	126	end	Release	Check driver EOS, length and physical duration
+src/mhd_run.cpp	434	434	gamma	Release	Validate input EOS
+src/mms_run.cpp	365	365	finalTime	Release	Validate requested final time
+src/multigroup.cpp	256	256	model.leptonScattering	Release	Check model parameters and infinite terminal band
+src/multigroup.cpp	287	287	value	Release	Check model parameters and infinite terminal band
+src/multigroup.cpp	345	345	groups[g].upper	Release	Select width for open terminal group
+src/multigroup.cpp	413	413	rho	Release	Check requested exchange parameters before inversion
+src/multigroup.cpp	414.1	414.1	mu	Release	Check requested exchange parameters before inversion
+src/multigroup.cpp	414.2	414.2	gamma	Release	Check requested exchange parameters before inversion
+src/multigroup.cpp	414.3	414.3	dt	Release	Check requested exchange parameters before inversion
+src/multigroup.cpp	415	415	ratio	Release	Check requested exchange parameters before inversion
+src/multigroup.cpp	451	451	heat0	Release	Reject invalid heat or thermal budget before inversion
+src/multigroup.cpp	484	484	total	Release	Reject invalid heat or thermal budget before inversion
+src/nodal_amr.hpp	91	91	value	Release	Reject invalid nodal update in the step acceptance vote
+src/nodal_amr_io.hpp	146	146	saved.time	Release	Check restart metadata and payload
+src/nodal_amr_io.hpp	188	188	value	Release	Check restart metadata and payload
+src/nodal_amr_workers.cpp	231	231	s.maxBoundShortfall	Release	Validate returned statistics and handle empty interfaces
+src/nodal_amr_workers.cpp	234	234	value	Release	Validate returned statistics and handle empty interfaces
+src/nodal_amr_workers.cpp	253	253	end	Release	Check distributed interval before launch
+src/nodal_io.hpp	100	100	step.time	Release	Reject invalid restart time and serialized nodal state
+src/nodal_io.hpp	117	117	value	Release	Reject invalid restart time and serialized nodal state
+src/nuclear/gpu.cu	53.1	53.1	density	Release	Reject unrepresentable burn inputs before modifying composition
+src/nuclear/gpu.cu	53.2	53.2	thermal	Release	Reject unrepresentable burn inputs before modifying composition
+src/nuclear/gpu.cu	108	108	e+heat	Release	Abort failed heat update before commit
+src/nuclear/gpu.cu	207	207	seconds	Release	Require a valid physical duration for burn subdivision
+src/nuclear/gpu90.cuh	81	81	delta	Release	Trigger failed burn recovery on invalid correction
+src/nuclear/gpu90_step.cuh	88	88	norm	Release	Reject unrepresentable normalization
+src/nuclear/gpu90_step.cuh	117	117	change	Release	Reject failed or worsening iteration
+src/nuclear/gpu_micro.cuh	46	46	state.e	Release	Propagate failed EOS recovery to device burn status
+src/nuclear/hydro.cpp	67	67	seconds	Release	Reject overflow in duration before burn
+src/nuclear/net90.cpp	67	67	delta	Release	Reject failed network correction
+src/nuclear/nuclear.cpp	124	124	*totalEnergy	Release	Check burn inputs before committing composition or energy
+src/nuclear/nuclear.cpp	128.1	128.1	rho	Release	Check burn inputs before committing composition or energy
+src/nuclear/nuclear.cpp	128.2	128.2	thermal	Release	Check burn inputs before committing composition or energy
+src/nuclear/nuclear.cpp	129	129	dt	Release	Check burn inputs before committing composition or energy
+src/nuclear/nuclear.cpp	179	179	total	Release	Veto unrepresentable energy and preserve old composition
+src/opal.cpp	143.1	143.1	rhoCgs	Release	Require finite temperature and density for logarithmic table lookup
+src/opal.cpp	143.2	143.2	temperatureK	Release	Require finite temperature and density for logarithmic table lookup
+src/opal.cpp	143.3	143.3	X	Debug	Mass fractions have ordered bounds
+src/opal.cpp	144	144	Z	Debug	Mass fractions have ordered bounds
+src/opal.cpp	293	293	value	Release	Check CGS scaling before narrowing
+src/opal.cpp	344.1	344.1	rho	Release	Check CGS scaling before narrowing
+src/opal.cpp	344.2	344.2	e	Release	Check CGS scaling before narrowing
+src/opal.cpp	344.3	344.3	mu	Release	Check CGS scaling before narrowing
+src/opal.cpp	344.4	344.4	gamma	Release	Check CGS scaling before narrowing
+src/options.cpp	94	94	length	Release	Validate user options before dispatch
+src/options.cpp	520	520	opts.radiation.clightRsla	Release	Validate user options before dispatch
+src/options.cpp	535	535	opts.radiation.gasTemperature	Release	Validate user options before dispatch
+src/options.cpp	561	561	opts.radiation.leptonScattering	Release	Validate user options before dispatch
+src/options.cpp	598	598	opts.radiation.paraFraction	Release	Validate user options before dispatch
+src/options.cpp	599	599	opts.radiation.orthoFraction	Release	Validate user options before dispatch
+src/options.cpp	632	632	opts.radiation.pairFraction	Release	Validate user options before dispatch
+src/options.cpp	734	734	hydro.abar	Release	Validate user options before dispatch
+src/options.cpp	790.1	790.1	dualEnergy.pressureSwitch	Release	Validate user options before dispatch
+src/options.cpp	790.2	790.2	dualEnergy.updateSwitch	Release	Validate user options before dispatch
+src/options.cpp	794	794	hydro.fuShuThreshold	Release	Validate user options before dispatch
+src/options.cpp	819	819	opts.amr.threshold	Release	Validate user options before dispatch
+src/options.cpp	865	865	opts.amr.radiationThreshold	Release	Validate user options before dispatch
+src/options.cpp	884	884	x	Release	Validate user options before dispatch
+src/periodic_radiation.cpp	736.1	736.1	interval.time	Release	Validate integration interval
+src/periodic_radiation.cpp	736.2	736.2	interval.end	Release	Validate integration interval
+src/periodic_radiation.cpp	743	743	cell[1]	Debug	Repeated slab state diagnostic
+src/photon_pairs.hpp	168	168	pos	Release	Validate population and weight before pair creation
+src/photon_pairs.hpp	180	180	wt	Release	Validate population and weight before pair creation
+src/photon_pairs.hpp	638	638	norm	Release	Guard normalization of pair distribution
+src/photon_pairs.hpp	670	670	norm	Release	Guard normalization of pair distribution
+src/pn_cartesian.cpp	98	98	dx	Debug	Repeated per-sweep coefficient checks
+src/pn_cartesian.cpp	99.1	99.1	dt	Debug	Repeated per-sweep coefficient checks
+src/pn_cartesian.cpp	99.2	99.2	chi	Debug	Repeated per-sweep coefficient checks
+src/pn_cartesian.cpp	99.3	99.3	clight_rsla	Debug	Repeated per-sweep coefficient checks
+src/pn_cartesian.cpp	100	100	clight	Debug	Repeated per-sweep coefficient checks
+src/pn_cartesian.cpp	111	111	cdt	Release	Reject an unrepresentable transport distance before stencil evaluation
+src/pn_exchange.cpp	87.1	87.1	rho	Debug	Repeated scalar sanity checks per implicit stage
+src/pn_exchange.cpp	87.2	87.2	mu	Debug	Repeated scalar sanity checks per implicit stage
+src/pn_exchange.cpp	88.1	88.1	gamma	Debug	Repeated scalar sanity checks per implicit stage
+src/pn_exchange.cpp	88.2	88.2	diagonalDt	Debug	Repeated scalar sanity checks per implicit stage
+src/pn_exchange.cpp	89	89	clight_rsla	Debug	Repeated scalar sanity checks per implicit stage
+src/pn_exchange.cpp	90	90	opacity.kappa	Debug	Repeated scalar sanity checks per implicit stage
+src/pn_exchange.cpp	91	91	opacity.chi	Debug	Repeated scalar sanity checks per implicit stage
+src/pn_exchange.cpp	102	102	heat0	Debug	Computed heat and full moment scan per stage
+src/pn_exchange.cpp	103	103	x	Debug	Computed heat and full moment scan per stage
+src/pn_run.cpp	203	203	x	Debug	Whole moment scans for reporting
+src/pn_run.cpp	327	327	x	Debug	Whole moment scans for reporting
+src/positronium.hpp	75	75	high	Release	Bound bracket expansion
+src/problems.cpp	60.1	60.1	error	Release	Guard benchmark error normalization
+src/problems.cpp	60.2	60.2	reference	Release	Guard benchmark error normalization
+src/problems.cpp	845	843	request.finalTime	Release	Validate requested run duration
+src/ps_matching.hpp	46	46	value	Debug	Projection result sanity
+src/ps_radial.hpp	257.1	257.1	rate	Debug	Dipole integral results
+src/ps_radial.hpp	257.2	257.2	beta	Debug	Dipole integral results
+src/radiation.cpp	45.1	45.1	Er	Release	Reject acausal M1 candidate before flux normalization and retry
+src/radiation.cpp	45.2	45.2	F[0]	Release	Reject acausal M1 candidate before flux normalization and retry
+src/radiation.cpp	45.3	45.3	F[1]	Release	Reject acausal M1 candidate before flux normalization and retry
+src/radiation.cpp	45.4	45.4	F[2]	Release	Reject acausal M1 candidate before flux normalization and retry
+src/radiation.cpp	198	198	f	Release	Reject invalid implicit residual before sign comparison
+src/radiation.cpp	228	228	y.slope	Release	Fall back from Newton to a bracketed step
+src/radiation.cpp	272.1	287.1	clight_rsla	Release	Validate standalone M1 arguments once. AMR uses the validated entry point
+src/radiation.cpp	272.2	288.1	mu	Release	Validate standalone M1 arguments once. AMR uses the validated entry point
+src/radiation.cpp	273.1	288.2	gamma	Release	Validate standalone M1 arguments once. AMR uses the validated entry point
+src/radiation.cpp	273.2	288.3	dt	Release	Validate standalone M1 arguments once. AMR uses the validated entry point
+src/radiation.cpp	273.3	289.1	opacity.kappa	Release	Validate standalone M1 arguments once. AMR uses the validated entry point
+src/radiation.cpp	274	289.2	opacity.chi	Release	Validate standalone M1 arguments once. AMR uses the validated entry point
+src/radiation.cpp	282	287.2	rho	Release	Exclude infinite inertia before the material solve
+src/radiation.cpp	333.1	340.1	heat	Release	Reject an unrepresentable stiff equilibrium
+src/radiation.cpp	333.2	340.2	energy	Release	Reject an unrepresentable stiff equilibrium
+src/radiation_plane.cpp	179	179	a[0]	Debug	Repeated planar cell diagnostic
+src/radiation_run.cpp	199	199	u[1]	Debug	Adaptive pulse profile diagnostic
+src/radiation_run.cpp	787	787	run.finalTime	Release	Select supported CUDA dispatch
+src/radiation_run.cpp	788	788	ratio	Release	Select supported CUDA dispatch
+src/radiation_spectrum.hpp	30	30	value	Release	Reject malformed spectrum input
+src/random.cpp	16.1	16.1	a	Release	Uniform distribution bounds must give a finite sampling interval
+src/random.cpp	16.2	16.2	b	Release	Uniform distribution bounds must give a finite sampling interval
+src/random.cpp	28.1	28.1	mean	Release	Normal distribution parameters must define a finite location and scale
+src/random.cpp	28.2	28.2	stddev	Release	Normal distribution parameters must define a finite location and scale
+src/rockstar_potential.cpp	171	171	h	Debug	Softening already validated at entry
+src/saha.cpp	897.1	891.1	p.value	Release	Reject failed EOS trial
+src/saha.cpp	897.2	891.2	e.value	Release	Reject failed EOS trial
+src/saha.cpp	903.1	897.1	target	Release	Check inversion target and density
+src/saha.cpp	903.2	897.2	rho	Release	Check inversion target and density
+src/saha.cpp	928	922	state.energy.dTemperature	Release	Decide valid heat capacity and wave speed
+src/saha.cpp	929	923	state.soundSquared	Release	Decide valid heat capacity and wave speed
+src/saha_options.hpp	30	30	n.mass	Release	Check nuclear mass input
+src/scf.cpp	671	658	defect[s]	Release	Control convergence and trial acceptance
+src/scf.cpp	691	771	v	Release	Check continuation density
+src/scf.cpp	772	851	model.defect	Release	Control convergence and trial acceptance
+src/scf_cells.hpp	72	72	out	Release	Reject enthalpy failure in Newton line search
+src/scf_mesa.hpp	51	-	x	Release	Check profile data and normalization
+src/scf_mesa.hpp	198	-	d	Release	Guard EOS interpolation domain
+src/scf_mesa.hpp	226	-	b.h	Release	Check profile data and normalization
+src/scf_mesa.hpp	269	-	rhoUnit	Release	Check profile data and normalization
+src/scf_mesa.hpp	275	-	z.pressure	Release	Check profile data and normalization
+src/scf_mesa.hpp	291	-	centralH	Release	Reject trial in Newton line search
+src/scf_mesa.hpp	322	-	d	Release	Reject trial in Newton line search
+src/scf_newton.hpp	31	31	rho	Release	Guard GMRES basis normalization
+src/scf_particle.hpp	78	-	unit+volume+hEdge+hCore	Release	Check scales before sizing MESA integration
+src/scf_structure.ipp	30	src/scf.cpp#44	x	Release	Validate star configuration and structure
+src/scf_structure.ipp	46	src/scf.cpp#48	s.coreIndex	Release	Validate star configuration and structure
+src/scf_structure.ipp	47	src/scf.cpp#49	s.densityJump	Release	Validate star configuration and structure
+src/schwarzschild_puncture.cpp	32	32	r2	Release	Reject singular radius
+src/schwarzschild_puncture.cpp	574	573	f	Prior Debug	State scan
+src/schwarzschild_puncture.cpp	608	606	a.minLapse+a.minPhi	Debug	Diagnostic totals
+src/schwarzschild_puncture.cpp	609	607	a.hamiltonian+a.momentum+a.reduction+a.maxShift+a.maxK+a.maxTheta	Debug	Diagnostic totals
+src/schwarzschild_puncture.cpp	631	629	length	Release	Check box, end time and perturbation
+src/schwarzschild_puncture.cpp	634	632	finalTime	Release	Check box, end time and perturbation
+src/schwarzschild_puncture.cpp	635	633	thetaDipole	Release	Check box, end time and perturbation
+src/schwarzschild_puncture.cpp	653	651	speed	Release	Protect CFL maximum
+src/schwarzschild_puncture.cpp	733	731	r2	Debug	Displacement report
+src/self_gravity_run.cpp	343	343	w[4]	Release	Restore budget and retry
+src/three_photon.hpp	164	164	s	Release	Validate reaction invariant and cutoff
+src/tov.cpp	134	134	areal	Release	Exclude invalid surface radius before matching exterior metric
+src/tov.cpp	175	175	rhoC	Release	Validate user central density against EOS
+src/tov.cpp	204	204	r	Release	Terminate failed radial integration
+src/tov_run.cpp	130	130	d.baryonMass+d.centralDensity+d.centralLapse+d.maxAbsK	Debug	Report-only diagnostic sum
+src/tov_run.cpp	203	203	s.length	Release	Check physical box and final time
+src/tov_run.cpp	206	206	s.finalTime	Release	Check physical box and final time
+src/valencia.cpp	35	35	volume	Release	Check geometric divisors and scaled energy in recovery
+src/valencia.cpp	81	81	lapse	Release	Check geometric divisors and scaled energy in recovery
+src/valencia.cpp	102	102	energy	Release	Check geometric divisors and scaled energy in recovery
+src/valencia_atmosphere.cpp	11.1	11.1	density	Release	Check atmosphere setup and choose rejection or repair
+src/valencia_atmosphere.cpp	11.2	11.2	pressure	Release	Check atmosphere setup and choose rejection or repair
+src/valencia_atmosphere.cpp	15	15	cutoff	Release	Check atmosphere setup and choose rejection or repair
+src/valencia_atmosphere.cpp	18	18	maxMagnetization	Release	Check atmosphere setup and choose rejection or repair
+src/valencia_atmosphere.cpp	27	27	v	Release	Check atmosphere setup and choose rejection or repair
+src/valencia_atmosphere.cpp	47	47	v.cleaning	Release	Check atmosphere setup and choose rejection or repair
+src/valencia_atmosphere.cpp	54	54	v.rho	Release	Check atmosphere setup and choose rejection or repair
+src/valencia_atmosphere.cpp	55	55	v.pressure	Release	Check atmosphere setup and choose rejection or repair
+src/valencia_atmosphere.cpp	92	92	threshold	Release	Check atmosphere setup and choose rejection or repair
+src/valencia_run.cpp	206	206	finalMass+h+m+divergence+error	Debug	Printed diagnostic sums
+src/valencia_run.cpp	207.1	207.1	corrected	Debug	Printed diagnostic sums
+src/valencia_run.cpp	207.2	207.2	stats.energyChange	Debug	Printed diagnostic sums

@@ -288,10 +288,12 @@ namespace {
                             a.momentum = std::fma(w, square(m), a.momentum);
                         a.reduction = std::fma(w, error, a.reduction);
                     }
+#ifndef NDEBUG
             if (!(volume > 0 &&
                     std::isfinite(
                         volume + a.hamiltonian + a.momentum + a.reduction + a.x + a.y + a.turns)))
                 throw std::runtime_error("Invalid orbital diagnostics");
+#endif
             a.hamiltonian = std::sqrt(a.hamiltonian / volume);
             a.momentum = std::sqrt(a.momentum / volume);
             a.reduction = std::sqrt(a.reduction / volume);
@@ -324,6 +326,11 @@ Diagnostics evolve(Run const& r) {
         *r.history << "step,t,x,y,separation,turns,min_lapse,min_phi,max_abs_theta,"
                       "hamiltonian_rms,momentum_rms,reduction_rms,adm,elliptic_residual,sweeps\n";
     auto record = [&](int step) {
+#ifdef NDEBUG
+        // Only the final diagnostics are returned when there is no output.
+        if (step != steps && !r.history && !r.observe)
+            return;
+#endif
         a.step = step;
         a.t = step == steps ? r.endTime : step * dt;
         a.x = track[0];
@@ -379,10 +386,13 @@ Diagnostics evolve(Run const& r) {
                                 c[f] = std::fma(weight, predicted - v[idx][f], v[idx][f]);
                             }
                             project(c);
-                            if (!(c[logAlpha] > 0 && c[logPhi] > 0) ||
-                                !std::all_of(c.begin(), c.end(),
+                            if (!(c[logAlpha] > 0 && c[logPhi] > 0))
+                                failed = 1;
+#ifndef NDEBUG
+                            if (!std::all_of(c.begin(), c.end(),
                                     [](double val) { return std::isfinite(val); }))
                                 failed = 1;
+#endif
                         } catch (std::exception const&) {
                             failed = 1;
                         }

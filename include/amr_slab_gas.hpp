@@ -9,6 +9,7 @@
 #include <memory>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <valarray>
 #include <vector>
@@ -16,11 +17,41 @@
 #include "amr_collectives.hpp"
 #include "amr_launch.hpp"
 #include "amr_poisson.hpp"
+#include "amr_wide.hpp"
 #ifdef OCTOII_CUDA
 #include "cuda_slab_gas.hpp"
 #endif
+#include "gravity.hpp"
 
 namespace amr::distributed {
+
+// A Poisson sample can exceed double range although the volume average
+// fits. Decide once per solve and retain the same x, y, z accumulation
+// order through every slab cut. Only a split, wide force needs extra data.
+template <bool wide>
+struct GasForce {
+    std::array<std::conditional_t<wide, long double, double>, 3> sum{};
+
+    static auto sample(auto const &field, int i, int j, int k) {
+        if constexpr (wide)
+            return field.wideAcceleration(i, j, k);
+        else
+            return field.acceleration(i, j, k);
+    }
+
+    void add(auto const &field, int i, int j, int k, double weight) {
+        auto const g = sample(field, i, j, k);
+        for (int d = 0; d < 3; ++d)
+            sum[d] += weight * g[d];
+    }
+
+    std::array<double, 3> value() const {
+        if constexpr (wide)
+            return gravity::detail::narrowAcceleration(sum);
+        else
+            return sum;
+    }
+};
 
 template <typename Mesh>
 class SlabGas {
@@ -282,7 +313,23 @@ public:
             return;
         }
 #endif
+        if (field_.wideGather()) [[unlikely]]
+            sampleHost<true>(out, work, step, traffic, buffer);
+        else
+            sampleHost<false>(out, work, step, traffic, buffer);
+    }
+
+private:
+    template <bool wide>
+    void sampleHost(Buffers &out, Read work, bool step, Result &traffic, Write buffer) const {
         size_t const stride = step ? 5 : 4;
+        size_t const partial = stride + (wide ? 3 * (wideWords - 1) : 0);
+        // The local work index counts from the first owned cell. The
+        // potential has one extra plane at the low end for the ghost.
+        auto const potential = field_.potentialSlab();
+        size_t const plane = size_t(width_) * width_;
+        if (begin_ != end_ && potential.size() != (end_ - begin_ + 2) * plane)
+            throw std::runtime_error("Incorrect potential slab size");
         reserveReplies(out, stride);
         // Continue the serial sum on the next slab at a split. Independent
         // splits start together, with one message to the right per round.
@@ -297,26 +344,47 @@ public:
                 }
                 bool const local = q.last == me_ && q.owner == me_;
                 auto &dest = q.last == me_ ? out[q.owner] : next[me_ + 1];
-                auto const row = depth ? take(prior, stride * q.cells) : Read{};
+                auto row = depth ? take(prior, partial * q.cells) : Read{};
                 auto const &box = mesh_.region(q.patch).box;
                 size_t cell = 0;
                 for (int y = box.lowerBound(1); y < box.upperBound(1); ++y) {
                     for (int z = box.lowerBound(2); z < box.upperBound(2); ++z, ++cell) {
+                        std::array<long double, wide ? 3 : 0> extended{};
                         std::array<double, 5> sum{};
                         if (depth) {
-                            std::copy_n(row.data() + stride * cell, stride, sum.data());
+                            if constexpr (wide) {
+                                for (auto &v : extended)
+                                    v = takeWide(row);
+                                auto const rest = take(row, stride - 3);
+                                std::copy(rest.begin(), rest.end(), sum.begin() + 3);
+                            } else {
+                                std::copy_n(row.data() + stride * cell, stride, sum.data());
+                            }
                         }
                         overlaps(q, y, z, [&](int i, int j, int k, size_t a, double volume) {
-                            auto const force = field_.acceleration(i, j, k);
+                            auto const force = GasForce<wide>::sample(field_, i, j, k);
                             double const weight = volume * invVolume;
-                            sum[3] += weight * field_.potential(i, j, k);
+                            sum[3] += weight * potential[plane + a];
                             if (step) {
                                 sum[4] += weight * work[a];
                             }
                             for (int d = 0; d < 3; ++d) {
-                                sum[d] += weight * force[d];
+                                if constexpr (wide)
+                                    extended[d] += weight * force[d];
+                                else
+                                    sum[d] += weight * force[d];
                             }
                         });
+                        if constexpr (wide) {
+                            if (q.last != me_) {
+                                for (auto const v : extended)
+                                    appendWide(dest, v);
+                                dest.insert(dest.end(), sum.begin() + 3, sum.begin() + stride);
+                                continue;
+                            }
+                            auto const g = gravity::detail::narrowAcceleration(extended);
+                            std::copy(g.begin(), g.end(), sum.begin());
+                        }
                         if (local) {
                             store(buffer, q.base + q.offset + cell, sum.data(), step);
                         } else {
@@ -334,6 +402,7 @@ public:
         }
     }
 
+public:
     void unpack(std::vector<Read> &in, Write buffer, bool step) const {
         size_t const stride = step ? 5 : 4;
         // Completed planes arrive from the last slab, in forwarding depth

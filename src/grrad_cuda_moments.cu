@@ -258,7 +258,7 @@ namespace {
     }
 }    // namespace
 
-void launch(Layout layout, Input in, Output out) {
+void launch(Layout layout, Input in, Output out, Output const *resident) {
     using grrad::detail::checkCuda;
     using grrad::detail::DeviceArray;
     auto const points = layout.cells * layout.bands, fields = points * layout.fields;
@@ -268,16 +268,17 @@ void launch(Layout layout, Input in, Output out) {
     DeviceArray<double> local(fields, in.local);
     bool const nonlinear = !layout.pn && layout.degree >= 2;
     DeviceArray<entropy::Mode> modes(nonlinear ? points : 0);
-    DeviceArray<double> rhs(fields), flux(out.flux ? 3 * fields : 0);
+    DeviceArray<double> rhs(resident ? 0 : fields), flux(out.flux ? 3 * fields : 0);
     DeviceArray<double> positive(out.positive ? fields : 0), negative(out.negative ? fields : 0);
     DeviceArray<double> totals(layout.cells * layout.totals);
     if (layout.totals) {
         checkCuda(cudaMemset(totals.get(), 0, layout.cells * layout.totals * sizeof(double)));
     }
     Input const device{metric.get(), medium.get(), samples.get(), local.get()};
-    Output const result{rhs.get(), flux.get(), positive.get(), negative.get(), totals.get()};
+    Output result = resident ? *resident : Output{rhs.get(), flux.get(), positive.get(), negative.get(), nullptr};
+    result.totals = totals.get();
     if (nonlinear) {
-        entropy::reconstruct(layout, device, rhs.get(), modes.get());
+        entropy::reconstruct(layout, device, result.rhs, modes.get());
     }
     if (layout.directions) {
         int const threads = ((layout.fields + 31) / 32) * 32;
@@ -287,6 +288,14 @@ void launch(Layout layout, Input in, Output out) {
         lowOrder<<<(layout.cells + 127) / 128, 128>>>(layout, device, result);
     }
     checkCuda(cudaGetLastError());
+    if (resident) {
+        // Preserve the checked stage boundary even without a totals readback.
+        if (layout.totals)
+            totals.read(out.totals);
+        else
+            checkCuda(cudaStreamSynchronize(nullptr));
+        return;
+    }
     rhs.read(out.rhs);
     if (out.flux)
         flux.read(out.flux);

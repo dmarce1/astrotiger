@@ -387,16 +387,229 @@ no network iteration. Follow the source with the independent gas–dust
 drag operation. Gas–grain thermal accommodation currently runs in the
 local driver. See the [manufactured owner test](tests/test_dust_thermal_owners.cpp).
 
-All thermal owners must agree on grain order, knot values, optical
-coefficients and group edges. The existing model agreement reduction
-also checks the tables. No temperature or opacity arrays are sent per cell.
+Each owner may arrange its grain slots independently. Apply the same
+permutation to the cell states, grain sizes, heat laws and optical rows
+on that owner. All owners must use the same frequency groups in the
+same order. Both gray pressure and multigroup heating compare a cached
+fingerprint of the complete material records, including raw optics.
+The existing reduction carries this check. No tables travel with cells.
+
+Within a size and material density, the heat-capacity knots and optical
+triples distinguish the populations. Exact duplicates match by occurrence.
+Owners use a common order for sums and thermal solves, then write momentum
+and thermal energy back to the original slots. This extends the
+[local and shared index mapping](#simultaneous-drag-across-sizes) to
+radiation without changing either source equation.
 
 The gas–dust checkpoint stores bin energy in v4 whenever any bin has
 nonzero thermal energy. Cold v1–v3 files remain readable and initialize
 all energies to zero. Halo and remap packets retain the compact cold
 format until a packet has nonzero energy. The gas–dust checkpoint covers
 the material fields. Restore the same material table and the separate
-radiation state when resuming coupled evolution.
+radiation state when resuming coupled evolution. Checkpoints identify
+equal size and density pairs by occurrence only. Keep their relative
+material order when restarting or migrating via the gas–dust driver.
+
+## Sublimation and condensation
+
+[PhaseHydro](include/dust_phase_hydro.hpp) adds reversible mass exchange
+for one condensable material to the local gas, dust and M1 driver. The
+[tests](tests/test_dust_phase.cpp) include a complete three-mesh example.
+Build `dust_thermal_tests` and run it with `--gtest_filter=DustPhase.*`.
+
+~~~cpp
+// Initialize the gas first. Species 1 is vapor included in the gas mass.
+gas.initializeSpecies(2, [](auto const &, std::span<double> f) {
+    f[0] = .875;
+    f[1] = .125;
+});
+dust::PhaseMaterial material;
+material.gasConstant = material.vaporConstant = 1.;
+material.latentHeat = 1.;
+material.referenceTemperature = 1.;
+material.referencePressure = .125;
+material.activationTemperature = 4.;
+material.core = {.25, 0.}; // One core and one completely volatile size.
+dust::PhaseHydro driver(gas, mesh, bands, model, material, 1);
+double const dt = driver.advance(time, stop);
+double const radius = driver.radius(0, 0);
+~~~
+
+The closed-box demo accepts a second input file after the optical table.
+Use `grains.txt` above and save this as `phase.txt`:
+
+~~~text
+phase_v1
+.02 20 10 .003 .0002 .001 .001 .4 .01 1
+.25 0
+~~~
+
+Run `./dust_thermal_demo 4 6 2 2 2 .01 grains.txt phase.txt`. The fields
+after `phase_v1` are the initial vapor mass fraction, carrier and vapor
+gas constants, energy offset, reference temperature and pressure,
+activation temperature, sticking probability, accommodation coefficient
+and radius interpolation flag (0 or 1). Optionally append one core radius
+ratio per bin. Radii and temperatures in the output are mass weighted.
+
+These coefficients are illustrative. Supply code units and an ideal gas
+with the same adiabatic index for carrier and vapor. The gas constants
+are Boltzmann's constant divided by the respective particle masses.
+`latentHeat` is the vapor energy offset per mass at zero temperature.
+At temperature T the internal energy difference also includes the
+vapor sensible energy minus the integrated solid specific heat. Use
+mutually consistent thermodynamic and vapor pressure data.
+
+Initialize the dust at its reference radii before constructing the driver.
+It transports grain number as `seeds()`, the density those same grains
+would have at their reference radius. Restore this array with the dust
+if restarting. A bin evolves one representative radius in each cell.
+All sizes share a solid density. Cores use the same density and thermal
+law as the coating. Set `core` to one core-to-reference radius ratio per
+size or leave it empty for bare grains. A bare population reaching zero
+loses its seeds. Vapor can grow surviving cores but cannot nucleate
+new grains. Number, mass and energy are transported with the same donor.
+
+The [coupled source](src/dust_phase.cpp) uses the surface law of
+[Booth et al., equations 7–9](https://arxiv.org/pdf/2204.13117#page=3).
+For vapor pressure $P_v=\rho_v R_v T_g$ and
+$P_s(T)=P_0\exp[B(1/T_0-1/T)]$, the radius rate is
+
+$$
+\dot a = \frac{\alpha}{\rho_\bullet\sqrt{2\pi R_v}}
+\left(\frac{P_v}{\sqrt{T_g}}-\frac{P_s(T_d)}{\sqrt{T_d}}\right).
+$$
+
+Here $B$ is `activationTemperature` and $\alpha$ is `sticking`.
+Use the final temperatures and vapor density. Integrating the swept
+sphere volume gives the exact mass change down to the core. As in
+[Wang et al., section 2.4](https://arxiv.org/html/2502.08936v1#S2.SS4),
+include latent heat in the energy budget. Add the vapor offset times
+vapor mass to the previous material and reduced-speed radiation budget.
+
+A damped [Newton–Krylov solve](https://doi.org/10.1016/j.jcp.2003.08.010)
+shares the gas vapor budget across all overlaps and eliminates M1
+moments at every trial. Drag and the optional accommodation heat use
+the current trial radius. Optical efficiencies follow each population's
+temperature table and its area varies with radius. Set
+`interpolateRadii = true` to interpolate efficiencies across strictly
+increasing size samples and hold endpoint values outside the table.
+
+Gas and M1 can both be nonnested with dust. All bands share one hierarchy.
+`exchange(dt)` stages the entire source before writing it. Transport is
+separate. With no M1 fields the same source works without radiation.
+The resident HPX and checkpoint paths do not yet store the seed field.
+
+## Multiple condensates and homogeneous nucleation
+
+Use [MixtureHydro](include/dust_phase_hydro.hpp) for a local calculation
+with an independent gas mesh, one shared dust mesh, and an optional
+multigroup radiation hierarchy. The [mixture tests](tests/test_dust_phase_mixture.ipp)
+exercise nonnested layouts, including reordered gas species.
+Run `dust_thermal_tests --gtest_filter=DustMixture.*`.
+
+For the closed box, save the following illustrative code-unit data as
+`mix.txt`. Use the two-size, two-group `grains.txt` above. Run
+`./dust_thermal_demo 4 6 2 2 2 .002 grains.txt mix.txt`.
+
+~~~text
+phase_v2
+2 1 .1 0
+.20 1 1.5 1 .001 .01 .0005 .04 1 1 1e-6 1e-5
+.10 2 1.5 1 .001 .01 .0002 .04 1 0 1e-6 1e-5
+~~~
+
+The header gives the number of condensates, carrier gas constant,
+accommodation coefficient and initial solid density. Zero solid density
+starts without grains. The demo divides nonzero initial mass equally
+among sizes as pure material zero. Each following row describes one
+condensate, in this order.
+
+| Columns | Meaning |
+|---|---|
+| 1–4 | Initial gas mass fraction, solid density, solid specific heat, vapor gas constant |
+| 5–8 | Vapor energy offset, reference temperature, reference pressure, activation temperature |
+| 9–12 | Sticking probability, nucleation multiplier, monomer mass, surface tension |
+
+Use one effective vapor per material and a nonzero carrier fraction.
+The ideal gases share an adiabatic index. For consistent units the product
+of monomer mass and vapor gas constant is Boltzmann's constant. A zero
+nucleation multiplier disables spontaneous formation for that species
+while still allowing deposition on other grains.
+
+In C++, `PhaseMixture::materials` sets the runtime count. Each
+[Condensate](include/dust_phase_mixture.hpp) accepts a constant or
+tabulated `HeatCapacity`. Supply one distinct gas species index per
+material. For example, starting with gas initialized to four species
+and an empty dust mesh, this model nucleates from species 3 and coats
+the grains with species 1. Other gases form the carrier.
+
+~~~cpp
+dust::PhaseMixture mix;
+mix.materials.resize(2);
+auto &first = mix.materials[0];
+first.referencePressure = .05;
+first.nucleation = 1.;
+first.moleculeMass = .001;
+first.surfaceTension = .05;
+mix.materials[1].referencePressure = .02;
+mix.materials[1].moleculeMass = .001;
+std::array const vaporSlots{3, 1};
+dust::MixtureHydro driver(gas, mesh, bands, model, mix, vaporSlots);
+double const dt = driver.advance(time, stop);
+~~~
+
+For existing grains, overwrite `number()`, `core()` and `solid()` together
+before advancing if using a custom mixture. Number and inert core mass
+densities are cell-major then size-major. The solids array appends a
+material index. Their sum plus the inert core must equal the bin density.
+Set its thermal energy to the sum of each mass density times its integrated
+specific heat, including the core. These fields must be saved separately
+for restart. The mixed source is local and has no distributed checkpoint
+format yet.
+
+### Coupled equations
+
+The [source](src/dust_phase_mixture.ipp) uses a common temperature and
+velocity per population. Radius follows from additive solid volumes.
+Each vapor sees the full accessible surface of the compact grain.
+The model does not resolve the order of layers or chemical reactions.
+We use the existing optical efficiencies interpolated at the current
+radius and temperature. The optical table's heat capacities are unused
+in mixture mode. Opacities do not yet depend on composition.
+
+For homogeneous nucleation use [Nozawa and Kozasa, equation 59](https://arxiv.org/pdf/1308.1873#page=16)
+with one vapor per condensate. For $S=P_v/P_s(T_g)>1$, monomer volume
+$v=m/\rho_\bullet$ and $kT=mR_vT_g$, the critical radius and number
+source per volume are
+
+$$
+r_* = \frac{2\sigma v}{kT\ln S},\qquad
+J = f\alpha v\sqrt{\frac{2\sigma}{\pi m}}
+(\rho_v/m)^2\exp[-4\pi\sigma r_*^2/(3kT)] .
+$$
+
+Here $f$ is the user multiplier. Set $J=0$ at or below saturation.
+This is a steady-state rate, an approximation during rapid cooling.
+New grains receive at least one monomer and the parent gas momentum.
+Surface energy enters the nucleation barrier only. The energy budget
+uses the same bulk latent and sensible terms as the single-material model.
+
+The solver recomputes births, vapor depletion, mantle growth, drag, heat
+exchange and radiation together at every nonlinear trial. Nucleation is
+evaluated once per gas cell and distributed by overlap volume. Each
+material has one shared evaporation limit across the gas cells touching
+a grain. A separate cohort per nucleating material allows formation on
+a completely empty mesh and regrowth after total evaporation.
+
+After convergence the [fixed pivot method](https://www.iitrpr.ac.in/jkumar/pub/Kumar_Dissertation_web.pdf#page=28)
+splits grains between adjacent reference volumes. For volumes $V_0<V<V_1$
+the upper number fraction is $w=(V-V_0)/(V_1-V_0)$ and the upper mass
+fraction of every constituent is $wV_1/V$. This conserves grain number
+and all masses. Relative kinetic energy lost in merging populations
+becomes heat. End bins retain the true radius outside the grid. Set
+`rebin=false` to keep existing populations in their original slots and
+put births at the nearest pivot in volume. The radius grid must be
+strictly increasing.
 
 ## Transport and drag
 
@@ -492,8 +705,8 @@ local indices can differ while a shared identity determines transfers.
 Drag, advection and migration send whole cells in decreasing radius and
 material density, with ties by occurrence in the local table. The
 cell-specific ordering used for sums never changes those identities.
-The separate radiation and grain-temperature interfaces still require
-the same grain and optics order across owners.
+The radiation and grain-temperature sources additionally distinguish
+equal-size populations by their optical and thermal properties.
 The [permutation checks](benchmark/amr_dust_slip/README.md#grain-order-sensitivity)
 compare the evolved fields after undoing the caller's permutation.
 

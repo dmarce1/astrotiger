@@ -11,6 +11,13 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 
 
+def template():
+    """Keep the offline comparison script in the page, including file:// copies."""
+    page = (HERE / "review.html").read_text()
+    script = (HERE / "mergers" / "compare.js").read_text()
+    return page.replace("/* ORBIT_COMPARISON */", script)
+
+
 def inspect(path):
     result = subprocess.check_output([
         "ffprobe", "-v", "error", "-select_streams", "v:0",
@@ -86,7 +93,7 @@ def assemble(output, directories, revisions=None, selections=None, mesh=None, wo
                 raise ValueError(f"Invalid idea or decision for {name}")
             available[name]["selection"] = pick
     catalog["movies"] = movies
-    head, tail = (HERE / "review.html").read_text().split("<!-- MEDIA -->")
+    head, tail = template().split("<!-- MEDIA -->")
     output.parent.mkdir(parents=True, exist_ok=True)
     # Keep the existing review usable until the entire replacement is ready.
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:

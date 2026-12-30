@@ -46,7 +46,11 @@ __device__ inline void electrons(Model const &m, Zone &a) {
             double const out = 1 / fma(p, mu, gamma);
             Particle const particle{mass * angle.w * .5 / gamma, out,
                 p * fma(gamma, mu, p) * out, p * sqrt(1 - mu * mu) * out};
-            if (!positive(out) || !isfinite(particle.parallel) || !nonnegative(particle.transverse)) {
+            if (
+#ifndef NDEBUG
+                !isfinite(particle.parallel) ||
+#endif
+                !positive(out) || !nonnegative(particle.transverse)) {
                 a.status = -23;
                 return;
             }

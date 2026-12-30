@@ -59,7 +59,7 @@ For ADER the check samples the start of each fine tick. It does not require the 
 
 A separate \nextguide{benchmark/amr_mhd_nested/diagnosis/README.md}{one-period resolution study} used one fixed refined cube occupying one eighth of the volume.
 From base widths 48 to 64 the magnetic $L^2$ error fell from $\pow{1.2903}{-5}$ to $\pow{5.4761}{-6}$ with synchronized steps and from $\pow{1.2913}{-5}$ to $\pow{5.4795}{-6}$ with subcycling.
-These give orders 2.9791 and 2.9797. The study measured the field at synchronization. The stage checks on those two large grids covered only the first coarse interval.
+These give orders 2.9791 and 2.9797. The study measured the field at synchronization. The stage checks on those two large grids covered only the first coarse interval. Section~\ref{sec:magnetic_update} examines the fine steps over a full period.
 
 \subsection{Distributed Gravity at Fixed Worker Count}\label{sec:gravitycost}
 The periodic multigrid solver now exchanges color halos through direct HPX channels, redistributes intersecting slices, and accumulates slab contributions in a fixed order.

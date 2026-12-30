@@ -106,7 +106,8 @@ private:
         checkMeans(np1State_);
     }
 
-    void checkMeans(Subgrid const& grid, Subgrid *saved = nullptr) const {
+    void checkMeans(Subgrid const& grid, Subgrid *saved = nullptr,
+        species::Field const *predictor = nullptr) const {
         if constexpr (requires { grid.getTau(); }) {
             forEachSimd<Type>(interior, [&]<typename V>(auto const &point) {
                 size_t const i = interior.flatten(point);
@@ -125,12 +126,13 @@ private:
                 }
             });
         } else if constexpr (kHelmholtz) {
+            auto const &field = predictor ? *predictor : static_cast<species::Field const &>(species_);
             forEachSimd<Type>(interior, [&]<typename V>(auto const& point) {
                 size_t const i = interior.flatten(point);
                 State<V> mean;
                 for (int f = 0; f < kFieldCount; ++f)
                     mean[f] = cell_simd::load<V>(grid[f][0], i);
-                auto const average = plasmaMean<V>(species_, i);
+                auto const average = plasmaMean<V>(field, i);
                 auto const gas = mean.recover(average[0]);
                 if (!std::experimental::all_of(gas.pressure > kZero))
                     throw InvalidMean();
@@ -220,9 +222,8 @@ private:
         });
     }
 
-    // Only the uncoupled uniform RK loop owns both the trial state and its
-    // consumer. Partial densities, split sources and patch transfers can
-    // change the EOS inputs between those operations.
+    // Only an uncoupled fixed-composition step can save the mean before
+    // limiting. Other stages wait for the matching partial-density predictor.
     bool reusePlasma() const {
         if constexpr (kHelmholtz && interiorWidth > 0 && !kSource && kModeVolume > 1) {
             auto const &h = getOptions().hydro;
@@ -233,14 +234,14 @@ private:
 
     // A non-null trial requests the admissibility check in the consumer's
     // pass. Keep the recovered pressure and sound speed in this pack only.
-    template <typename V>
+    template <typename V, bool endpoint = false>
     static auto plasmaClosures(Subgrid *trial, Subgrid const &saved,
-        species::Field const &field, size_t i, auto &nodes) requires(kHelmholtz)
+        species::Field const &field, size_t i, auto &nodes, species::Field *partial) requires(kHelmholtz)
     {
         constexpr int count = kModeCount == 1 ? 1 : kNodeVolume;
         std::array<typename State<V>::Closure, count> gas;
+        auto const plasma = plasmaNodes<V>(field, i);
         if (!trial) {
-            auto const plasma = plasmaNodes<V>(field, i);
             for (int q = 0; q < count; ++q)
                 gas[q] = nodeState(nodes, q).close(plasma[q]);
             return gas;
@@ -249,7 +250,7 @@ private:
         using Mask = decltype(V{} > kZero);
         Mask valid(true);
         for (int q = 0; q < count; ++q) {
-            gas[q] = nodeState(nodes, q).recover();
+            gas[q] = nodeState(nodes, q).recover(plasma[q]);
             valid = valid && gas[q].pressure > kZero;
         }
         if (!std::experimental::all_of(valid)) {
@@ -263,11 +264,32 @@ private:
             V keep(kOne);
             std::experimental::where(!valid, keep) = V(kZero);
             clearPlasmaModes(*trial, i, keep);
+            if (partial)
+                clearPartialModes(*partial, i, keep);
             for (int q = 0; q < count; ++q) {
                 for (int f = 0; f < kFieldCount; ++f)
                     std::experimental::where(!valid, nodes[f][q]) = mean[f];
                 std::experimental::where(!valid, gas[q].pressure) = pressure;
                 std::experimental::where(!valid, gas[q].sound) = sound;
+            }
+        }
+        if constexpr (endpoint) {
+            if (partial) {
+                // The final species projection can round higher modes even
+                // after balancing. Do it once here while the checked nodes
+                // are live. Refresh only changed EOS inputs, including Saha.
+                size_t lanes = 1;
+                if constexpr (std::experimental::is_simd_v<V>)
+                    lanes = V::size();
+                partial->template limitCells<kDimensionCount, kModeCount, degree>(
+                    int(getOptions().hydro.composition.size()), trial->getDensity(), i, i + lanes);
+                auto const final = plasmaNodes<V>(*partial, i);
+                for (int q = 0; q < count; ++q) {
+                    auto const a = plasma[q], b = final[q];
+                    if (!std::experimental::all_of(a.abar == b.abar && a.zbar == b.zbar) ||
+                        !std::ranges::equal(a.elements, b.elements))
+                        gas[q] = nodeState(nodes, q).close(b);
+                }
             }
         }
         return gas;
@@ -280,16 +302,29 @@ private:
                 cell_simd::store(values[m], i, keep * cell_simd::load<V>(values[m], i));
     }
 
-    template <bool checkNodes = true>
-    static void checkPlasma(Subgrid& grid, CellBox const& box, species::Field& field,
-        auto const&... onScale) requires(kHelmholtz)
-    {
+    static bool checkPlasmaStorage(CellBox const &box, species::Field const &field) {
         auto const& h = getOptions().hydro;
         bool const mixture = h.localPlasma() && h.composition.size() > 1;
         if (mixture && (field.cells != size_t(box.volume()) ||
                 field.density.size() != field.cells * h.composition.size() ||
                 field.higher.size() != field.density.size() * (kModeVolume - 1)))
             throw std::invalid_argument("Inconsistent local EOS species storage");
+        return mixture;
+    }
+
+    template <typename V>
+    static void clearPartialModes(species::Field &field, size_t i, V const &keep) {
+        for (size_t offset = i; offset < field.higher.size(); offset += field.cells) {
+            auto *plane = &field.higher[offset];
+            cell_simd::store(plane, keep * cell_simd::load<V>(plane));
+        }
+    }
+
+    template <bool checkNodes = true>
+    static void checkPlasma(Subgrid& grid, CellBox const& box, species::Field& field,
+        auto const&... onScale) requires(kHelmholtz)
+    {
+        bool const mixture = checkPlasmaStorage(box, field);
         forEachSimd<Type>(box, [&]<typename V>(auto const& point) {
             size_t const i = box.flatten(point);
             State<V> mean;
@@ -312,17 +347,21 @@ private:
                 clearPlasmaModes(grid, i, keep);
                 // For a single species the accepted modes remain untouched
                 // during RK stages and are copied from density on commit.
-                if (!mixture)
-                    return;
-                for (size_t offset = i; offset < field.higher.size(); offset += field.cells) {
-                    auto* plane = &field.higher[offset];
-                    cell_simd::store(plane, keep * cell_simd::load<V>(plane));
-                }
+                if (mixture)
+                    clearPartialModes(field, i, keep);
             }
         });
     }
 
-    void checkSpeciesEndpoint() {
+    using Speeds = std::array<Type, kDimensionCount>;
+
+    Speeds checkEndpointSpeeds(species::Field *partial = nullptr) requires(kHelmholtz) {
+        checkPlasmaStorage(interior, stageSpecies());
+        checkMeans(np1State_, &stageStates_.back(), partial);
+        return signalSpeeds(&np1State_, partial);
+    }
+
+    void checkSpeciesEndpoint(Speeds *next = nullptr) {
         if constexpr (kHelmholtz) {
             if (getOptions().hydro.localPlasma()) {
                 for (auto rho : np1State_.getDensity()[0])
@@ -330,7 +369,10 @@ private:
                         throw InvalidMean();
                 species_.trial.template limit<kDimensionCount, kModeCount, degree>(
                     species_.count, np1State_.getDensity());
-                checkPlasma(np1State_, interior, species_.trial);
+                if (next)
+                    *next = checkEndpointSpeeds(&species_.trial);
+                else
+                    checkPlasma(np1State_, interior, species_.trial);
             }
         }
     }

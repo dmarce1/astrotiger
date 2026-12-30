@@ -71,6 +71,23 @@
         int const width = width_;
         if (!mixedP3m()) acceleration_.resize((step ? 5 : 4) * counts_[0]);
 
+        if (field.wideGather()) [[unlikely]]
+            averageGasForce<true>(step);
+        else
+            averageGasForce<false>(step);
+        if (step && mixed_) {
+            fieldWork_.drift(field, width, length_, bodies_, [&](Vector const &x, double amount) {
+                auto const [p, i] = host(x);
+                acceleration_[4 * counts_[0] + offsets_[p] + i] += amount / cellVolume(p);
+            }, previous, pairPhi_);
+        }
+    }
+
+    template <bool wide>
+    void averageGasForce(bool step) {
+        auto const &field = *solver_;
+        int const width = width_;
+
         // Gather with the volume adjoint of deposition. The periodic
         // centered difference then imparts zero net force up to solve error.
         double const invVolume = 1. / (double(width) * width * width);
@@ -79,19 +96,17 @@
             int const n = mesh_.baseWidth() * amr::refinementPower(level);
             forEach(box, [&](auto x) {
                 size_t const cell = box.flatten(x);
-                Vector g{};
+                distributed::GasForce<wide> force;
                 double phi = 0, residualWork = 0;
                 overlaps(x, n, [&](int i, int j, int k, double volume) {
-                    auto const force = field.acceleration(i, j, k);
                     double const weight = volume * invVolume;
                     phi += weight * field.potential(i, j, k);
                     if (step && method_ == gravity::Method::multigrid) {
                         residualWork += weight * fieldWork_[(size_t(i) * width + j) * width + k];
                     }
-                    for (int d = 0; d < 3; ++d) {
-                        g[d] += weight * force[d];
-                    }
+                    force.add(field, i, j, k, weight);
                 });
+                auto const g = force.value();
                 auto const offset = offsets_[p] + cell;
                 acceleration_[3 * counts_[0] + offset] = phi;
                 if (step) {
@@ -102,10 +117,4 @@
                 }
             });
         });
-        if (step && mixed_) {
-            fieldWork_.drift(field, width, length_, bodies_, [&](Vector const &x, double amount) {
-                auto const [p, i] = host(x);
-                acceleration_[4 * counts_[0] + offsets_[p] + i] += amount / cellVolume(p);
-            }, previous, pairPhi_);
-        }
     }

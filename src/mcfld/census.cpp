@@ -112,10 +112,17 @@ void Radiation::classifySubcell(Grid& grid, Diagnostics* diagnostics, Grid const
     // Each remap reads only its own old reservoir. Save just the geometry.
     std::vector<DiffusionRegion> previous;
     if (!oldMesh) previous = grid.diffusionRegion;
-    for (size_t cell = 0; cell < grid.size(); ++cell) {
-        grid.diffusionRegion[cell] = reconstructDiffusionRegion(grid, config_, cell);
-        grid.diffusion[cell] =
-            static_cast<unsigned char>(grid.diffusionRegion[cell].fraction > 0.0);
+#ifdef OCTOII_MCFLD_CUDA
+    if (config_.cuda && grid.mesh)
+        reconstructDiffusionRegionsCuda(grid, config_);
+    else
+#endif
+    {
+        for (size_t cell = 0; cell < grid.size(); ++cell) {
+            grid.diffusionRegion[cell] = reconstructDiffusionRegion(grid, config_, cell);
+            grid.diffusion[cell] =
+                static_cast<unsigned char>(grid.diffusionRegion[cell].fraction > 0.0);
+        }
     }
     std::vector<Energy> converted(grid.size()), work(grid.size());
     std::vector<MomentumVector> momentum(grid.size());

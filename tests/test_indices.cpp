@@ -470,6 +470,56 @@ TEST(Matrix, InversePreservesWidelySeparatedColumnScales) {
     check(0x1p-700);
 }
 
+TEST(Matrix, LargerInversesKeepSmallAndLargeColumnsThroughElimination) {
+    auto const check = []<typename T>(T s) {
+        T const h = 1 / s;
+        // The first pivot would form h/s before the second one cancels h.
+        SquareMatrix<T, 3> const a{s, h, 0, 0, h, 0, 0, 0, 1};
+        SquareMatrix<T, 3> const inverse{h, -h, 0, 0, s, 0, 0, 0, 1};
+        auto copy = a;
+        std::feclearexcept(FE_ALL_EXCEPT);
+        EXPECT_EQ(matrixInverseAndDeterminant(copy), 1);
+        EXPECT_EQ(copy, inverse);
+        EXPECT_EQ(matrixInverse(a), inverse);
+        EXPECT_EQ(matrixInverse(matrixTranspose(a)), matrixTranspose(inverse));
+        EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID | FE_DIVBYZERO), 0);
+    };
+    check(0x1p100f);
+    check(0x1p-100f);
+    check(0x1p700);
+    check(0x1p-700);
+}
+
+TEST(Matrix, DensePivotUpdatesPreserveOppositeColumnScales) {
+    for (double const s : {0x1p-700, 0x1p700}) {
+        double const h = 1 / s;
+        SquareMatrix<double, 4> a{s, h, 0, 0, s, -h, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0};
+        SquareMatrix<double, 4> const expected{
+            h / 2, h / 2, 0, 0, s / 2, -s / 2, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0};
+        auto singular = a;
+        singular(1, 1) = h;
+        std::feclearexcept(FE_ALL_EXCEPT);
+        EXPECT_EQ(matrixInverseAndDeterminant(a), 2.);
+        EXPECT_EQ(a, expected);
+        EXPECT_THROW(matrixInverse(singular), std::domain_error);
+        EXPECT_EQ(matrixInverseAndDeterminant(singular), 0.);
+        EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID | FE_DIVBYZERO), 0);
+    }
+}
+
+TEST(Matrix, InverseAcrossSuccessivePivotRatios) {
+    for (double const s : {0x1p-300, 0x1p300}) {
+        double const h = 1 / s;
+        // The (0,2) entry passes through (h/s)^2 before division by h.
+        SquareMatrix<double, 3> a{s, h, 0., 0., s, h, 0., 0., h};
+        SquareMatrix<double, 3> const expected{h, -h * h * h, h * h * h, 0., h, -h, 0., 0., s};
+        std::feclearexcept(FE_ALL_EXCEPT);
+        EXPECT_EQ(matrixInverseAndDeterminant(a), s);
+        EXPECT_EQ(a, expected);
+        EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID | FE_DIVBYZERO), 0);
+    }
+}
+
 TEST(Matrix, InverseRetainsUnitDeterminantAfterCancellation) {
     // (n+1)(n-1) and n*n round to the same double.
     constexpr double n = 0x1p32;
@@ -687,6 +737,44 @@ TEST(Matrix, IntegralDiagonalHandlesLateZerosAndSignChanges) {
     EXPECT_THROW(matrixDeterminant(d), std::overflow_error);
     d(2, 2) = -1;
     EXPECT_EQ(matrixDeterminant(d), d(0, 0));
+}
+
+TEST(Matrix, LuKeepsFiniteUpdatesAcrossOverflowingProducts) {
+    auto const check = []<typename T>(T high) {
+        // 2 * high overflows, but both signed updates equal +/-high.
+        SquareMatrix<T, 2> const a{1, high, 2, high};
+        SquareMatrix<T, 2> const factors{1, high, 2, -high};
+        std::feclearexcept(FE_ALL_EXCEPT);
+        EXPECT_EQ(matrixLUDecompose(a), factors);
+        auto copy = factors;
+        matrixLURecompose(copy);
+        EXPECT_EQ(copy, a);
+        auto product = SquareMatrix<T, 2>::identity();
+        matrixLUMultiply(factors, product);
+        EXPECT_EQ(product, a);
+        EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID | FE_DIVBYZERO), 0);
+    };
+    check(0x1p127f);
+    check(0x1p1023);
+}
+
+TEST(Matrix, LuProductKeepsWideIntermediateColumns) {
+    constexpr double high = 0x1p1023;
+    SquareMatrix<double, 2> const lu{1, high, 2, -high};
+    // The second entry of U X overflows before multiplication by L
+    // cancels it. The other column is unaffected.
+    SquareMatrix<double, 2> x{-high, 1., 2., 0.};
+    std::feclearexcept(FE_ALL_EXCEPT);
+    matrixLUMultiply(lu, x);
+    EXPECT_EQ(x, (SquareMatrix<double, 2>{high, 1., 0., 2.}));
+    EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID | FE_DIVBYZERO), 0);
+}
+
+TEST(Matrix, LuRetainsTheZeroPivotOfRepeatedColumns) {
+    // (1/3) * 3 rounds to one. Unconditionally fusing the subtraction
+    // would leave a nonzero pivot in the second column.
+    SquareMatrix<double, 3> const a{3., 3., 0., 1., 1., 1., 0., 0., 1.};
+    EXPECT_THROW(matrixLUDecompose(a), std::domain_error);
 }
 
 TEST(Matrix, LuPreservesExactIntegralFactors) {

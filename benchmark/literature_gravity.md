@@ -125,7 +125,47 @@ step in `NAME_history.csv`. Disable both with `--output.enabled=false`.
   restored and a torque removes 1% of the inertial angular momentum per
   orbit as a logarithmic rate until 2.7 orbits. Inspect the imposed torque,
   work, escaping material, separation, orbital angular momentum and stellar
-  spins. The mass split uses the initial L1 plane fixed in the rotating
-  frame. At large excursions this is only a proxy for mass transfer. The
-  default short control checks initialization and evolution. A comparison
-  of merger histories requires a much finer mesh and a longer integration.
+  spins. The default short control checks initialization and evolution.
+  A comparison of merger histories requires a much finer mesh and a longer
+  integration.
+
+### Identifying the two stars
+
+The `synchronized_binary` diagnostic follows
+[Marcello, Shiber et al. (2021), §4.2.1, equations 55–61](https://arxiv.org/pdf/2101.08226#page=27).
+The initial L1 plane labels the gas by origin. A passive donor fraction
+travels with the accepted face mass fluxes using first-order upwinding.
+The accretor fraction is its complement. This keeps the two partial fluxes
+consistent with the gas flux, following the principle of
+[Plewa & Müller (1999)](https://arxiv.org/abs/astro-ph/9807241).
+The tracer reuses potential scratch space and can subcycle independently
+when a full transfer would produce a fraction outside [0, 1].
+
+On pass one, each cell contributes its full mass and inertial momentum
+to the star with a majority of the material. An equal mix seeds neither.
+Passes two through five each recompute the stellar regions using the
+previous centers and orbital frequency. For separation vector Δx and
+relative inertial velocity Δv, Ω = (Δx × Δv)ᶻ / |Δx|². Add Ω² times the
+displacement from the grid barycenter in the orbital plane to the
+gravitational acceleration. Project this effective acceleration on the
+outward unit vector from each stellar center. The more negative projection
+wins, with an inward tie going to the donor. Two nonnegative projections
+leave the cell outside both stars. A cell within one quarter of its star’s
+[Eggleton Roche-lobe radius](https://articles.adsabs.harvard.edu/pdf/1983ApJ...268..368E#page=1)
+always belongs to that star.
+
+The final profile records the fifth-pass `component` as 0 for neither,
+1 for the accretor and 2 for the donor. The history reports `omega_orb`
+and counts gas outside both stars separately. While the gas remains on the
+grid, it contributes to `mass` and `J_total` according to
+
+```text
+mass    = accretor_mass + donor_mass + outside_mass
+J_total = J_orb + spin_a + spin_d + J_outside
+```
+
+Only boundary crossings contribute to `mass_out` and `J_out`. If either
+component disappears or the two centers coincide, the diagnostic reports
+zero separation, zero stellar quantities and all remaining gas as outside.
+The separate movie flux check still integrates both fixed half-spaces
+at the initial L1 face.

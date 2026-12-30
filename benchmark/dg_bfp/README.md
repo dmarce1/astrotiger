@@ -1,6 +1,6 @@
 # Fused block floating point volume kernels
 
-This standalone experiment evaluates order 3 total-degree DG in two and three dimensions. It leaves OctoII's solver defaults unchanged. The BFP library is an optional Git submodule.
+This standalone experiment evaluates order 3 total-degree DG in two and three dimensions. It leaves OctoII's solver defaults unchanged. The benchmark links OctoII’s [header-only BFP library](../../bfp/README.md).
 
 ## Build and run
 
@@ -9,7 +9,6 @@ Use Linux with GCC 13 or newer, libstdc++ experimental SIMD, Boost.Multiprecisio
 From the OctoII root, after reserving a physical core and its sibling, set `cpu` to the logical CPU on which to run.
 
 ```sh
-git submodule update --init -- third_party/bfp
 export TMPDIR=/var/tmp
 build=$(mktemp -d /var/tmp/octoII_dg_bfp.XXXXXXXX)
 cmake -S benchmark/dg_bfp -B "$build" -DCMAKE_BUILD_TYPE=Release
@@ -34,8 +33,9 @@ Each cell supplies 6 modes in 2D or 10 in 3D. Gauss–Lobatto synthesis yields 1
 | optimized | BFP | Paired synthesis with unit-weight shortcuts and direct output writes |
 | guarded | BFP | Optimized plus a specialized square, verified synthesis shifts and mirrored projection |
 | specialized | BFP | Guarded with inline fixed shifts and equal-exponent projection |
+| streamed | BFP | Reused slices, deferred magnitude correction and paired flux projection |
 
-The last five paths use the same BFP coefficients, graded index maps and quadrature tables. All five use integer block multiplication for the square and exact exponent scaling for the factor 1/2. The flux assumes ordinary magnitudes for which the square and the subsequent exponent adjustment are representable. Fusion applies to each tensor contraction. There is still rounding between axes and at the flux.
+The last six paths use the same BFP coefficients, graded index maps and quadrature tables. All six use integer block multiplication for the square and exact exponent scaling for the factor 1/2. The flux assumes ordinary magnitudes for which the square and the subsequent exponent adjustment are representable. Fusion applies to each tensor contraction. There is still rounding between axes and at the flux.
 
 The synthetic field has a smooth mean of order one and smaller higher modes. It repeats after 4,096 cells. RMS and peak errors use every stored output coefficient of the 4,096-cell case against a long-double DG evaluation of the original binary64 inputs. These errors describe a single kernel invocation. The experiment does not establish accumulated solution error, shock behavior or stability.
 
@@ -72,16 +72,44 @@ The implementation widens before summing or takes pairs of products to accommoda
 
 These optimizations combine the even–odd and scale prediction ideas cited above with fixed-point accumulation. We found no direct precedent for these four quantized DG rows.
 
+## Streamed kernels
+
+The streamed method keeps the specialized method as its baseline. It uses three changes together.
+
+* **Stream one line.** Expand the final axis into four nodal blocks, round each square and project immediately. Contract the next axis after all four children return. A child reads its entire modal input before writing its shorter result into the same slice. Scratch is initialized once per field traversal and reused across 32-cell groups. The 3D nodal buffer shrinks from 64 to four blocks (8,448 to 528 bytes). The complete 3D slice storage including the two outer axes is (6 + 3 + 1) × 4 × 132 = 5,280 bytes. This excludes function frames, inputs and outputs.
+* **Bound the peak.** Let h be the signed high word after carry and let A = max |h|. For a negative value with a nonzero fraction, the floored magnitude is |h| − 1. Thus the exact floored peak lies between A − 1 and A. A strict lower test T(s−1) < A and the usual A < T(s) certify the shift before correcting any negative lane. Otherwise compute the corrected peak. Both paths keep the fractional bits for nearest-even rounding.
+* **Project both rows.** The rounded flux is nonnegative. With equal exponents, each pair sum fits an unsigned 32-bit integer and each difference fits a signed 32-bit integer. Share the four input loads and exponent checks, then use widening products and the two analysis formulas above. The even row preserves the low two bits of the outer product. Its peak needs no sign correction. Each output rounds independently. Unequal exponents use the mirrored projection.
+
+These changes build on the DG symmetry and normalization work cited above. We found no direct precedent for this exact signed threshold check or joint integer flux projection.
+
 ## How rounding is checked
 
 Each row has at most four terms. The AVX-512 kernel forms signed 32-by-32-bit products. It sets the high chunk's least significant bit one position above the largest product exponent. The extra bit leaves room for four products without overflowing a signed 64-bit lane. The low chunk retains the next 32 bits. With at most 31 bits of exponent spread every product is represented exactly. Its shifted high part uses floor division, so its low part is always nonnegative, including for negative products. The four low parts need at most 34 bits in total. Each lane propagates their carry once.
 
 When the high part still needs a right shift after cancellation, the kernel uses the peak integer magnitude to select the output exponent. A nonzero low remainder distinguishes an exact tie from a value above it. For larger exponent gaps, severe cancellation and exponent limits, the exact path aligns all products to the least significant bit using arbitrary-precision integers. Both paths round once to nearest with ties to even.
 
-The tests cover hand-derived cases, 960 seeded original dots, 1,280 seeded pairs of mirrored rows, 320 seeded direct projections, 1,280 seeded specialized projections and 512 seeded squares. Additional cases cover shift and square thresholds, the half tie, mixed matched and unmatched pairs, cancellation and exponent boundaries. They verify scalar contraction order against OctoII and compare every output mantissa and exponent of all fused methods with the exact path.
+The tests cover hand-derived cases, 960 seeded original dots, 1,280 seeded pairs of mirrored rows, 320 seeded direct projections, 1,280 seeded specialized projections and 512 seeded squares. Additional cases cover shift and square thresholds, the half tie, mixed matched and unmatched pairs, cancellation and exponent boundaries. Streamed tests add 320 seeded pairs of flux rows, 64 in-place volumes with reused scratch and signed threshold cases with fractional remainders. They verify scalar contraction order against OctoII and compare every output mantissa and exponent of all fused methods with the exact path.
 
 [Kohl, McCormick and Tamstorf](https://arxiv.org/abs/2307.00124) study BFP matrix-vector products with controlled intermediate precision. [De Dinechin et al., section 4.3](https://www.cl.cam.ac.uk/research/srg/han/ACS-P35/readinglist/when-floating-point-is-better-on-fpga-DINECHIN-2007.pdf#page=8) discuss exact accumulation of products. [Neal](https://arxiv.org/abs/1505.05571) uses overlapping integer chunks to defer carries. These short DG rows typically need only two chunks per SIMD lane.
 
+## Paired double unpacking
+
+The separate storage comparison ports [BFP's two-block loop](../../bfp/bench/cpu_field.hpp) to the DG volume kernel. The imported headers from 98a5e133 are identical to those at 87bab9f3. [The upstream results](../../bfp/docs/unpack/README.md) measure conversion alone. Unrolling can expose independent memory operations and increase register pressure, as described in [MIT-LCS-TR-938](https://publications.csail.mit.edu/lcs/pubs/pdf/MIT-LCS-TR-938.pdf#page=2). Here both timings include unpacking, native double SIMD, and output packing.
+
+The original `storage` control unpacks one block per mode. The `storage_pair` path reads two adjacent blocks of the same mode into separate halves of a 64-double row. Each load uses the stored exponent of that block. The second block reuses the output scratch only after the first is packed. A final unpaired block uses the one-block code. Decoded input scratch grows from 1,536 to 3,072 bytes in 2D and from 2,560 to 5,120 bytes in 3D. Output scratch is unchanged. The integer methods and the default nine-method timing run are unchanged.
+
+After building as above, run the focused comparison on a reserved core.
+
+```sh
+taskset -c "$cpu" "$build/dg_bfp" --check-storage
+for run in 1 2 3; do
+    taskset -c "$cpu" "$build/dg_bfp" --time-storage > "$build/storage$run.csv"
+done
+python3 benchmark/dg_bfp/summarize_storage.py "$build"/storage[123].csv
+```
+
+The storage test compares every output mantissa and exponent for 0, 1, 2, 3, 4, 5, 7, 31, 127, 128, 129 and 2,048 blocks. It repeats the check with alternating signs, widely separated exponents and zero blocks. The unit of a tail is a complete 32-cell block. The benchmark runs both methods on the same arrays and alternates which runs first each round. Each sample uses the warm-up and batch protocol below. The 32- and 96-cell cases exercise the tail alone and after a pair. Each pass includes 36 pairs at 4,096 cells and 24 at every other size. The summary pools samples across the supplied files. A positive change_pct means the paired version took more time. The paired median change uses the individual same-round ratios.
+
 ## Timing protocol
 
-All inputs start resident in the method's storage format. Each measured invocation includes reading those inputs and writing the final outputs. Initial field construction, accuracy checks and warm-ups are excluded. The storage method pays for both conversions inside the kernel. Timings rotate method order, reversing every eight rounds, with at least 3 ms of warm-up before each sample. The timed batch repeats the same number of invocations as that warm-up. This reduces the sensitivity of short samples to the preceding method's [AVX frequency state](https://arxiv.org/abs/1901.04982). There are 32 rounds at 4,096 cells and 16 at both 64 and 65,536 cells. The summary reports median nanoseconds per field per cell, quartiles and ratios of medians. The time_over_fused, time_over_optimized and time_over_guarded columns divide each median by the corresponding baseline. Values below one indicate a faster method.
+All inputs start resident in the method's storage format. Each measured invocation includes reading those inputs and writing the final outputs. Initial field construction, accuracy checks and warm-ups are excluded. The storage method pays for both conversions inside the kernel. Timings rotate method order, reversing every nine rounds, with at least 3 ms of warm-up before each sample. The timed batch repeats the same number of invocations as that warm-up. This reduces the sensitivity of short samples to the preceding method's [AVX frequency state](https://arxiv.org/abs/1901.04982). There are 36 rounds at 4,096 cells and 18 at both 64 and 65,536 cells. The summary reports median nanoseconds per field per cell, quartiles and ratios of medians. The time_over_fused, time_over_optimized, time_over_guarded and time_over_specialized columns divide each median by the corresponding baseline. Values below one indicate a faster method.

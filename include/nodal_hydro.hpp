@@ -739,7 +739,10 @@ private:
                 checkState(fe);
                 auto &result = stage_[j];
                 result = beta == 1 ? fe : state_[j] + beta * (fe - state_[j]);
-                checkState(result);
+#ifdef NDEBUG
+                if (beta != 1) // Otherwise this is the checked forward Euler state.
+#endif
+                    checkState(result);
                 trial.minDensity = std::min(trial.minDensity, result.getDensity());
                 trial.minTau = std::min(trial.minTau, result.getTau());
                 trial.minPressure = std::min(trial.minPressure,

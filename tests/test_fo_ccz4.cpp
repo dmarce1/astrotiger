@@ -63,6 +63,86 @@ TEST(FoCcz4, DampingAndSignalSpeeds) {
     EXPECT_THROW(p.validate(), std::invalid_argument);
 }
 
+TEST(FoCcz4, ExtremeGeometryCurvature) {
+    // (12e-g) with K=3t and diagonal shear (2,-1,-1)t. Both terms
+    // in 2K^2/3 - A_ij A^ij exceed double, but cancel exactly.
+    constexpr double t = 0x1p512;
+    auto u = minkowski();
+    u[logAlpha] = std::log(1. / 16);
+    u[K] = 3 * t;
+    u[at(0, 0)] = 2 * t;
+    u[at(1, 1)] = u[at(2, 2)] = -t;
+    double const v = (std::exp(u[logAlpha]) * t) * t;
+    auto const r = rhs(u, {});
+    EXPECT_DOUBLE_EQ(r[K], 9 * v);
+    EXPECT_EQ(r[theta], 0.);
+    EXPECT_DOUBLE_EQ(r[at(0, 0)], -2 * v);
+    EXPECT_DOUBLE_EQ(r[at(1, 1)], -5 * v);
+    EXPECT_DOUBLE_EQ(r[at(2, 2)], -5 * v);
+    EXPECT_DOUBLE_EQ(r[logAlpha], -3 * (v / t));
+    EXPECT_DOUBLE_EQ(r[logPhi], v / t);
+    EXPECT_DOUBLE_EQ(r[metric(0, 0)], -4 * (v / t));
+}
+
+TEST(FoCcz4, ExtremeGeometrySmallLapse) {
+    auto u = minkowski();
+    u[logAlpha] = std::log(0x1p-192);
+    u[K] = 0x1p600;
+    u[theta] = 0x1p598;
+    Parameters p;
+    p.k0 = -0x1p599;
+    p.k1 = 0x1p598;
+    double const a = std::exp(u[logAlpha]);
+    double const v = (a * u[K]) * u[K];
+    auto const r = rhs(u, {}, p);
+    EXPECT_DOUBLE_EQ(r[logAlpha], -a * u[K]);
+    EXPECT_DOUBLE_EQ(r[K], (5. / 16) * v);
+    EXPECT_NEAR(r[theta] / v, -1. / 24, 1.e-15);
+}
+
+TEST(FoCcz4, ExtremeGeometryShift) {
+    // The two unrepresentable products in each entry of B^2 cancel.
+    constexpr double t = 0x1p512;
+    auto u = minkowski();
+    u[B(0, 0)] = u[B(0, 1)] = t;
+    u[B(1, 0)] = u[B(1, 1)] = -t;
+    u[beta] = 0.5;
+    u[driver] = t;
+    Parameters p;
+    p.frozenShift = false;
+    p.f = 0.5;
+    p.eta = t / 4;
+    State expected{};
+    expected[metric(0, 0)] = 2 * t;
+    expected[metric(1, 1)] = -2 * t;
+    expected[beta] = t;
+    expected[beta + 1] = t / 2;
+    expected[driver] = -0x1p1022;
+    EXPECT_EQ(rhs(u, {}, p), expected);
+}
+
+TEST(FoCcz4, ExtremeGeometryDerivatives) {
+    // For d_x P_x = d, Ricci = diag(2,1,1)d. Exercise the derivative
+    // trigger alone before cancelling R against the shear norm.
+    auto u = minkowski();
+    u[logAlpha] = std::log(1. / 8);
+    Gradient du{};
+    du[0][P] = 0x1p1023;
+    double const v = std::exp(u[logAlpha]) * du[0][P];
+    auto const r = rhs(u, du);
+    EXPECT_DOUBLE_EQ(r[K], 4 * v);
+    EXPECT_DOUBLE_EQ(r[theta], 2 * v);
+    EXPECT_NEAR(r[at(0, 0)] / v, 2. / 3, 1.e-15);
+    auto const face = normalProduct(u, du[0], 0);
+    for (std::size_t i = 0; i < r.size(); ++i) {
+        EXPECT_EQ(face[i], -r[i]) << i;
+    }
+    u[at(0, 0)] = 0x1p512;
+    u[at(1, 1)] = -0x1p512;
+    EXPECT_EQ(rhs(u, du)[theta], 0.);
+    EXPECT_EQ(constraints(u, du).hamiltonian, 0.);
+}
+
 TEST(FoCcz4, OrderingModesAndTraceGradient) {
     Parameters p;
     p.frozenShift = false;
@@ -84,6 +164,106 @@ TEST(FoCcz4, OrderingModesAndTraceGradient) {
     EXPECT_DOUBLE_EQ(t[D(0, 1, 1)], -2);
     EXPECT_DOUBLE_EQ(t[D(0, 2, 2)], 1);
     EXPECT_DOUBLE_EQ(rhs(minkowski(), du)[D(0, 0, 0)], 1);
+}
+
+TEST(FoCcz4, ExtremeFaceShiftSpeed) {
+    Parameters p;
+    p.frozenShift = false;
+    p.f = 0x1p1023;
+    auto const left = minkowski();
+    auto right = left;
+    right[driver] = 2;
+    // Both 4f/3 and f times the jump exceed double. The characteristic
+    // speed and the two half contributions in the B equation are finite.
+    double const speed = 2 * std::sqrt(p.f / 3);
+    EXPECT_DOUBLE_EQ(maxSpeed(left, 0, p), speed);
+    auto const face = fluctuations(left, right, 0, p);
+    EXPECT_EQ(face.left[B(0, 0)], -p.f);
+    EXPECT_EQ(face.right[B(0, 0)], -p.f);
+    EXPECT_DOUBLE_EQ(face.left[driver], -speed);
+    EXPECT_DOUBLE_EQ(face.right[driver], speed);
+}
+
+TEST(FoCcz4, ExtremeFaceLapseAndCleaning) {
+    auto u = minkowski();
+    Parameters p;
+    p.harmonic = false;
+    // 2 alpha overflows before the gauge speed is multiplied by phi.
+    u[logAlpha] = 709.5;
+    u[logPhi] = -u[logAlpha];
+    EXPECT_DOUBLE_EQ(maxSpeed(u, 0, p), 1.);
+    EXPECT_EQ(fluctuations(u, u, 0, p).left, State{});
+
+    // The inverse metric factor 1/4 brings the cleaning speed back
+    // into range. e^2 cannot be evaluated in double even for zero R.
+    u = minkowski();
+    u[metric(0, 0)] = u[metric(1, 1)] = u[metric(2, 2)] = 16;
+    u[logAlpha] = std::log(4.);
+    p.e = 0x1p1023;
+    State jump{};
+    jump[A] = 1;
+    EXPECT_DOUBLE_EQ(maxSpeed(u, 0, p), p.e);
+    EXPECT_EQ(normalProduct(u, jump, 0, p)[theta], 0.);
+    auto v = u;
+    v[A] = 1;
+    auto const face = fluctuations(u, v, 0, p);
+    EXPECT_EQ(face.left[theta], 0.);
+    EXPECT_DOUBLE_EQ(face.left[A], -p.e / 2);
+    EXPECT_DOUBLE_EQ(face.right[A], p.e / 2);
+}
+
+TEST(FoCcz4, ExtremeFaceMovingDriver) {
+    constexpr double t = 0x1p1023;
+    Parameters p;
+    p.frozenShift = false;
+    p.f = 0.25;
+    for (int d = 0; d < 3; ++d) {
+        auto l = minkowski(), r = l;
+        l[beta + d] = r[beta + d] = 0.25;
+        l[driver] = -t;
+        r[driver] = t;
+        for (bool advect : {false, true}) {
+            p.advectShift = advect;
+            auto const face = fluctuations(l, r, d, p);
+            EXPECT_EQ(face.left[driver], (advect ? -1.5 : -1.25) * t);
+            EXPECT_EQ(face.right[driver], (advect ? 1. : 1.25) * t);
+            EXPECT_EQ(face.left[B(d, 0)], -t / 4);
+            EXPECT_EQ(face.right[B(d, 0)], -t / 4);
+            auto const reverse = fluctuations(r, l, d, p);
+            for (std::size_t i = 0; i < l.size(); ++i) {
+                EXPECT_EQ(face.left[i], -reverse.left[i]);
+                EXPECT_EQ(face.right[i], -reverse.right[i]);
+            }
+        }
+        // A finite, equal shift must survive midpoint formation. Here
+        // advection cancels viscosity exactly on one side.
+        l[beta + d] = r[beta + d] = t;
+        l[driver] = 0;
+        r[driver] = 1.5;
+        auto const face = fluctuations(l, r, d, p);
+        EXPECT_EQ(face.left[driver], -1.5 * t);
+        EXPECT_EQ(face.right[driver], 0.);
+        EXPECT_EQ(face.left[B(d, 0)], -3. / 16);
+    }
+}
+
+TEST(FoCcz4, ExtremeFaceViscosity) {
+    constexpr double t = 0x1p1023;
+    auto l = minkowski(), r = l;
+    l[beta + 1] = -t;
+    r[beta + 1] = t;
+    // The transverse shift has no principal column, and a frozen
+    // driver must stay fixed for either choice of numerical viscosity.
+    l[driver] = -t;
+    r[driver] = t;
+    auto const hllem = fluctuations(l, r, 0);
+    EXPECT_EQ(hllem.left, State{});
+    EXPECT_EQ(hllem.right, State{});
+    auto const rusanov = fluctuations(l, r, 0, {}, Viscosity::rusanov);
+    EXPECT_EQ(rusanov.left[beta + 1], -t);
+    EXPECT_EQ(rusanov.right[beta + 1], t);
+    EXPECT_EQ(rusanov.left[driver], 0.);
+    EXPECT_EQ(rusanov.right[driver], 0.);
 }
 
 TEST(FoCcz4, PrincipalPartAndPathFluctuations) {

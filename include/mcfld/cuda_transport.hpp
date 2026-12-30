@@ -32,10 +32,13 @@ struct CudaTransportResult {
     std::size_t interfaceAnalogTailConversions = 0;
 };
 
+void reconstructDiffusionRegionsCuda(Grid &grid, Config const &config);
+
 // Compact survivors in original census order only after a successful replay.
 CudaTransportResult transportCuda(Grid const& grid, Config const& config,
     std::vector<Packet>& packets, std::vector<double> const& fleck,
-    std::vector<VelocityVector> const& frameVelocity, Time dt);
+    std::vector<VelocityVector> const& frameVelocity, Time dt,
+    DiffusionFaces const* faces = nullptr);
 #endif
 
 // Keep Boost.Units and the AMR host types out of the CUDA translation unit.
@@ -52,6 +55,34 @@ namespace cuda_detail {
     struct Material {
         double absorption, scattering, velocity[3], gamma, fleck;
         bool diffusion;
+        int plane = -1;    // Uses the padding following the diffusion flag.
+    };
+
+    struct Plane {
+        double normal[3], offset;
+        unsigned char axes[3];
+    };
+
+    struct Point {
+        double x[3];
+    };
+
+    struct Entry {
+        double normal[3], probability;
+        int source, face, begin, end;
+    };
+
+    // Only partial leaves need planes. Store only uncoupled apertures
+    // reachable from owned streaming cells, in target order.
+    struct CutData {
+        std::vector<Plane> planes;
+        std::vector<int> offsets;
+        std::vector<Entry> entries;
+        std::vector<Point> vertices;
+    };
+
+    struct Reference {
+        double energy, direction[3];
     };
 
     struct Slopes {
@@ -81,6 +112,8 @@ namespace cuda_detail {
         double lower[3], width[3], length, lightSpeed, dt;
         bool periodic, outflow;
         int owned;    // The remaining entries are read-only face neighbors.
+        bool subcell = false;
+        double tail = 0.;
     };
 
     struct Tally {
@@ -89,7 +122,7 @@ namespace cuda_detail {
 
     struct Summary {
         double escaped, converted;
-        unsigned long long crossings;
+        unsigned long long crossings, underflows, encounters, conversions;
     };
 
     // Geometry lives for a mesh generation. The first batch of each replay
@@ -99,7 +132,20 @@ namespace cuda_detail {
         std::vector<int> const& fine);
     Summary transport(Patch& patch, double dt, std::vector<Ray>& rays,
         std::vector<Material> const& cells, std::vector<Slopes> const& slopes,
-        std::vector<Tally>& tallies);
+        std::vector<Tally>& tallies, CutData const* cuts = nullptr,
+        std::vector<Reference> const& references = {});
 
 }    // namespace cuda_detail
+
+#ifndef __CUDACC__
+namespace flight {
+    struct Result;
+    struct Batch;
+
+    Result runCutCuda(std::shared_ptr<cuda_detail::Patch>& patch, Batch& job,
+        Grid const& grid, Config const& config, DiffusionFaces const& faces,
+        std::vector<double> const& fleck, std::vector<VelocityVector> const& frame,
+        std::size_t owned);
+}    // namespace flight
+#endif
 }    // namespace mcfld

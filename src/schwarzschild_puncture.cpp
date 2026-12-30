@@ -570,9 +570,11 @@ Diagnostics measure(Mesh &mesh, Fields const &in, Parameters const &p) {
     double volume = 0;
     spatial<false>(mesh, in, p, {}, [&](Element const &e, Node const &point, std::size_t at,
                                   Gradient const &du, State const &, State const &u, Wormhole const &) {
+#ifndef NDEBUG
         if (!std::all_of(u.begin(), u.end(), [](double f) { return std::isfinite(f); })) {
             throw std::domain_error("Nonfinite FO-CCZ4 puncture state");
         }
+#endif
         a.minLapse = std::min(a.minLapse, std::exp(u[logAlpha]));
         a.minPhi = std::min(a.minPhi, std::exp(u[logPhi]));
         a.maxShift = std::max(a.maxShift, square(u[beta]) + square(u[beta + 1]) + square(u[beta + 2]));
@@ -603,8 +605,12 @@ Diagnostics measure(Mesh &mesh, Fields const &in, Parameters const &p) {
     a.hamiltonian = std::sqrt(a.hamiltonian / volume);
     a.momentum = std::sqrt(a.momentum / volume);
     a.reduction = std::sqrt(a.reduction / volume);
-    if (!(a.minLapse > 0 && a.minPhi > 0 && std::isfinite(a.minLapse + a.minPhi)
-            && std::isfinite(a.hamiltonian + a.momentum + a.reduction + a.maxShift + a.maxK + a.maxTheta))) {
+    if (
+#ifndef NDEBUG
+        !std::isfinite(a.minLapse + a.minPhi) ||
+        !std::isfinite(a.hamiltonian + a.momentum + a.reduction + a.maxShift + a.maxK + a.maxTheta) ||
+#endif
+        !(a.minLapse > 0 && a.minPhi > 0)) {
         throw std::runtime_error("Invalid moving-puncture diagnostics");
     }
     return a;
@@ -728,9 +734,11 @@ Result evolve(int cells, double finalTime, double length, double cfl, std::ostre
             origin[d] = std::fma(dt / 6, v1[d] + v2[d] + 4 * v3[d], origin[d]);
             r2 = std::fma(origin[d], origin[d], r2);
         }
+#ifndef NDEBUG
         if (!std::isfinite(r2)) {
             throw std::runtime_error("Invalid Schwarzschild puncture position");
         }
+#endif
         result.maxDisplacement = std::max(result.maxDisplacement, std::sqrt(r2));
         result.time += dt;
         ++result.steps;

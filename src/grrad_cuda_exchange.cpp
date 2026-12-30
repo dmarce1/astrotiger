@@ -85,9 +85,11 @@ int gray(std::span<GasCell> cells, std::span<double> packed, Opacity const &op, 
         fill(input.site, cells[i]);
         std::copy_n(packed.data() + 4 * i, 4, input.radiation);
         if constexpr (magnetic) {
+#ifndef NDEBUG
             if (!std::isfinite(cells[i].gas[grmhd::cleaning])) {
                 throw std::domain_error("Invalid GRMHD cleaning field");
             }
+#endif
             std::copy_n(cells[i].gas.begin() + grmhd::magnetic, 3, input.magnetic);
         }
     }

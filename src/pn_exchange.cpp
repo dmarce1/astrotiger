@@ -84,11 +84,15 @@ static void solveStage(std::span<double const> u, std::span<double> rate,
     double diagonalDt, double clight_rsla, std::span<double> stage, std::array<double, 4>* material) {
     if (u.empty() || u.size() != rate.size() || (u.size() == 1 && gas[0] != 0) ||
         gas[1] != 0 || gas[2] != 0 ||
-        !(rho > 0 && std::isfinite(rho) && mu > 0 && std::isfinite(mu) && gamma > 1 &&
-            std::isfinite(gamma) && diagonalDt >= 0 && std::isfinite(diagonalDt) &&
-            clight_rsla >= 1 && std::isfinite(clight_rsla) && opacity.kappa >= 0 &&
-            std::isfinite(opacity.kappa) && opacity.chi >= opacity.scattering &&
-            std::isfinite(opacity.chi) && opacity.scattering >= 0 && !opacity.marshak)) {
+        !(rho > 0 && mu > 0 && gamma > 1 && diagonalDt >= 0 && clight_rsla >= 1 &&
+            opacity.kappa >= 0 && opacity.chi >= opacity.scattering &&
+            opacity.scattering >= 0 && !opacity.marshak
+#ifndef NDEBUG
+            && std::isfinite(rho) && std::isfinite(mu) && std::isfinite(gamma) &&
+            std::isfinite(diagonalDt) && std::isfinite(clight_rsla) &&
+            std::isfinite(opacity.kappa) && std::isfinite(opacity.chi)
+#endif
+            )) {
         throw std::invalid_argument("Invalid slab P_N material parameters");
     }
     if (opacity.kappa == 0 && opacity.chi == 0) {
@@ -99,8 +103,12 @@ static void solveStage(std::span<double const> u, std::span<double> rate,
     double const gasUnit = rho * c.c * c.c, unit = gasUnit / clight_rsla;
     double const b0 = gas[0] / (rho * c.c);
     double const heat0 = gas[3] / gasUnit - .5 * b0 * b0;
-    if (!(heat0 > 0 && std::abs(b0) < 1 && std::isfinite(heat0) && unit > 0) ||
-        !std::all_of(u.begin(), u.end(), [](double x) { return std::isfinite(x); })) {
+    if (!(heat0 > 0 && std::abs(b0) < 1 && unit > 0)
+#ifndef NDEBUG
+        || !std::isfinite(heat0) ||
+        !std::all_of(u.begin(), u.end(), [](double x) { return std::isfinite(x); })
+#endif
+    ) {
         throw std::domain_error("Invalid initial slab material");
     }
     // As in M2 exchange, the coefficient alone can exceed the double

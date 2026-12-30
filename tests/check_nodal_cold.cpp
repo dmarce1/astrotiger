@@ -16,6 +16,7 @@
 #include <hpx/hpx_init.hpp>
 
 #include "amr_collectives.hpp"
+#include "amr_partition.hpp"
 #include "nodal_amr_io.hpp"
 #include "nodal_evolve.hpp"
 #include "nodal_run.hpp"
@@ -58,6 +59,69 @@ std::string file(fs::path const &folder, int cycle) {
 bool sameLayout(dg::Mesh const &a, dg::Mesh const &b) {
     return std::equal(a.layout.begin(), a.layout.end(), b.layout.begin(), b.layout.end(),
         [](auto const &p, auto const &q) { return p.level == q.level && p.box == q.box; });
+}
+
+// The reader runs before the HPX owner split. Put the one malformed
+// node on a patch that would be sent to the other locality.
+void checkRestartPressure(dg::Mesh &mesh, checkpoint::Step saved, problems::Run const &run,
+    fs::path const &dir) {
+    using IO = nodal::EulerIO;
+    auto const &a = getOptions().amr;
+    auto const sites = amr::distributed::sites();
+    auto const owners = amr::distributed::partition<2>(mesh.layout, a.levels, sites, a.subcycle);
+    auto const patch = std::find(owners.begin(), owners.end(), sites - 1);
+    require(patch != owners.end(), "Missing test owner");
+    auto const cell = mesh.offset[patch - owners.begin()];
+
+    // The same large tracer must load when pressure comes from energy.
+    // Also keep a large but representable active fallback. At low density
+    // the power can fit even when the squared sound speed overflows.
+    dg::Gas const inactive(std::array{1., 0., 1., 1., 1.e200});
+    dg::Gas const active(std::array{1., 0., 1., 0.5001, 1.e180});
+    dg::Gas const overflow(std::array{1., 0., 1., 0.5001, 1.e200});
+    dg::Gas const dilute(std::array{1.e-10, 0., 1.e-20, 0.5001, 1.e180});
+    auto const check = [](bool reject, auto &&load) {
+        try {
+            load();
+        } catch (std::runtime_error const &e) {
+            if (!reject || std::string(e.what()) != "Invalid nodal checkpoint tracer pressure") throw;
+            return;
+        }
+        require(!reject, "Accepted overflowing nodal tracer pressure");
+    };
+
+    auto const path = (dir / "pressure.h5").string();
+    problems::Run input{"sod", run.finalTime, width, 4, false, 0, path, 1};
+    auto const adaptive = [&](dg::Gas const &u, bool reject) {
+        mesh.state[cell].back() = u;
+        dg::write(mesh, input, path, saved);
+        checkpoint::Step at{};
+        check(reject, [&] {
+            auto const restored = dg::restore(input, at);
+            require(restored.state[cell].back() == u, "Changed AMR checkpoint tracer");
+        });
+        if (reject) require(at.cycle == 0 && at.time == 0., "Failed restore advanced clock");
+    };
+    adaptive(overflow, true);
+    adaptive(dilute, true);
+    adaptive(inactive, false);
+    adaptive(active, false);
+
+    if (sites != 1) return;
+    input.width = 4;
+    IO::Grid grid(input.width);
+    dg::Gas const initial(std::array{0., 0., 1., 1., 1.});
+    auto const uniform = [&](dg::Gas const &u, bool reject) {
+        grid.initialize([&](auto const &, auto i) { return i == 0 ? u : initial; });
+        IO::transfer<true>(grid, input, path, saved);
+        grid.initialize([&](auto const &, auto) { return initial; });
+        check(reject, [&] { IO::transfer<false>(grid, input, path); });
+        require(grid.state().front() == (reject ? initial : u), "Changed uniform checkpoint state");
+    };
+    uniform(overflow, true);
+    uniform(dilute, true);
+    uniform(inactive, false);
+    uniform(active, false);
 }
 
 struct Audit {
@@ -122,6 +186,11 @@ void verify(problems::Run const &run, Subcells policy, fs::path const &dir, fs::
         require(rejected, "Accepted incompatible restart method");
         read(run.restart, current, policy);
         require(current.cycle == split && current.time < run.finalTime, "Invalid restart point");
+    }
+    if (!cycle && run.integrator == "rk" && policy == Subcells::llf) {
+        checkpoint::Step saved{};
+        auto mesh = read(file(dir, split), saved, policy);
+        checkRestartPressure(mesh, saved, run, dir);
     }
     Audit audit;
     while (current.time < run.finalTime) {

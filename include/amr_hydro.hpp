@@ -190,6 +190,16 @@ public:
     // Return the elapsed time between synchronized states. Counts exclude retries.
     double advance(double time, double finalTime,
         TimeStepping stepping = TimeStepping::synchronized, Kick const &kick = {});
+
+    // Only consecutive unmodified states may consume the previous endpoint
+    // speeds. Reset on regrid or after external state or EOS changes.
+    auto hydroStepper(TimeStepping stepping) & requires(isHelmholtz) {
+        return [this, stepping, ready = false](double time, double stop, bool reset = false) mutable {
+            if (reset)
+                ready = false;
+            return advanceImpl(time, stop, stepping, {}, &ready);
+        };
+    }
     // For a recorded step, report transfers positive from left to right
     // in each cell's density units. Interior patches can run concurrently.
     // A shared face appears on both owners with a compact remote index.
@@ -313,7 +323,9 @@ private:
     void install(Layout const& layout, Exchange&& plan, std::span<Fields> fields = {},
         std::span<species::Block> remapped = {});
     void recordMass(Interface const& face, double mass);
-    void advectSpecies(bool retainMass);
+    double advanceImpl(double time, double finalTime, TimeStepping stepping,
+        Kick const &kick, bool *carry);
+    void advectSpecies(bool retainMass, bool saveSpeeds);
     Modes sample(int level, Point point, Moments* removed, Donor const *remote = nullptr) const;
     using Partial = std::array<double, Grid::kModeVolume>;
     Partial sampleSpecies(int level, Point point, int s, Donor const *remote = nullptr) const;
@@ -357,7 +369,7 @@ private:
     void checkFrame() const;
     Options::Grid::Omega solverOmega(double a) const;
     void attempt(double dt, int coarsest, int finest, cosmology::State startScale,
-        bool distributedGpu, bool retainMass, bool replayCpu);
+        bool distributedGpu, bool retainMass, bool replayCpu, bool saveSpeeds);
 
     int width_;
     int levels_;

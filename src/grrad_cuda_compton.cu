@@ -82,7 +82,11 @@ __global__ void start(Model m, Zone *zones, int count, Local *local, double *pho
     a.rays = rays + i * m.m;
     a.nodes = nodes + i * m.m * m.n;
     a.particles = particles + i * 96;
-    if (!(a.local->lapse > 0 && isfinite(a.local->lapse))) {
+    if (
+#ifndef NDEBUG
+        !isfinite(a.local->lapse) ||
+#endif
+        !(a.local->lapse > 0)) {
         return;
     }
     a.dt = dt * a.local->lapse;
@@ -352,9 +356,11 @@ __device__ int advance(Model const &m, Zone &a, int it) {
         } else if (a.state[f] != a.initial[f]) {
             a.answer[f] = a.state[f] * a.unit;
         }
+#ifndef NDEBUG
         if (!isfinite(a.answer[f])) {
             return -6;
         }
+#endif
     }
     for (int k = 0; k < m.bins; ++k) {
         a.abundance[k] = !m.rate ? a.trial[k] : thin ? a.pairRates[k] * m.c :

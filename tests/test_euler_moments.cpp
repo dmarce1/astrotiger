@@ -1,6 +1,9 @@
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <experimental/simd>
 #include <stdexcept>
 #include <valarray>
 
@@ -10,6 +13,7 @@
 #include "amr_hydro.hpp"
 #include "euler_moments.hpp"
 #include "hydro_problems.hpp"
+#include "simd.hpp"
 
 namespace {
 
@@ -119,6 +123,51 @@ void checkUniform() {
     EXPECT_NEAR(shifted.first[0] - slab.first[0], displacement, 1.e-12);
     EXPECT_NEAR(shifted.first[1], slab.first[1], 1.e-12);
     EXPECT_NEAR(shifted.angular[0] - slab.angular[0], .25 * displacement, 1.e-12);
+}
+
+TEST(EulerMoments, ReductionsFollowCellOrderAcrossPackWidths) {
+    using Table = DgModeTable<double, 2, 2, Degree::total>;
+    using Repair = euler::Moments<double, 2, Table>;
+    // The first 24 cells reproduce the first density-slope discrepancy in
+    // r=2 Sod. The remainder gives different scalar tails at widths 4 and 8.
+    std::array<double, 29> loss;
+    loss.fill(-0x1.306a313b7c11ap-15);
+    for (std::size_t i = 24; i < loss.size(); ++i)
+        loss[i] *= 1. - (i - 23) * .25;
+
+    auto const reduce = [&]<int width>() {
+        Repair result;
+        std::array<std::array<std::valarray<double>, 1>, 2> scratch;
+        for (auto &slot : scratch)
+            slot[0].resize(loss.size());
+        auto const visit = [&]<typename V>(std::size_t i) {
+            V const x = cell_simd::load<V>(loss.data() + i);
+            result.accumulateLoss([&](int f, int m) { return (f == 2 ? m * .5 : f + 2.) * x; });
+            EulerStateHLLC<V, 2> mean(V(0.));
+            mean[0] = x;
+            mean[1] = -x;
+            mean.setDensity(1. + x);
+            mean.setEnergy(1.5 - x);
+            result.capacity(scratch, i, mean, V(.75), V(1.), .1);
+        };
+        std::size_t i = 0;
+        if constexpr (width > 1) {
+            for (; i + width <= loss.size(); i += width)
+                visit.template operator()<std::experimental::fixed_size_simd<double, width>>(i);
+        }
+        for (; i < loss.size(); ++i)
+            visit.template operator()<double>(i);
+        return result.sums;
+    };
+    auto const scalar = reduce.template operator()<1>();
+    auto const check = [&](auto const &sums) {
+        for (std::size_t i = 0; i < sums.size(); ++i)
+            EXPECT_EQ(std::bit_cast<std::uint64_t>(sums[i]),
+                std::bit_cast<std::uint64_t>(scalar[i])) << "moment " << i;
+    };
+    check(reduce.template operator()<2>());
+    check(reduce.template operator()<4>());
+    check(reduce.template operator()<8>());
 }
 
 TEST(EulerMoments, ProjectionPreservesKineticAndSpinModesAcrossDensityUnits) {

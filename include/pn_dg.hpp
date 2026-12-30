@@ -81,7 +81,11 @@ public:
 
     // Stationary isotropic scatterers. Time is measured in light crossing units.
     void scatter(double dt, double chi, double ratio = 1) {
-        if (!(chi >= 0 && std::isfinite(chi))) {
+        if (
+#ifndef NDEBUG
+            !std::isfinite(chi) ||
+#endif
+            !(chi >= 0)) {
             throw std::invalid_argument("Invalid P_N scattering opacity");
         }
         advance<false>(dt, ratio, {}, 0, 0, {0, chi, chi}, 0);

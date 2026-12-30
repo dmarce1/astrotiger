@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "amr_dust_order.hpp"
 #include "constants.hpp"
 #include "dust_drag.hpp"
 #include "radiation_state.hpp"
@@ -39,9 +40,25 @@ public:
     };
 
 private:
+    grain_order::Materials order_;
     std::vector<double> opacity_;
     double ratio_, c_;
     bool active_ = false;
+
+    // The quadratic moment Q = sum rho*kappa^2 can underflow even when
+    // Q*dt^2 is normal. Reserve the unused sign bit for a scaled value
+    // so a remote fine leaf still sends five doubles. Leave headroom for
+    // a cubic volume weight on a lattice with up to 31 bits per axis.
+    // Power-of-two scaling follows Anderson, doi:10.1145/3061665.
+    static constexpr double small = 0x1p-900;
+
+    static double packSquare(long double q) {
+        return q < small ? double(-q * 0x1p1536L) : double(q);
+    }
+
+    static long double squareValue(double q) {
+        return q < 0 ? -q * 0x1p-1536L : q;
+    }
 
 public:
     static double pressureOpacity(Grain grain, Optics optics) {
@@ -72,32 +89,73 @@ public:
             active_ |= opacity > 0;
             opacity_.push_back(opacity);
         }
+        order_.bind(sizes, [&](auto k) { return optics.subspan(k, 1); });
     }
 
     std::size_t bins() const { return opacity_.size(); }
     double ratio() const { return ratio_; }
     double opacity(std::size_t k) const { return opacity_.at(k); }
+    grain_order::Fingerprint signature() const {
+        auto result = order_.signature();
+        result.real(ratio_);
+        result.real(c_);
+        return result;
+    }
     bool active() const { return active_; }
+
+    // Match the owner moment's fused dot product in canonical material
+    // order without evaluating momentum or work on the first local pass.
+    double extinction(std::span<State const> cells) const {
+        if (cells.size() != bins())
+            throw std::invalid_argument("Expected one optical model per dust bin");
+        double sum = 0;
+        for (std::size_t j = 0; j < cells.size(); ++j) {
+            auto const k = order_[j];
+            sum = std::fma(opacity_[k], cells[k].rho, sum);
+        }
+        return sum;
+    }
 
     Moments moments(std::span<State const> cells) const {
         if (cells.size() != bins())
             throw std::invalid_argument("Expected one optical model per dust bin");
         Moments m{};
-        for (std::size_t k = 0; k < cells.size(); ++k) {
+        for (std::size_t j = 0; j < cells.size(); ++j) {
+            auto const k = order_[j];
             auto const &u = cells[k];
             validate(u);
             double const a = opacity_[k];
             if (!u.rho || !a) continue;
             double const chi = a * u.rho;
-            m[0] += chi;
+            m[0] = std::fma(a, u.rho, m[0]);
             for (int d = 0; d < 3; ++d)
                 m[d + 1] = std::fma(a, u.momentum[d], m[d + 1]);
             m[4] = std::fma(a, chi, m[4]);
         }
+        if (m[4] < small && m[0] > 0) [[unlikely]] {
+            long double q = 0;
+            for (std::size_t j = 0; j < cells.size(); ++j) {
+                auto const k = order_[j];
+                long double const a = opacity_[k];
+                q += a * (a * cells[k].rho);
+            }
+            m[4] = packSquare(q);
+        }
+#ifndef NDEBUG
         for (double value : m)
             if (!std::isfinite(value))
                 throw std::overflow_error("Unrepresentable grain opacity moment");
+#endif
         return m;
+    }
+
+    static void accumulate(Moments &sum, Moments const &part, double weight = 1.) {
+        for (int d = 0; d < 4; ++d)
+            sum[d] = std::fma(weight, part[d], sum[d]);
+        if (sum[4] < 0 || part[4] < 0) [[unlikely]]
+            sum[4] = packSquare(squareValue(sum[4]) + weight * squareValue(part[4]));
+        else
+            sum[4] = std::fma(weight, part[4], sum[4]);
     }
 
     // One backward-Euler denominator for ALL scatterers in this M1 cell.
@@ -121,10 +179,17 @@ public:
     Vector work(Moments const &m, Vector const &impulse, double duration) const {
         Vector result;
         for (int d = 0; d < 3; ++d) {
-            double const mid = std::fma(.5 * m[4], impulse[d], m[d + 1]);
-            result[d] = (duration / ratio_) * mid;
+            if (m[4] < 0) [[unlikely]] {
+                long double const mid = m[d + 1] + .5L * squareValue(m[4]) * impulse[d];
+                result[d] = double((static_cast<long double>(duration) / ratio_) * mid);
+            } else {
+                double const mid = std::fma(.5 * m[4], impulse[d], m[d + 1]);
+                result[d] = (duration / ratio_) * mid;
+            }
+#ifndef NDEBUG
             if (!std::isfinite(result[d]))
                 throw std::overflow_error("Unrepresentable dust radiation work");
+#endif
         }
         return result;
     }
@@ -134,8 +199,10 @@ public:
         Vector impulse;
         for (int d = 0; d < 3; ++d) {
             impulse[d] = duration * flux[d];
+#ifndef NDEBUG
             if (!std::isfinite(impulse[d]))
                 throw std::overflow_error("Unrepresentable radiation impulse");
+#endif
         }
         return {impulse, damping, work(m, impulse, duration)};
     }

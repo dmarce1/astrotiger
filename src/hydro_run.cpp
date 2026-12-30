@@ -182,6 +182,13 @@ static void evolveGas(Run const &run, std::string const &base) {
         amr::output(grid, base, step, time, !run.restart.empty(), length);
     }
     amr::distributed::Result traffic;
+    auto plasma = [&] {
+        if constexpr (requires { grid.hydroStepper(stepping); })
+            return grid.hydroStepper(stepping);
+        else
+            return nullptr;
+    }();
+    bool regridded = false;
     auto const advance = [&](typename Mesh::Layout &candidate) {
         if constexpr (owned) {
             int const count = amr::distributed::batchLimit(step, options, run, regrid);
@@ -210,7 +217,10 @@ static void evolveGas(Run const &run, std::string const &base) {
                         return sample.dt;
                     }
                 }
-                return grid.advance(clock, stop, stepping);
+                if constexpr (requires { grid.hydroStepper(stepping); })
+                    return plasma(clock, stop, std::exchange(regridded, false));
+                else
+                    return grid.advance(clock, stop, stepping);
             }();
             if constexpr (requires { grid.lastSourceHeat(); })
                 if (getOptions().reacting())
@@ -228,6 +238,7 @@ static void evolveGas(Run const &run, std::string const &base) {
         if (regrid.due(step) && (options.shadow ? grid.applyTaggedLayout(std::move(candidate)) :
                                                    grid.adapt(options.threshold))) {
             ++changes;
+            regridded = true;
             regrid = {options, grid, std::size_t(step)};
         }
         if (run.output) {
@@ -317,6 +328,8 @@ static void runHelmholtz(Run const &run) {
         std::printf("hydro.sahaOxygenIons=true\n");
     if (h.sahaFormylIons)
         std::printf("hydro.sahaFormylIons=true\n");
+    if (h.sahaIsoformylIons)
+        std::printf("hydro.sahaIsoformylIons=true\n");
     if (h.sahaDeuteratedOxygenIons)
         std::printf("hydro.sahaDeuteratedOxygenIons=true\n");
     if (h.sahaDeuteratedOxygen)

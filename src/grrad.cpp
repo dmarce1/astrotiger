@@ -135,6 +135,7 @@ Frame::Frame(fo_ccz4::AdmData const &data) : adm(data), volume(1) {
             }
         }
     }
+#ifndef NDEBUG
     for (int i = 0; i < 3; ++i) {
         if (!std::isfinite(adm.shift[i]) || !std::isfinite(adm.dLapse[i])) {
             throw std::domain_error("Invalid radiation gauge");
@@ -148,6 +149,13 @@ Frame::Frame(fo_ccz4::AdmData const &data) : adm(data), volume(1) {
                 if (!std::isfinite(adm.dSpatial[k][ij])) {
                     throw std::domain_error("Invalid radiation metric derivative");
                 }
+            }
+        }
+    }
+#endif
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            for (int k = 0; k < 3; ++k) {
                 inverse[i][j] += invL[k][i] * invL[k][j];
             }
         }

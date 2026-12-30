@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "radiation_detail.hpp"
+#include "step_checks.hpp"
 
 namespace mcfld {
 using namespace radiation_detail;
@@ -243,6 +244,7 @@ void Radiation::attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, doubl
                         incoming[cell] - moment[cell] / implicitness;
                     if (!(trial.radiation[cell] >= EnergyDensity{}) ||
                         !units::isfinite(trial.radiation[cell])) {
+#ifndef NDEBUG
                         std::ostringstream detail;
                         detail.precision(17);
                         detail << "negative/nonfinite centered diffusion endpoint at cell " << cell
@@ -261,19 +263,24 @@ void Radiation::attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, doubl
                                       boost::units::pow<4>(
                                           temperature(initial.gas[cell], config_.cv)))
                                       .value();
+                    auto const message = detail.str();
+#else
+                    auto const message = "invalid centered diffusion endpoint";
+#endif
                         double const effectiveAbsorption = clock.material(grid, cell, dt) *
                             config_.lightSpeed * fleck[cell] *
                             initial.gas[cell].density * initial.kappaAbsorption[cell];
                         if (implicitness == 0.5 && effectiveAbsorption > 2.0 &&
                             units::isfinite(trial.radiation[cell])) {
-                            throw StiffRadiationStep(detail.str());
+                            throw StiffRadiationStep(message);
                         }
-                        throw RetryRadiationStep(detail.str());
+                        throw RetryRadiationStep(message);
                     }
                 }
                 if (initial.gas[cell].thermalEnergy != EnergyDensity{} &&
                     (!(trial.gas[cell].thermalEnergy > EnergyDensity{}) ||
                         !units::isfinite(trial.gas[cell].thermalEnergy))) {
+#ifndef NDEBUG
                     auto const ijk = trial.coordinates(cell);
                     Position const center = trial.center(cell);
                     EnergyDensity const auxiliary = trial.gas[cell].thermalEnergy;
@@ -344,9 +351,12 @@ void Radiation::attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, doubl
                         << "; across coupling passes=" << linearWork
                         << "; relative residual=" << pass.linearResidual;
                     throw RetryRadiationStep(detail.str());
+#else
+                    throw RetryRadiationStep("invalid auxiliary thermal energy");
+#endif
                 }
-                if (!(temperature(trial.gas[cell], config_.cv) > Temperature{}) ||
-                    !units::isfinite(temperature(trial.gas[cell], config_.cv))) {
+                auto const endpoint = temperature(trial.gas[cell], config_.cv);
+                if (!(endpoint > Temperature{}) || !units::isfinite(endpoint)) {
                     throw RetryRadiationStep("nonphysical centered material endpoint");
                 }
             }
@@ -356,7 +366,8 @@ void Radiation::attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, doubl
             } catch (std::runtime_error const& error) {
                 throw RetryRadiationStep(std::string("material opacity endpoint: ") + error.what());
             }
-            validateState(trial, config_);
+            // The retry check above already validated the unchanged gas temperature.
+            step_detail::validateEndpoint(trial, config_, step_detail::Endpoint::radiation);
             faces_.clear();
             grid = std::move(trial);
             diagnostics.escapedRadiation += pass.escapedRadiation;

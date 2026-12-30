@@ -381,7 +381,11 @@ int exchange(std::span<typename MultigroupExchange<rank>::Moments> state,
         slab &= axial(state[g]);
         auto const& u = work[g].initial;
         for (double value : u) {
-            if (!(std::abs(value) <= (1 + 1e-12) * u[0] && std::isfinite(value))) {
+            if (
+#ifndef NDEBUG
+                !std::isfinite(value) ||
+#endif
+                !(std::abs(value) <= (1 + 1e-12) * u[0])) {
                 throw std::domain_error("Invalid Compton moments");
             }
         }

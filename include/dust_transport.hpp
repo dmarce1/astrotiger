@@ -9,6 +9,7 @@
 #include <limits>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -31,7 +32,11 @@ namespace transport_detail {
             throw std::domain_error("Invalid dust thermal energy");
         double sum = 0;
         for (double m : u.momentum) {
-            if (!std::isfinite(m) || (!u.rho && m))
+            if (
+#ifndef NDEBUG
+                !std::isfinite(m) ||
+#endif
+                (!u.rho && m))
                 throw std::domain_error("Invalid dust momentum");
             if (u.rho) {
                 double const v = m / u.rho;
@@ -83,29 +88,39 @@ namespace transport_detail {
 
     // Paardekooper & Mellema (2006), Eqs. 9 and 17. Return dt/dx times
     // the flux, scaling the donor before forming any momentum products.
-    inline State transfer(State const& l, State const& r, int axis, double dt, int width) {
-        auto const donor = [=](State const& u) {
+    struct SeedFlux : State {
+        double seed{};
+    };
+
+    template <bool Track = false>
+    inline auto transfer(State const& l, State const& r, int axis, double dt, int width,
+        double seedL = 0., double seedR = 0.) {
+        using Flux = std::conditional_t<Track, SeedFlux, State>;
+        auto const donor = [=](State const& u, double seed) -> Flux {
             double const q = dt * (u.momentum[axis] / u.rho) * width;
-            return State{q * u.rho, {q * u.momentum[0], q * u.momentum[1], q * u.momentum[2]},
+            State const f{q * u.rho, {q * u.momentum[0], q * u.momentum[1], q * u.momentum[2]},
                 q * u.thermal};
+            if constexpr (Track) return {f, q * seed};
+            else return f;
         };
         double const ml = l.momentum[axis], mr = r.momentum[axis];
         if (ml <= 0 && mr >= 0)
-            return {};    // Diverging streams or an empty upstream cell.
+            return Flux{};    // Diverging streams or an empty upstream cell.
         if (mr >= 0)
-            return donor(l);
+            return donor(l, seedL);
         if (ml <= 0)
-            return donor(r);
+            return donor(r, seedR);
 
         int const direction = compareIncident(ml, mr, l.rho, r.rho);
         if (direction > 0)
-            return donor(l);
+            return donor(l, seedL);
         if (direction < 0)
-            return donor(r);
-        auto f = donor(l);
-        auto const g = donor(r);
+            return donor(r, seedR);
+        auto f = donor(l, seedL);
+        auto const g = donor(r, seedR);
         f.rho = .5 * (f.rho + g.rho);
         f.thermal = .5 * (f.thermal + g.thermal);
+        if constexpr (Track) f.seed = .5 * (f.seed + g.seed);
         for (int d = 0; d < 3; ++d)
             f.momentum[d] = .5 * (f.momentum[d] + g.momentum[d]);
         return f;
@@ -173,14 +188,27 @@ public:
 
     // One unsplit step. Move the same mass, momentum and thermal energy
     // out of one cell and into its neighbor, always using the old states.
-    void transport(double dt) {
+    void transport(double dt, std::span<double> seeds = {}) {
+        if (!seeds.empty()) {
+            if (seeds.size() != cells_.size())
+                throw std::invalid_argument("Inconsistent grain number field");
+            for (std::size_t i = 0; i < cells_.size(); ++i)
+                if (!(seeds[i] >= 0 && std::isfinite(seeds[i]) && bool(seeds[i]) == bool(cells_[i].rho)))
+                    throw std::domain_error("Invalid grain number density");
+        }
         if (!(dt >= 0 && std::isfinite(dt)))
             throw std::invalid_argument("Invalid dust transport interval");
         if (dt == 0)
             return;
         if (dt > timeStep())
             throw std::invalid_argument("Dust transport exceeds the CFL limit");
-        transportChecked(dt);
+        if (seeds.empty()) return transportChecked(dt);
+        if (width_ == 1) return;
+        std::vector<double> delta(size());
+        for (std::size_t bin = 0; bin < bins_; ++bin) {
+            if (bin) std::fill(delta.begin(), delta.end(), 0.);
+            transportBin<true>(dt, bin, seeds, delta);
+        }
     }
 
 private:
@@ -194,7 +222,9 @@ private:
             transportBin(dt, bin);
     }
 
-    void transportBin(double dt, std::size_t bin) {
+    template <bool Track = false>
+    void transportBin(double dt, std::size_t bin, std::span<double> seeds = {},
+        std::span<double> delta = {}) {
         // Cancel incoming and outgoing transfers before adding the old state.
         // Even a uniform flow can overflow if the incoming face is added first.
         next_.assign(size(), State{});
@@ -208,8 +238,14 @@ private:
                     for (int d = 0; d < 3; ++d) {
                         auto const j =
                             pos[d] + 1 == width_ ? i - (n - 1) * stride[d] : i + stride[d];
-                        auto const f =
-                            transport_detail::transfer((*this)(i, bin), (*this)(j, bin), d, dt, width_);
+                        auto const f = transport_detail::transfer<Track>(
+                            (*this)(i, bin), (*this)(j, bin), d, dt, width_,
+                            Track ? seeds[i * bins_ + bin] : 0.,
+                            Track ? seeds[j * bins_ + bin] : 0.);
+                        if constexpr (Track) {
+                            delta[i] -= f.seed;
+                            delta[j] += f.seed;
+                        }
                         next_[i].rho -= f.rho;
                         next_[j].rho += f.rho;
                         next_[i].thermal -= f.thermal;
@@ -229,7 +265,15 @@ private:
             for (int d = 0; d < 3; ++d)
                 next_[i].momentum[d] += u.momentum[d];
             validate(next_[i]);
+            if constexpr (Track) {
+                delta[i] += seeds[i * bins_ + bin];
+                if (!(delta[i] >= 0 && std::isfinite(delta[i]) && bool(delta[i]) == bool(next_[i].rho)))
+                    throw std::range_error("Unrepresentable advected grain number");
+            }
         }
+        if constexpr (Track)
+            for (std::size_t i = 0; i < next_.size(); ++i)
+                seeds[i * bins_ + bin] = delta[i];
         if (bins_ == 1)
             cells_.swap(next_);
         else

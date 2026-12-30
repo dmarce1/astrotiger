@@ -39,9 +39,8 @@
                 euler_step::restore<<<groups, block>>>(basis_.data(), input_.data(), loss,
                     count_, sums_.data());
                 check(cudaGetLastError(), "CUDA synchronized moment restoration");
-                euler_step::entropy<<<count_, threads>>>(basis_.data(), cells_.data(),
-                    input_.data(), params_, GhostTime<D, false>{}, nullptr, nullptr, updateSwitch,
-                    analysis_.data(), error_.data());
+                launchEntropy(pairedSyncEntropy_, count_, {}, nullptr, nullptr, updateSwitch,
+                    analysis_.data());
                 check(cudaGetLastError(), "CUDA synchronized entropy");
                 if (mixture_.count) {
                     euler_step::balance<<<groups, block>>>(mixture_, input_.data(), error_.data());

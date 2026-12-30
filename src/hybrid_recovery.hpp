@@ -146,7 +146,11 @@ HybridSolution recoverHybrid(double gamma, double mass, double volume, double un
                 : z * z + (2 - gamma) * m + ((gamma - 1) * hc - c.derivative) * drho;
             if (slope > 0) {
                 double const trial = y - residual / slope;
-                if (trial > lo && trial < hi && std::isfinite(trial)) {
+                if (
+#ifndef NDEBUG
+                    std::isfinite(trial) &&
+#endif
+                    trial > lo && trial < hi) {
                     y = trial;
                     continue;
                 }

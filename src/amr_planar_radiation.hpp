@@ -193,9 +193,12 @@ struct Line {
         auto const& g = a.gas;
         auto const& u = a.u;
         double const pressure = g.getPressure();
-        if (!(g[1] > 0 && std::isfinite(g[1]) && pressure > 0 && std::isfinite(pressure) &&
-              std::isfinite(g[0]) && std::isfinite(g[2]) && std::isfinite(g[3]) &&
-              u.e > 0 && std::isfinite(u.e) && std::abs(u.h) <= u.e))
+        if (
+#ifndef NDEBUG
+            !std::isfinite(g[1]) || !std::isfinite(pressure) || !std::isfinite(g[0]) ||
+            !std::isfinite(g[2]) || !std::isfinite(g[3]) || !std::isfinite(u.e) ||
+#endif
+            !(g[1] > 0 && pressure > 0 && u.e > 0 && std::abs(u.h) <= u.e))
             throw std::runtime_error("Invalid planar radiation slab state");
         if constexpr (N == 2)
             if (!(std::abs(u.h) * (std::abs(u.h) / u.e) <= u.p && u.p <= u.e))

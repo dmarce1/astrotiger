@@ -1,6 +1,8 @@
 // Independent affine-field oracle for radiation pressure on resident AMR leaves.
 #include <array>
+#include <bit>
 #include <cmath>
+#include <cstdint>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -15,6 +17,7 @@
 
 #include "amr_dust_drag.hpp"
 #include "amr_dust_radiation.hpp"
+#include "dust_radiation.hpp"
 
 namespace {
 
@@ -141,6 +144,62 @@ Budget drag(dust::Links const &links, dust::LeafMesh &dust) {
     return change;
 }
 
+// Equal radii and densities need not mean equal optics. Compare every
+// component after undoing a different three-cycle on each locality.
+void permutations(Checks &checks, dust::Links const &links, d::CouplingPlan const &plan,
+    dust::LeafMesh &dust, amr::M1Mesh &light, dust::Traffic expected) {
+    auto const run = [&](std::size_t shift) {
+        auto local = [&](auto k) { return (k + shift) % sizes.size(); };
+        auto grains = sizes;
+        auto properties = optics;
+        for (std::size_t k = 0; k < sizes.size(); ++k) {
+            grains[local(k)] = k == 2 ? sizes[0] : sizes[k];
+            properties[local(k)] = k == 2 ? dust::Optics{.37, -.1, .07} : optics[k];
+        }
+        cells(dust, [&](auto p, auto i, Vector x, double) {
+            for (std::size_t k = 0; k < sizes.size(); ++k)
+                dust.cell(p, i)[local(k)] = grain(x, k, sizes.size(), false);
+        });
+        cells(light, [&](auto p, auto i, Vector x, double) {
+            light.state(p)[i] = photon(x, sizes.size(), false);
+        });
+        auto const snapshot = [&] {
+            std::vector<std::uint64_t> values;
+            auto const add = [&](double v) { values.push_back(std::bit_cast<std::uint64_t>(v)); };
+            cells(dust, [&](auto p, auto i, Vector, double) {
+                for (std::size_t k = 0; k < sizes.size(); ++k) {
+                    auto const &u = dust.cell(p, i)[local(k)];
+                    add(u.rho);
+                    for (auto x : u.momentum) add(x);
+                    add(u.thermal);
+                }
+            });
+            cells(light, [&](auto p, auto i, Vector, double) {
+                for (auto x : light.state(p)[i]) add(x);
+            });
+            return values;
+        };
+        auto const exchange = [&](auto const &table) {
+            dust::RadiationPressure const pressure(grains, table, ratio);
+            return dust::exchangeRadiation(links, plan, dust, s, light, r, pressure, dt);
+        };
+        if (shift && links.sites > 1) {
+            auto const before = snapshot();
+            auto wrong = properties;
+            // Same effective pressure, different raw scattering and absorption.
+            if (links.me) wrong[local(0)] = {0., 0., .5};
+            checks.rejects([&] { exchange(wrong); });
+            checks.require(before == snapshot(), "gray veto published a change");
+        }
+        auto const t = exchange(properties);
+        checks.require(t.bytes == expected.bytes && t.packets == expected.packets,
+            "grain permutation changed gray traffic");
+        return snapshot();
+    };
+    auto const common = run(0);
+    checks.require(common == run(1 + links.me), "different gray results after permutation");
+}
+
 void exercise(Checks &checks, dust::Links const &links, bool fineDust, bool reverse,
     std::size_t bins, bool withGas = false) {
     globalOptions.amr.ratio = withGas ? 2 : 3;
@@ -214,6 +273,7 @@ void exercise(Checks &checks, dust::Links const &links, bool fineDust, bool reve
     compare(true);
     auto const gas = withGas ? drag(links, dust) : Budget{};
     auto const after = measure(dust, light);
+    if (bins == sizes.size() && !withGas) permutations(checks, links, plan, dust, light, traffic);
     std::size_t remote = 0, splits = 0;
     plan.visit(dust, s, light, r, [&](auto const &tile, auto a, auto b) {
         if (a == links.me && a != b) {
@@ -245,8 +305,103 @@ void exercise(Checks &checks, dust::Links const &links, bool fineDust, bool reve
         dp, sum[3]);
 }
 
+// Power-of-two rescaling leaves the optical depth and total impulse fixed.
+// With κ = 2^-600, the unscaled quadratic moment is below binary64 range.
+void grayRange(Checks &checks, dust::Links const &links, int nd, int nr,
+    bool reverse, bool parity, double step) {
+    globalOptions.amr.ratio = 2;
+    constexpr double u = 0x1p-52;
+    bool const swap = parity && links.me != 0;
+    std::size_t const bins = parity ? 2 : 1;
+    std::array grains{dust::Grain{.75, 1.}, dust::Grain{.375, 1.}};
+    std::array table{dust::Optics{parity ? 1. : 1. / step}, dust::Optics{.5 * (1. + u)}};
+    std::array states{dust::State{1., {}}, dust::State{1. + 4. * u, {}}};
+    if (swap) {
+        std::swap(grains[0], grains[1]);
+        std::swap(table[0], table[1]);
+        std::swap(states[0], states[1]);
+    }
+    auto const sizesHere = std::span(grains).first(bins);
+    auto const opticsHere = std::span(table).first(bins);
+    dust::RadiationPressure const pressure(sizesHere, opticsHere);
+    auto const m = pressure.moments(std::span(states).first(bins));
+    auto const kick = pressure.solve(m, {.25, 0., 0.}, step);
+    Light const start({.25, 0., 0., 1.});
+    auto const expected = pressure.radiation(start, kick.damping, kick.work);
+    if (nd == nr && !reverse && links.me == 0)
+        std::printf("gray %s dt=%a chi=%a H=%a E=%a\n", parity ? "opacity" : "work",
+            step, m[0], expected[0], expected[3]);
+    if (parity) {
+        checks.require(m[0] == 2. + 6. * u, "unfused extinction");
+        checks.require(expected[0] == .25 / (1. + step * (2. + 6. * u)), "gray rounding");
+    } else {
+        checks.require(expected[0] == .125 && expected[3] == 127. / 128.,
+            "lost kinetic work at fixed optical depth");
+        checks.require(pressure.momentum(states[0], 0, kick.impulse)[0] == .125,
+            "lost impulse at fixed optical depth");
+    }
+
+    auto const same = [](double a, double b) {
+        return std::bit_cast<std::uint64_t>(a) == std::bit_cast<std::uint64_t>(b);
+    };
+    dust::Mesh serial(nd, bins);
+    for (std::size_t i = 0; i < serial.size(); ++i)
+        for (std::size_t k = 0; k < bins; ++k) serial(i, k) = states[k];
+    amr::M1Mesh rays(nr, 0, tree, 2);
+    rays.initialize([&](auto) { return start; });
+    dust::Radiation local(serial, sizesHere, rays, opticsHere);
+    local.exchange(step);
+
+    dust::LeafMesh dust(nd, 0, amr::makeLayout<3>(nd, {}, tree, 2), reverse, bins);
+    amr::M1Mesh light(nr, 0, tree, 2, amr::makeLayout<3>(nr, {}, tree, 2), false);
+    d::CouplingPlan const plan(dust, s, light, r);
+    for (int run = 0; run < 2; ++run) {
+        cells(dust, [&](auto p, auto i, Vector, double) {
+            for (std::size_t k = 0; k < bins; ++k) dust.cell(p, i)[k] = states[k];
+        });
+        cells(light, [&](auto p, auto i, Vector, double) { light.state(p)[i] = start; });
+        auto const traffic = dust::exchangeRadiation(links, plan, dust, s, light, r, pressure, step);
+        if (links.sites == 2 && reverse && nd == nr)
+            checks.require(traffic.packets == 2 && traffic.bytes > 0, "missing split gray work");
+        cells(dust, [&](auto p, auto i, Vector, double) {
+            for (std::size_t k = 0; k < bins; ++k) {
+                auto const momentum = pressure.momentum(states[k], k, kick.impulse);
+                auto const &bin = dust.cell(p, i)[k];
+                for (int j = 0; j < 3; ++j)
+                    checks.require(same(bin.momentum[j], serial(0, k).momentum[j]) &&
+                        same(serial(0, k).momentum[j], momentum[j]), "gray momentum mismatch");
+            }
+        });
+        cells(light, [&](auto p, auto i, Vector, double) {
+            for (int j = 0; j < 4; ++j)
+                checks.require(same(light.state(p)[i][j], rays.state(p)[i][j]) &&
+                    same(rays.state(p)[i][j], expected[j]), "gray M1 mismatch");
+        });
+    }
+}
+
+// The children straddle the scaling threshold. Their mean quadratic
+// moment times 2^900 is (1 + 1/4) / 2, independent of insertion order.
+void mixedSquares(Checks &checks) {
+    std::array const grains{dust::Grain{.75, 1.}, dust::Grain{.375, 1.}};
+    std::array const table{dust::Optics{0x1p-450}, dust::Optics{0x1p-452}};
+    dust::RadiationPressure const pressure(grains, table);
+    std::array<dust::State, 2> child{};
+    for (int first : {0, 1}) {
+        dust::RadiationPressure::Moments sum{};
+        for (int k : {first, 1 - first}) {
+            child[k].rho = 1.;
+            dust::RadiationPressure::accumulate(sum, pressure.moments(child), .5);
+            child[k].rho = 0.;
+        }
+        auto const work = pressure.work(sum, {0x1p450, 0., 0.}, 0x1p450);
+        checks.require(work[0] == .3125, "mixed quadratic opacity restriction");
+    }
+}
+
 int checkPressure() {
     Checks checks;
+    mixedSquares(checks);
     dust::Links links;
     for (bool fineDust : {false, true}) {
         exercise(checks, links, fineDust, false, 1);
@@ -254,6 +409,18 @@ int checkPressure() {
             exercise(checks, links, fineDust, reverse, sizes.size());
     }
     exercise(checks, links, false, false, sizes.size(), true);
+    // Use a one-second time unit so the code speed of light is exactly
+    // one. A rounded c would mask the last bit of the attenuation.
+    setLengthScale(getCgsConstants().c);
+    checks.require(getCodeConstants().c == 1., "gray test units");
+    for (bool reverse : {false, true}) {
+        for (double step : {1., 0x1p600}) {
+            grayRange(checks, links, 4, 4, reverse, false, step);
+            grayRange(checks, links, 8, 2, reverse, false, step);
+            grayRange(checks, links, 2, 8, reverse, false, step);
+        }
+        for (double step : {.5, 1.}) grayRange(checks, links, 4, 4, reverse, true, step);
+    }
     return checks.errors;
 }
 

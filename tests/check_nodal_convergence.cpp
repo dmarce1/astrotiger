@@ -32,13 +32,15 @@ Errors measure(int width, bool ader, int axis, bool oblique, double phase, doubl
     });
     Transfer const transfer;
     Stepper stepper;
-    double time = 0;
+    double time = 0, pressureError = 0;
     int cycles = 0;
     while (time < end) {
         double const remaining = end - time;
         double const cfl = (!ader && !cycles ? 0.5 : 1.) / 7;
+        double const expected = contactStep(mesh, width, cycles, ader, remaining, pressureError);
         double const step = stepper.step(mesh, transfer, width, ader, remaining, cfl, true);
-        if (!(step > 0 && step <= remaining)) throw std::runtime_error("Invalid step");
+        if (!(step > 0 && step <= remaining && std::abs(step - expected) <= 1.e-13 * expected))
+            throw std::runtime_error("Subcycling changed the coarse-grid CFL");
         time = step == remaining ? end : time + step;
         ++cycles;
     }
@@ -52,7 +54,6 @@ Errors measure(int width, bool ader, int axis, bool oblique, double phase, doubl
     Errors error;
     std::array<double, 2> area{};
     long double mass = 0, energy = 0;
-    double pressureError = 0;
     visit(mesh, width, axis, oblique, phase, [&](auto i, int j, double z, double w, bool edge, int l) {
         auto const &u = mesh.state[i][j];
         if (!admissible(u)) throw std::runtime_error("Nonphysical advected contact");

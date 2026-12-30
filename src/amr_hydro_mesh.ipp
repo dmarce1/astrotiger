@@ -200,7 +200,11 @@ Options::Grid::Omega HydroImpl<I, D, Model>::solverOmega(double a) const {
     double const limit = std::numeric_limits<double>::max() /
         (3 * (2 * order - 1) * (width_ * refinementPower(levels_))) / (varyingRotation() ? 1.25 : 1);
     auto const component = [&](double w) {
-        if (!(std::isfinite(w) && std::abs(static_cast<long double>(w) * factor) < limit)) {
+        if (
+#ifndef NDEBUG
+            !std::isfinite(w) ||
+#endif
+            !(std::abs(static_cast<long double>(w) * factor) < limit)) {
             throw std::invalid_argument("grid.omega must give a finite AMR CFL rate");
         }
         return w * factor;

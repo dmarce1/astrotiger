@@ -1,8 +1,13 @@
+#include <algorithm>
 #include <limits>
 #include <span>
 #include <stdexcept>
 #include <utility>
 
+#ifdef OCTOII_MCFLD_CUDA
+#include "cuda_geometry.hpp"
+#include "mcfld/cuda_transport.hpp"
+#endif
 #include "distribution.hpp"
 #include "mcfld/core.hpp"
 
@@ -98,11 +103,12 @@ namespace {
     }
 
     DiffusionFace makeFace(Grid const& grid, Config const& config, size_t cell,
-        cut_cell::Polygon polygon, int other, bool coupled, int axis, int side) {
+        cut_cell::Polygon polygon, int other, bool coupled, int axis, int side,
+        Area measured = {}, Position centerOfFace = {}) {
         DiffusionFace result;
         result.polygon = std::move(polygon);
-        result.area = cut_cell::area(result.polygon);
-        result.centroid = cut_cell::centroid(result.polygon);
+        result.area = measured > Area{} ? measured : cut_cell::area(result.polygon);
+        result.centroid = measured > Area{} ? centerOfFace : cut_cell::centroid(result.polygon);
         result.normal = result.polygon.normal;
         result.other = other;
         result.coupled = coupled;
@@ -214,7 +220,231 @@ Area sharedDiffusionArea(Grid const& grid, Config const& config, size_t cell, in
     return sum;
 }
 
+#ifdef OCTOII_MCFLD_CUDA
+namespace {
+
+    namespace geom = cuda_geometry;
+    constexpr size_t chunk = 2048;
+
+    geom::Point raw(Position const &p) {
+        return {{p[0].value(), p[1].value(), p[2].value()}};
+    }
+
+    Position position(geom::Point const &p) {
+        return {make<Length>(p.v[0]), make<Length>(p.v[1]), make<Length>(p.v[2])};
+    }
+
+    geom::Plane raw(cut_cell::Plane const &p) {
+        return {{{p.normal[0], p.normal[1], p.normal[2]}}, p.offset.value()};
+    }
+
+    // The host owns connectivity and the order of the diffusion rows. Send
+    // only nonempty candidate apertures, once for each reciprocal pair.
+    class DeviceFaces {
+        struct Target {
+            int cell, other;
+        };
+
+        Grid const &grid;
+        Config const &config;
+        DiffusionFaces result;
+        std::vector<geom::Aperture> tasks;
+        std::vector<Target> targets;
+        std::vector<geom::Surface> output;
+
+        void flush() {
+            if (tasks.empty())
+                return;
+            output.resize(tasks.size());
+            geom::apertures(tasks.data(), output.data(), tasks.size());
+            for (size_t k = 0; k < tasks.size(); ++k) {
+                auto const &s = output[k];
+                if (s.count < 0)
+                    throw std::runtime_error("invalid CUDA cut-cell aperture");
+                if (!s.count || s.area == 0.)
+                    continue;
+                auto const &job = tasks[k];
+                auto const [i, j] = targets[k];
+                int const axis = job.axis;
+                int const side = job.image == 1 ? -job.side : job.side;
+                cut_cell::Polygon poly;
+                if (axis < 0)
+                    poly.normal = grid.diffusionRegion[i].plane.flipped().normal;
+                else
+                    poly.normal[axis] = side;
+                poly.vertices.reserve(s.count);
+                for (int v = 0; v < s.count; ++v)
+                    poly.vertices.push_back(position(s.vertices[v]));
+                auto left = makeFace(grid, config, i, std::move(poly), j, job.image == 2,
+                    axis, side, make<Area>(s.area), position(s.center));
+                if (job.image == 2) {
+                    Position shift{};
+                    shift[axis] = make<Length>(job.shift);
+                    auto right = makeFace(grid, config, j, reciprocalPolygon(left.polygon, shift),
+                        i, true, axis, -side, left.area, position(s.reciprocalCenter));
+                    left.neighborOpticalDepth = right.opticalDepth;
+                    right.neighborOpticalDepth = left.opticalDepth;
+                    result[i].push_back(std::move(left));
+                    result[j].push_back(std::move(right));
+                } else {
+                    result[i].push_back(std::move(left));
+                }
+            }
+            tasks.clear();
+            targets.clear();
+        }
+
+        void append(size_t i, int j, geom::Aperture const &task) {
+            tasks.push_back(task);
+            targets.push_back({int(i), j});
+            if (tasks.size() == chunk)
+                flush();
+        }
+
+        void section(size_t i) {
+            auto const &r = grid.diffusionRegion[i];
+            if (!r.cut || r.fraction <= 0. || r.fraction >= 1.)
+                return;
+            geom::Aperture job{};
+            job.lower = raw(cellLower(grid, i));
+            job.width = grid.spacing(i)[0].value();
+            job.axis = -1;
+            job.planes[0] = raw(r.plane);
+            append(i, int(i), job);
+        }
+
+        void face(size_t i, int next, int axis, int side, bool reverse, bool entries) {
+            // In entry mode i is a local streaming source. Choose the
+            // target's diffusion side first, then clip to the source MC side.
+            double const a = diffusionFraction(grid, i);
+            double const b = next < 0 ? 0. : diffusionFraction(grid, next);
+            if (entries ? (b == 0. || a == 1.) : (a == 0. && b == 0.))
+                return;
+            size_t const first = reverse ? size_t(next) : i;
+            int const sign = reverse ? -side : side;
+            Position const shift = next < 0 ? Position{} :
+                imageShift(grid, config, first, reverse ? i : size_t(next), axis, sign);
+            geom::Aperture job{};
+            job.lower = raw(cellLower(grid, first));
+            job.width = grid.spacing(first)[0].value();
+            job.axis = axis;
+            job.side = sign;
+            job.shift = shift[axis].value();
+            auto plane = [&](size_t cell, bool shifted, bool keep) {
+                auto const &r = grid.diffusionRegion[cell];
+                if (r.fraction > 0. && r.fraction < 1.) {
+                    auto const p = shifted ? imagePlane(r.plane, shift) : r.plane;
+                    job.planes[job.count++] = raw(keep ? p : p.flipped());
+                }
+            };
+            if (!entries && a > 0.) {
+                plane(i, false, true);
+                int const owner = job.count;
+                if (b > 0.) {
+                    plane(next, true, true);
+                    job.image = 2;
+                    append(i, next, job);
+                }
+                if (b < 1.) {
+                    job.count = owner;
+                    if (next >= 0)
+                        plane(next, true, false);
+                    job.image = 0;
+                    append(i, next, job);
+                }
+            }
+            if (b > 0. && a < 1.) {
+                job.count = 0;
+                plane(next, !reverse, true);
+                plane(i, reverse, false);
+                job.image = reverse ? 0 : 1;
+                append(next, int(i), job);
+            }
+        }
+
+    public:
+        DeviceFaces(Grid const &g, Config const &c) : grid(g), config(c), result(g.size()) {}
+
+        DiffusionFaces build(size_t owned, bool entries) {
+            for (size_t i = 0; i < owned; ++i) {
+                if (entries) {
+                    if (diffusionFraction(grid, i) == 1.)
+                        continue;
+                    section(i);
+                }
+                for (int axis = 0; axis < 3; ++axis) {
+                    for (int side : {-1, 1}) {
+                        auto const adjacent = grid.adjacent(i, axis, side);
+                        if (!entries && adjacent.size() > 1)
+                            continue;
+                        for (int next : adjacent) {
+                            bool const reverse = next >= 0 && reverseFace(grid, i, next, side);
+                            if (entries || !reverse)
+                                face(i, next, axis, side, reverse, entries);
+                        }
+                    }
+                }
+                if (!entries)
+                    section(i);
+            }
+            flush();
+            return std::move(result);
+        }
+    };
+
+}    // namespace
+
+void reconstructDiffusionRegionsCuda(Grid &grid, Config const &config) {
+    if (!grid.mesh || !config.subcellInterface || grid.diffusionRegion.size() != grid.size())
+        throw std::invalid_argument("MCFLD CUDA geometry requires adaptive cut cells");
+    if (config.mode == RadiationMode::hybrid && usesMaterialOpacity(config) &&
+        (grid.absorptionExtinction.size() != grid.size() ||
+            grid.scatteringExtinction.size() != grid.size()))
+        throw std::invalid_argument("missing CUDA cut-cell extinction polynomials");
+    auto const n = std::min(grid.size(), chunk);
+    std::vector<geom::Cell> input(n);
+    std::vector<geom::Region> regions(n);
+    int const fixed = config.mode == RadiationMode::imc ? 0 :
+        config.mode == RadiationMode::diffusion ? 1 : -1;
+    for (size_t start = 0; start < grid.size(); start += chunk) {
+        size_t const count = std::min(n, grid.size() - start);
+        for (size_t k = 0; k < count; ++k) {
+            auto const i = start + k;
+            auto &v = input[k];
+            v.center = raw(grid.center(i));
+            v.width = grid.spacing(i)[0].value();
+            v.volume = grid.cellVolume(i).value();
+            if (fixed < 0) {
+                auto const polynomial = extinction(grid, config, i);
+                v.mean = polynomial.mean.value();
+                for (int d = 0; d < 3; ++d)
+                    v.slope.v[d] = polynomial.slope[d].value();
+            }
+        }
+        geom::reconstruct(input.data(), regions.data(), count, config.diffusionThreshold,
+            config.subcellMinStreamingFraction, fixed);
+        for (size_t k = 0; k < count; ++k) {
+            auto const &v = regions[k];
+            if (v.cut < 0)
+                throw std::runtime_error("invalid CUDA cut-cell volume");
+            auto &r = grid.diffusionRegion[start + k];
+            r.fraction = v.fraction;
+            r.regularizedStreamingFraction = v.regularized;
+            r.cut = v.cut != 0;
+            r.centroid = position(v.center);
+            r.plane.offset = make<Length>(v.plane.offset);
+            std::copy_n(v.plane.normal.v, 3, r.plane.normal.begin());
+            grid.diffusion[start + k] = v.fraction > 0.;
+        }
+    }
+}
+#endif
+
 DiffusionFaces buildDiffusionFaces(Grid const& grid, Config const& config) {
+#ifdef OCTOII_MCFLD_CUDA
+    if (config.cuda && config.subcellInterface && grid.mesh)
+        return DeviceFaces(grid, config).build(grid.size(), false);
+#endif
     DiffusionFaces faces(grid.size());
     for (size_t cell = 0; cell < grid.size(); ++cell) {
         for (int axis = 0; axis < 3; ++axis) {
@@ -289,6 +519,10 @@ DiffusionFaces buildDiffusionFaces(Grid const& grid, Config const& config) {
 // same fine-first clipping order on both images of periodic seams,
 // so an owner change cannot change a grazing ray's decision by a rounding bit.
 DiffusionFaces buildEntryFaces(Grid const& grid, Config const& config, size_t owned) {
+#ifdef OCTOII_MCFLD_CUDA
+    if (config.cuda && config.subcellInterface && grid.mesh)
+        return DeviceFaces(grid, config).build(owned, true);
+#endif
     DiffusionFaces faces(grid.size());
     for (size_t i = 0; i < owned; ++i) {
         if (diffusionFraction(grid, i) == 1.)
@@ -388,8 +622,11 @@ DiffusionRegion reconstructDiffusionRegion(Grid const& grid, Config const& confi
     double const fraction = measure <= complement ?
         static_cast<double>(measure / volume) :
         1.0 - static_cast<double>(complement / volume);
-    if (!std::isfinite(fraction) || fraction < 0.0 ||
-        fraction > 1.0 + 64.0 * std::numeric_limits<double>::epsilon()) {
+    if (
+#ifndef NDEBUG
+        !std::isfinite(fraction) ||
+#endif
+        !(fraction >= 0.0 && fraction <= 1.0 + 64.0 * std::numeric_limits<double>::epsilon())) {
         throw std::runtime_error("invalid reconstructed diffusion volume");
     }
     // A zero-measure complement is a full region. Tiny nonzero fragments are

@@ -1,0 +1,175 @@
+\subsection{Transport across Refinement Boundaries}\label{sec:across}
+\newcommand{\latestcode}[2]{\href{https://github.com/dmarce1/octoII/blob/96430f4cca4687f1878da564f89531ddb1c9890e/#1}{#2}}
+\newcommand{\wavecode}[2]{\href{https://github.com/dmarce1/octoII/blob/2d13dcc9a3e0c5c7a113e3cdf4d95e6142b56ec5/#1}{#2}}
+\runin{Subcycling a smooth contact}
+In the \wavecode{src/nodal_amr_step.hpp}{nodal Euler solver} at \texttt{2d13dcc9}, the coarse element takes a full step at its own Courant limit.
+The solver predicts the coarse trace, completes all $r$ fine steps of duration $\Delta t_c/r$, then advances the parent by $\Delta t_c$.
+This order avoids extrapolating a fine state over the parent interval.
+The strategy of stage prediction and conservative flux correction follows \citet{hoang}. The two flux moments below are specific to OctoII.
+
+Two stages of the ten-stage fourth-order strong-stability-preserving RK method can share an abscissa and still require different inputs.
+Let $f$ denote the local volume derivative scaled by $\Delta t_c$, and let $A$, $b$ and $c$ denote the RK matrix, weights and abscissae.
+In the \wavecode{src/nodal_amr_rk.hpp}{cubic expansion} the parent-stage coefficients of $f$, $f'f$, $f'(f'f)$ and $f''(f,f)$ are the entries of $c$, $Ac$, $A^2c$ and $A(c^2)/2$, respectively, with the square taken elementwise.
+For a child the solver translates the expansion to the start of the substep and rescales the increments.
+An inadmissible initial trace falls back to the cell mean. A failed volume probe freezes the trace in time, and a failed stage prediction restores the initial value at that node.
+
+At one fine subface node let $F_{si}$ denote the HLLC flux at stage $i$ of child step $s$, in a common coordinate direction.
+Let $B_{si}$ and $B_i$ be the physical fluxes of the coarse predictor evaluated with the child and parent stage coefficients, respectively.
+For $x_{si}=(s+c_i)/r$ and $L(x)=2x-1$, the child accumulates a mean flux and a linear moment of the flux difference,
+\begin{equation}\label{eq:fluxmean}
+ M=\sum_{s=0}^{r-1}\sum_{i=1}^{10}\frac{b_i}{r}F_{si},
+\end{equation}
+\begin{equation}\label{eq:fluxslope}
+ S=3\sum_{s=0}^{r-1}\sum_{i=1}^{10}\frac{b_i}{r}L(x_{si})(F_{si}-B_{si}).
+\end{equation}
+The parent constructs a flux for each stage before restricting the subfaces with their area weights,
+\begin{equation}\label{eq:fluxstage}
+ G_i=B_i+\left(M-\sum_j b_j B_j\right)+L(c_i)S.
+\end{equation}
+The RK quadrature gives $1$, $0$ and $1/3$ for the integrals of $1$, $L$ and $L^2$ on $[0,1]$, respectively. Hence
+\begin{equation}\label{eq:fluxid}
+ \sum_i b_iG_i=M,\qquad 3\sum_i b_iL(c_i)(G_i-B_i)=S.
+\end{equation}
+The common time integral is $\Delta t_c M$. The second identity distributes the correction among the stages.
+In the bounded Sod tests, any initial coarse trace node with density, pressure or tracer $\tau$ at or below $(1+64\epsilon)$ times its prescribed floor triggers $G_i=M$ throughout that subface, where $\epsilon$ is double-precision machine epsilon.
+This exception preserves the integral but drops the slope constraint.
+
+Across HPX localities, the coarse owner sends one 16-node donor cell per consecutive set of subfaces with the same cell and peer.
+Both owners form the predictor. The fine owner returns two four-node arrays, $M$ and $S$, and two density bounds per subface.
+This reduces the cross-level exchanges per parent step from three to two. Both RK and ADER include neighboring nodal extrema in the density limiter. ADER still samples its space--time predictor at fine quadrature times.
+
+\runin{Interface errors}
+The \wavecode{benchmark/nodal_amr_order.md}{contact test} advects a sinusoidal density wave at constant pressure across two fixed refinement boundaries on a periodic square.
+The Courant number is $3/7$ on the first RK step and $6/7$ thereafter, and $1/7$ for ADER.
+For the oblique wave at coarse width $W=64$, $r=2$ and $t=0.08$, RK took 24 parent and 48 child steps, down from 47 and 94 with the fine-spacing restriction.
+Peak pressure errors were $\pow{1.22}{-13}$ and $\pow{2.92}{-13}$ with LLF and HLLC subcells, respectively.
+Two HPX owners reproduced the serial fields bit for bit for both choices.
+
+Doubling $W$ from 32 to 64 at $r=2$ gave global density $L_1$ orders of 4.06 (RK) and 4.05 (ADER) for normal incidence and 4.16 and 4.15 for oblique incidence.
+Dividing the integrated error in the one-cell fine strip by its area gave normal-incidence rates of 5.93 and 4.26. These local rates do not establish a higher design order.
+For $r=3$ and $W=16$ to 32, sampling the flux difference at the same child stages gave a fine-strip RK rate of 4.12. Subtracting a predictor slope sampled at parent stages gave 3.686, below the test threshold of 3.7.
+At $W=8$, omitting only the last term in Equation~(\ref{eq:fluxstage}) let the oblique pressure error exceed $10^{-4}$ by cycle 27.
+
+The following radiation tests refer to \href{https://github.com/dmarce1/octoII/tree/96430f4cca4687f1878da564f89531ddb1c9890e}{\texttt{96430f4c}}.
+
+\runin{Radiation tests by geometry}
+The \latestcode{benchmark/amr_coverage.json}{AMR manifest} now lists 181 common cases and 10 dedicated checks.
+Of the 46 additions since Section~\ref{sec:adaptive_light}, 30 cover five problems in both slab and Cartesian volume geometry for $\M{1}$ through $\M{3}$.
+The advected pulse and acoustic wave use periodic boundaries. The pressure tube connects two reservoirs, and the two radiative shocks drive inflowing gas against a reflecting wall.
+The seven optical pulses deposit unit energy initially. The point pulse extends to $\M{4}$, the line to $\M{3}$.
+The remaining nine cases cover a radial radiating blast and Cartesian heating and cooling spheres for $\M{1}$ through $\M{3}$.
+
+These cases use synchronized, first-order finite volumes on fixed CPU meshes.
+In the \latestcode{include/amr_volume_exchange.hpp}{Cartesian gas and radiation update}, four fine faces cover a coarse face. Each contributes one quarter of the area-averaged flux.
+After transport the implicit source uses the updated gas density. The energy budget counts $E_{\rm gas}+R E_{\rm rad}$ and the signed boundary flux.
+In the \latestcode{benchmark/amr_radiation_moments/README.md}{Cartesian comparisons}, the mixed-level fields for 21 periodic and 36 wall cases matched the serial solution at every accepted step on one, two and three HPX localities.
+This tests the flux exchange early in the evolution. It does not establish convergence of the late shock structure.
+
+\runin{Transport through a cut cell}
+The \latestcode{MCFLD.md}{adaptive MCFLD solver} can now follow packets on the GPU through a cell divided by a plane into streaming and diffusive regions.
+At this revision the host constructed the cut geometry and assembled the diffusion rows. Section~\ref{sec:phaseparallel} describes the later device reconstruction.
+The device compares the plane crossing with the next face crossing and handles reflection, conversion and recoil.
+The physical checkpoint suffices to reconstruct the device data after a restart.
+Uniform meshes with cuts and distributed uniform runs retain CPU transport.
+
+\subsection{Temperature and Composition in Material Models}\label{sec:materials_update}
+\runin{Thermal grains}
+For grain species $i$ with mass density $\rho_i$, the \latestcode{include/dust_material.hpp}{caloric law} now gives the thermal energy density
+\begin{equation}\label{eq:grainheat}
+ U_i=\rho_i\int_0^{T_i}c_{v,i}(\theta)\,\dif\theta .
+\end{equation}
+A linear segment of the specific heat table gives a quadratic increment in specific energy. Inverting that same integral recovers $T_i$. Vacuum carries no thermal energy.
+
+Consider a volume shared by a dust cell and a radiation cell. Let $B_g(T)$ be the equilibrium radiation energy density in band $g$. With primes denoting the end of the source step, the net energy absorbed per unit overlap volume is
+\begin{equation}\label{eq:grainexchange}
+ Q_{ig}=c\,\Delta t\,\rho_i\kappa^a_{ig}(T_i')
+       [E_g'-B_g(T_i')] .
+\end{equation}
+The grains receive the volume integral of $Q_{ig}$ over the overlap, less the absorption work that went into grain motion. The radiation loses the integral divided by $R=c/\Rhat$.
+Each cell divides its increment by its own volume. Scattering work comes directly from the radiation band.
+The \latestcode{src/dust_thermal.cpp}{implicit solve} eliminates the band energies for each trial set of grain energies.
+It recomputes opacities and recoil from the original incident field at the trial temperature, so another iteration never applies a second impulse.
+A damped Newton iteration uses a matrix-free linear solve. The solver limits a negative cooling slope in the linearization and checks the full energy residual for convergence.
+An initially transparent band can thus absorb within the same step.
+
+Separate HPX owners can now use different grain orders for drag, transport and restart. The transfer uses radius and material density, with ties resolved by occurrence.
+The restriction to matching grain and opacity order in radiation and temperature exchange was subsequently relaxed (Section~\ref{sec:phase}). Gas--grain collisional heat exchange remains local.
+
+\runin{Spectral exchange}
+In the gas and photon solver the \latestcode{src/multigroup.cpp}{bracketed temperature iteration} can bisect the ordered positive floating-point representations when Newton steps reduce the heat too slowly.
+For nearly empty bands in the Wien tail the \latestcode{src/planck.cpp}{Planck integral} rescales both tails before subtraction to preserve small differences.
+
+\runin{Reuse of local state}
+In three dimensions the CUDA species predictor shares the gas velocity at the space--time nodes and assigns different species to separate warps within a cell.
+For source-free uniform RK evolution with a fixed Helmholtz composition, a separate optimization reuses the admissibility calculation of pressure and sound speed in the consuming pass.
+
+\runin{Stellar profiles}
+A \latestcode{SCF.md}{self-consistent field model} can start from a MESA profile.
+The density distribution seeds the iteration. Power laws between successive pressure and density samples determine the enthalpy through $\dif H=\dif P/\rho$, with zero enthalpy at the outermost pressure.
+The solution rescales to the requested mass and geometry. It does not evolve the profile's composition or temperature.
+A softened central mass can represent the unresolved core while gas continues to the center, as in \citet{ohlmanncore}.
+OctoII joins an $n=3$ gas core to the envelope and fits the particle mass by requiring zero enclosed gas mass at the origin.
+The spline force becomes Newtonian at the cut. The reported gas density excludes the particle.
+
+\subsection{Reducing the Cost of Distributed Gravity}\label{sec:gravity_update}
+\runin{Particle and mesh work}
+In the CPU grid solve of Section~\ref{sec:inventory}, the compact correction is a direct stencil sum.
+The \latestcode{src/cuda_p3m_mesh.cu}{CUDA solver} incorporates that stencil into the periodic Fourier multiplier or the isolated Green function.
+A local solve uses double-precision cuFFT. Distributed transforms use HPX FFTW3, and each GPU multiplies its share of the transposed modes.
+For periodic dark matter, one thread accumulates the neighboring particle contributions to one target in a fixed order.
+Routing, cloud-in-cell assignment and interpolation remain on the host, which also handles pairs that require wider arithmetic.
+
+\runin{Cost of a V-cycle}
+The CPU multigrid solver can now complete a red--black sweep with one round of communication on levels with at least three active owners.
+A neighbor transmits red values from two planes. The receiver reconstructs the intervening black ghost values from these rows, its own data and a cached source.
+The first exchange refreshes the cache. This reduces the number of exchanges but can increase the bytes sent.
+For the residual test, the sum of squared defects cannot decrease as a locality scans more rows. Once its partial norm exceeds the global limit, the locality can vote for another cycle.
+Every possible success and the final permitted cycle still evaluate the full norm. This early rejection can delay detection of a nonfinite value in the unexamined rows.
+
+\runin{Number of V-cycles}
+With full multigrid (FMG), a coarse solution supplies an initial estimate on each finer grid \citep{tomidafmg}.
+OctoII restricts the physical source down to $2^3$ cells and uses trilinear interpolation followed by a V-cycle at each finer resolution.
+Since the stored source includes the squared cell width, each coarse value is $4/8$ times the sum over its eight children.
+The isolated solve reconstructs physical boundary data for initialization before restoring homogeneous correction conditions.
+The adaptive CPU solver defaults to residual screening and a zero start. FMG is optional. Neither control changes the fixed symmetric cycles or the CUDA solver.
+
+\input{slabs}
+The \latestcode{benchmark/gravity_compare/qb_mg_fmg/README.md}{four-node study} in Table~\ref{tab:slabs} compared a periodic wave and an isolated compact sphere in Queen Bee 4 job 1301345. The control used the \texttt{34b385fb} Poisson solver with paired halos and selective smoothing. The candidate used the changes recorded in \texttt{2b77eaf6}.
+In these two cases, repacking the halos and screening the residual preserved the recorded field fingerprints, iteration counts and traffic.
+FMG changed the initial guess and reduced the finest-grid cycle counts from 12 to 9 and from 18 to 14, respectively.
+Including the initial descent and ascent, the explicit payload fell from 2.736 to 2.168~GB for the wave and from 3.345 to 2.674~GB for the sphere.
+The combined changes reduced warm solve times by 30.8\% for the wave and 30.4\% for the sphere. The Fourier solver was faster and had smaller force errors on both sources.
+These timings apply to repeated solves. The isolated Fourier method must first construct a free-space kernel.
+\FloatBarrier
+
+\newcommand{\magcode}[2]{\href{https://github.com/dmarce1/octoII/blob/a1507b42d23ca6fb26c1aa266f268ec4b3b94e9e/#1}{#2}}
+\runin{Range of the force calculation}
+At \texttt{a1507b42} the \magcode{include/amr_slab_gas.hpp}{gas solver} can average accelerations whose individual samples exceed the range of double precision.
+When needed it accumulates the samples in extended precision, carries partial sums across slab boundaries in the same order, and checks the range of the final average.
+In the \magcode{src/cuda_gravity.cu}{CUDA multigrid solver}, a vanishing source norm requires a vanishing residual for convergence. The reported relative residual is then zero.
+
+Two other precautions protect intermediate products.
+For extreme curvatures the \magcode{src/fo_ccz4.cpp}{FO-CCZ4 solver} changes the length unit by a power of two. In the constraint residual it subtracts the matter terms in these units before restoring the original scale.
+For a small matrix with extreme entries the \magcode{include/matrix.hpp}{pivoted inverse} can use a wider exponent range where available. This check detects a risk of overflow and gives no estimate of the condition number.
+
+\subsection{Magnetic Fields at a Pressure Cutoff and a Refinement Boundary}\label{sec:magnetic_update}
+\runin{The stellar surface}
+To test whether the sharp change in field derivative explains the density drift in Figure~\ref{fig:balanced}, we compare that calculation with a smoother magnetic seed.
+Write $a=0.04p_c$ and $s=(p-a)/a$. The \magcode{src/tov.cpp}{stellar initializer} multiplies the original vector potential by the rising part of the Planck taper \citep{plancktaper}, here applied to pressure.
+The multiplier is zero for $s\leq0$, unity for $s\geq1$, and $[1+\exp(1/s-1/(1-s))]^{-1}$ in between.
+The analytic curl includes the derivative of the taper. The field above $0.08p_c$ is unchanged.
+
+In the \magcode{README.md}{six tapered BSk24 runs} on MrCharlie, the final central density at $t=2$ decreased by 1.88--4.05 parts per million from its initial value.
+On the three finest grids ($20^3$, $24^3$, $32^3$) the taper changed each endpoint by less than $10^{-6}$ parts per million.
+The estimated orders remained 0.82 at the endpoint and 0.56 over the history.
+Smoothing the seed alone therefore did not restore third-order convergence.
+
+\runin{Fine steps of an Alfv\'en wave}
+Synchronization can remove a jump in the normal field that was present during a fine step.
+A \magcode{benchmark/amr_mhd_nested/substeps.md}{repeat on MrCharlie} at \texttt{42144611} sampled both fine endpoints of every coarse step before synchronization.
+The calculation used degree-two DG, HLLD and third-order SSP Runge--Kutta with a single refined cube.
+There were 479 coarse steps at base width 48 and 638 at width 64.
+Over all 2234 endpoints the largest absolute modal divergence coefficient was $\pow{1.33}{-15}$ and the largest absolute coarse--fine normal jump was $\pow{6.22}{-15}$.
+Both maxima occurred at intermediate endpoints on the finer mesh.
+The final magnetic $L^2$ errors agreed with those at \texttt{6fc9ece} to all 13 reported digits, giving order 2.98.
+These samples resolve both fine updates in every interval, but they do not test every internal RK stage.
