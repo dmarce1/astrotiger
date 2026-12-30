@@ -12,7 +12,7 @@
         wide = gravity::detail::needsWideGradient(h);
     }
 
-    void boundaries(double norm, double *seconds) {
+    void boundaries(double norm, double *seconds, Level const *inner = nullptr) {
         using Expansion = gravity::detail::Multipoles;
         using Clock = std::chrono::steady_clock;
         auto &fine = levels.front();
@@ -29,7 +29,25 @@
         // squared support radius is a maximum, not a moment.
         std::vector<double> wire(1 + (degree + 1) * (degree + 1));
         int const last = fine.slabs.active - 1;
-        auto const append = [&] { Expansion::appendSlab(n, fine.x.first, fine.rhs, degree, wire); };
+        auto const append = [&] {
+            Expansion::appendSlab(n, fine.x.first, fine.rhs, degree, wire);
+            if (!inner || inner->rhs.empty()) return;
+            // Solid harmonics of degree l scale as 2^-l in the central
+            // half-box. The fine RHS already carries h^2/H^2, leaving
+            // (h/H)^3 / (h/H)^2 = 1/2 for the mass weight. Covered
+            // parents contribute zero. Reduce the combined moments once.
+            std::vector<double> local(wire.size());
+            Expansion::appendSlab(n, inner->x.first, inner->rhs, degree, local);
+            wire[0] = std::max(wire[0], .25 * local[0]);
+            size_t p = 1;
+            for (int m = 0; m <= degree; ++m) {
+                for (int l = m; l <= degree; ++l) {
+                    double const weight = std::ldexp(.5, -l);
+                    for (int part = 0; part < (m ? 2 : 1); ++part, ++p)
+                        wire[p] += weight * local[p];
+                }
+            }
+        };
         if (treeReduction) {
             if (me <= last)
                 append();

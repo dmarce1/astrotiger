@@ -211,7 +211,8 @@ void runLiteratureGravity(Run const& run) {
     if (opts.run.finalTime != 0 || (run.order != 2 && run.order != 4))
         throw std::invalid_argument("Static gravity requires order 2 or 4 and no final time");
     auto const& mode = opts.run.mode;
-    if (!mode.empty() && mode != "multipole" && mode != "james")
+    if (!mode.empty() && mode != "multipole" && mode != "james" &&
+        !(mode == "composite" && opts.amr.levels > 0))
         throw std::invalid_argument("Static gravity mode must be james or multipole");
     if (opts.amr.levels > 0) {
 #ifdef OCTOII_DISTRIBUTED_GRAVITY
