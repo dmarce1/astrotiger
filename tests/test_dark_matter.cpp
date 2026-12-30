@@ -199,6 +199,21 @@ TEST(DarkMatter, LargeMassFitsAfterCornerWeighting) {
     EXPECT_EQ(std::count(density.begin(), density.end(), 0.), 56);
 }
 
+TEST(DarkMatter, SubnormalInverseVolumePreservesFullAndSlabDensities) {
+    // 1/V = (64/27) * 2^-1074. Rounding it to double first loses 15.625%.
+    constexpr double length = 0x1.8p359;
+    std::array bodies{Particle{{}, {}, 27 * 0x1p995}};
+    std::array<double, 64> full{}, split{};
+    Particles(bodies, length).deposit(full, 4);
+    EXPECT_EQ(std::count(full.begin(), full.end(), 0x1p-76), 8);
+    EXPECT_EQ(std::accumulate(full.begin(), full.end(), 0.), 0x1p-73);
+    for (int first : {0, 2}) {
+        auto slab = std::span(split).subspan(first * 16, 32);
+        EXPECT_EQ(dark_matter::detail::depositPlanes(bodies, slab, 4, length, first, 2), 0x1p-76);
+    }
+    EXPECT_EQ(split, full);
+}
+
 TEST(DarkMatter, StepLimitRetainsRepresentableHighFrequencies) {
     gravity::Solver field(4, 1., {.boundary = gravity::Boundary::periodic});
     std::array<double, 64> density{};
