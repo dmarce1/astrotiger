@@ -2,7 +2,9 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <future>
 #include <limits>
+#include <stdexcept>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -79,6 +81,46 @@ TEST(CudaWeno, CompactPeriodicAndPaddedModes) {
         compare<2, 3>(halo);
         compare<3, 3>(halo);
     }
+}
+
+TEST(CudaWeno, ConcurrentBlocksRecoverAfterCallbackFailures) {
+    if (!astro_cuda::available())
+        GTEST_SKIP();
+    auto const worker = [](int id) {
+        auto const a = astro_cuda::weno::layout<2, 3>(Box<2, int>(8 + id), true, 3, .125);
+        std::vector<double> input(a.inputs * a.fields);
+        for (std::size_t i = 0; i < input.size(); ++i)
+            input[i] = double((i * (id + 3)) % 71);
+        std::vector<double> expected(a.cells * a.rows * a.fields), output(expected.size());
+        astro_cuda::weno::execute<2, 3>(a, input.data(), expected.data());
+        for (int pass = 0; pass < 12; ++pass) {
+            auto const pack = [&](double *data) {
+                if (pass == 0)
+                    throw std::logic_error("pack");
+                std::copy(input.begin(), input.end(), data);
+            };
+            auto const row = [&](int f, int m) {
+                if (pass == 1)
+                    throw std::logic_error("scatter");
+                return output.data() + (f * a.rows + m - 1) * a.cells;
+            };
+            try {
+                astro_cuda::weno::block<2, 3>(a, pack, row);
+            } catch (std::logic_error const &) {
+                if (pass >= 2)
+                    throw;
+                continue;
+            }
+            if (pass < 2 || output != expected)
+                return false;
+        }
+        return true;
+    };
+    std::array<std::future<bool>, 4> workers;
+    for (int i = 0; i < int(workers.size()); ++i)
+        workers[i] = std::async(std::launch::async, worker, i);
+    for (auto &result : workers)
+        EXPECT_TRUE(result.get());
 }
 
 }    // namespace

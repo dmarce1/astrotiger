@@ -1,6 +1,9 @@
 #include <cfloat>
 #include <cmath>
+#include <condition_variable>
 #include <cstddef>
+#include <memory>
+#include <mutex>
 
 #include "cuda_common.cuh"
 #include "cuda_weno.hpp"
@@ -9,11 +12,6 @@ namespace astro_cuda::weno {
 namespace {
 
 thread_local std::size_t completed = 0;
-
-struct Workspace {
-    int device = deviceIndex();
-    Buffer<double> averages, modes;
-};
 
 struct Pair {
     double slope, curvature;
@@ -101,11 +99,58 @@ std::size_t completedBlocks() noexcept {
     return completed;
 }
 
+namespace detail {
+
+// Share high-water allocations across orders, dimensions and OS workers.
+// Only the free list is locked. No lock spans callbacks or CUDA operations.
+struct Pool {
+    static constexpr int slots = 2;
+    struct Workspace {
+        Buffer<double> averages, modes;
+    } work[slots];
+    std::mutex mutex;
+    std::condition_variable ready;
+    int free[slots], count = slots;
+
+    Pool() {
+        for (int i = 0; i < slots; ++i)
+            free[i] = i;
+    }
+
+    int take() {
+        std::unique_lock<std::mutex> lock(mutex);
+        ready.wait(lock, [&] { return count != 0; });
+        return free[--count];
+    }
+};
+
+// Re-read the executing worker's device on every entry. The synchronous
+// region ends at the host download and scatter, before the next HPX join.
+static Pool &currentPool() {
+    static auto const pools = [] {
+        int count;
+        check(cudaGetDeviceCount(&count), "CUDA WENO device count");
+        if (!count)
+            throw std::runtime_error("CUDA WENO requires a device");
+        return std::make_unique<Pool[]>(count);
+    }();
+    return pools[deviceIndex()];
+}
+
+Lease::Lease()
+  : pool_(currentPool()), slot_(pool_.take()) {}
+
+Lease::~Lease() {
+    {
+        std::lock_guard<std::mutex> lock(pool_.mutex);
+        pool_.free[pool_.count++] = slot_;
+    }
+    pool_.ready.notify_one();
+}
+
 template <int D, int N>
-void execute(Layout const &a, double const *means, double *higher) {
-    static thread_local Workspace work;
-    if (work.device != deviceIndex())
-        work = Workspace{};
+void Lease::run(Layout const &a, double const *means, double *higher) const {
+    auto &work = pool_.work[slot_];
     auto const n = std::size_t(a.cells) * a.fields;
     work.averages.upload(means, std::size_t(a.inputs) * a.fields);
     work.modes.reserve(n * a.rows);
@@ -117,11 +162,13 @@ void execute(Layout const &a, double const *means, double *higher) {
     ++completed;
 }
 
-template void execute<1, 2>(Layout const &, double const *, double *);
-template void execute<2, 2>(Layout const &, double const *, double *);
-template void execute<3, 2>(Layout const &, double const *, double *);
-template void execute<1, 3>(Layout const &, double const *, double *);
-template void execute<2, 3>(Layout const &, double const *, double *);
-template void execute<3, 3>(Layout const &, double const *, double *);
+template void Lease::run<1, 2>(Layout const &, double const *, double *) const;
+template void Lease::run<2, 2>(Layout const &, double const *, double *) const;
+template void Lease::run<3, 2>(Layout const &, double const *, double *) const;
+template void Lease::run<1, 3>(Layout const &, double const *, double *) const;
+template void Lease::run<2, 3>(Layout const &, double const *, double *) const;
+template void Lease::run<3, 3>(Layout const &, double const *, double *) const;
+
+}    // namespace detail
 
 }    // namespace astro_cuda::weno
