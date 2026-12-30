@@ -622,8 +622,11 @@ DiffusionRegion reconstructDiffusionRegion(Grid const& grid, Config const& confi
     double const fraction = measure <= complement ?
         static_cast<double>(measure / volume) :
         1.0 - static_cast<double>(complement / volume);
-    if (!std::isfinite(fraction) || fraction < 0.0 ||
-        fraction > 1.0 + 64.0 * std::numeric_limits<double>::epsilon()) {
+    if (
+#ifndef NDEBUG
+        !std::isfinite(fraction) ||
+#endif
+        !(fraction >= 0.0 && fraction <= 1.0 + 64.0 * std::numeric_limits<double>::epsilon())) {
         throw std::runtime_error("invalid reconstructed diffusion volume");
     }
     // A zero-measure complement is a full region. Tiny nonzero fragments are

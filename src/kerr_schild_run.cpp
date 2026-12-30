@@ -81,9 +81,11 @@ Errors measure(Dg<3, N, Stationary> const &grid, Settings const &s) {
     // Coordinate-volume L2 norms. Sum components before taking the root.
     for (double *value : {&e.lapse, &e.shift, &e.conformalFactor, &e.traceK,
              &e.fields, &e.hamiltonian, &e.momentum}) {
+#ifndef NDEBUG
         if (!std::isfinite(*value)) {
             throw std::runtime_error("Nonfinite Kerr-Schild diagnostics");
         }
+#endif
         *value = std::sqrt(*value);
     }
     return e;

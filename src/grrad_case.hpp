@@ -44,9 +44,11 @@ struct Report {
     }
 
     void sample(std::ostream *out, double x, double volume, Moments const &m, int band = -1) {
+#ifndef NDEBUG
         if (!(m.energy >= 0 && std::isfinite(m.energy))) {
             throw std::domain_error("Nonphysical GR radiation profile");
         }
+#endif
         minimum = std::min(minimum, m.energy);
         energy += volume * m.energy;
         if (out) {

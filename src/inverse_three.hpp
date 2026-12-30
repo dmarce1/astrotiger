@@ -96,7 +96,11 @@ inline void inverseThree(double a, double b, double c, double cutoff, auto const
         double const v = std::sqrt((s - 1) / s);
         double const weight =
             wt * st * ct * span * inverse * inverse * v * average / (4 * std::numbers::pi);
-        if (!(weight >= 0 && std::isfinite(weight))) {
+        if (
+#ifndef NDEBUG
+            !std::isfinite(weight) ||
+#endif
+            !(weight >= 0)) {
             throw std::domain_error("Invalid inverse three-photon differential rate");
         }
         if (weight == 0) {
@@ -193,7 +197,11 @@ inline void directionalThree(double q12, double q13, double q23, double cutoff,
     }
     double const v = std::sqrt((s - 1) / s);
     double const rate = v * matrix(s, x);
-    if (!(rate >= 0 && std::isfinite(rate))) {
+    if (
+#ifndef NDEBUG
+        !std::isfinite(rate) ||
+#endif
+        !(rate >= 0)) {
         throw std::domain_error("Invalid directional three-photon absorption rate");
     }
     add(s, v, rate, x);

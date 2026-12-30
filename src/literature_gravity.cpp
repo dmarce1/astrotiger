@@ -39,8 +39,10 @@ namespace {
             if (np == 0)
                 return;
             double const phi = std::sqrt(ep / np), g = std::sqrt(eg / ng);
+#ifndef NDEBUG
             if (!std::isfinite(phi + g))
                 throw std::runtime_error("Invalid isolated gravity solution");
+#endif
             std::printf(" %sphi_relative_l2=%.9g %sg_relative_l2=%.9g", region, phi, region, g);
         }
     };

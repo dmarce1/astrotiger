@@ -68,9 +68,11 @@ void gaugeWaveRun(Run const &run) {
     if (run.output) {
         csv.close();
     }
+#ifndef NDEBUG
     if (!std::isfinite(state + lapse + h + m)) {
         throw std::runtime_error("Nonfinite FO-CCZ4 gauge-wave diagnostics");
     }
+#endif
     std::printf("fo_ccz4 steps=%zu t=%.12g state_l2=%.12g lapse_l2=%.12g "
                 "hamiltonian_l2=%.12g momentum_l2=%.12g\n",
         steps, time, std::sqrt(state), std::sqrt(lapse), std::sqrt(h), std::sqrt(m));

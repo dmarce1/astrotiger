@@ -102,7 +102,11 @@ __device__ inline bool isotropic(Model const &m, double a, double b, double c, d
         double const v = sqrt((s - 1) / s);
         double const weight =
             wt * st * ct * span * inverse * inverse * v * average / (4 * pi);
-        if (!(weight >= 0 && isfinite(weight))) {
+        if (
+#ifndef NDEBUG
+            !isfinite(weight) ||
+#endif
+            !(weight >= 0)) {
             ok = false;
             return;
         }

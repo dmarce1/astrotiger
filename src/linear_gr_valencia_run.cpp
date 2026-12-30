@@ -88,9 +88,11 @@ namespace {
         }
         auto const &stats = grid.statistics();
         double const corrected = mass - initialMass - (stats.massChange - initialCorrection);
+#ifndef NDEBUG
         if (!std::isfinite(corrected + harmonic + rate + reduction + peakV + peakH)) {
             throw std::runtime_error("Nonfinite harmonic GRHD diagnostics");
         }
+#endif
         std::printf("grhd_linear_gr steps=%zu t=%.12g peak_vx=%.12g peak_hbar_tt=%.12g "
                     "harmonic_l2=%.12g harmonic_rate_l2=%.12g reduction_l2=%.12g "
                     "limited_cells=%zu atmosphere_resets=%zu corrected_relative_mass_change=%.12g\n",

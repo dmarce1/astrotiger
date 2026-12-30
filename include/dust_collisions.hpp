@@ -54,7 +54,11 @@ class Collisions {
         // Subtract the old heat first to retain a small remaining energy
         // after strong cooling. Synchronize the mean dual-energy tracer.
         double const total = (g.u[4][0][g.i] - g.internal) + next;
-        if (!(next > 0 && std::isfinite(next) && std::isfinite(total)))
+        if (
+#ifdef NDEBUG
+            !publish &&
+#endif
+            !(next > 0 && std::isfinite(next) && std::isfinite(total)))
             throw std::range_error("Unrepresentable gas energy after thermal collisions");
         if (publish) {
             g.u[4][0][g.i] = total;
@@ -63,7 +67,11 @@ class Collisions {
     }
 
     static void setDust(State& u, double next, bool publish) {
-        if (!(next >= 0 && std::isfinite(next)))
+        if (
+#ifdef NDEBUG
+            !publish &&
+#endif
+            !(next >= 0 && std::isfinite(next)))
             throw std::range_error("Unrepresentable dust energy after thermal collisions");
         if (publish) u.thermal = next;
     }

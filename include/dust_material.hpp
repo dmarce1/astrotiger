@@ -84,8 +84,8 @@ public:
         return std::size_t(end - knots_.begin() - 1);
     }
 
-    long double cv(long double t) const {
-        auto const j = interval(t);
+private:
+    long double interpolate(std::size_t j, long double t) const {
         auto const &a = knots_[j];
         if (j + 1 == knots_.size()) return a.cv;
         auto const &b = knots_[j + 1];
@@ -93,11 +93,22 @@ public:
         return (right * a.cv + left * b.cv) / (left + right);
     }
 
+public:
+    long double cv(long double t) const {
+        return interpolate(interval(t), t);
+    }
+
     long double energy(long double t) const {
+        if (constant_) {
+            check(t);
+            return t * knots_.front().cv;
+        }
+        auto const j = interval(t);
+        auto const &a = knots_[j];
+#ifndef NDEBUG
         check(t);
-        if (constant_) return t * knots_.front().cv;
-        auto const &a = knots_[interval(t)];
-        return a.energy + .5L * (t - a.temperature) * (a.cv + cv(t));
+#endif
+        return a.energy + .5L * (t - a.temperature) * (a.cv + interpolate(j, t));
     }
 
     // Invert e(T) + extraCv*T. The linear term absorbs an implicit

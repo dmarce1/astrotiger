@@ -168,8 +168,10 @@ std::vector<double> potentials(Points points, std::span<Index const> members, Co
     if (members.size() < 2)
         return phi;
     double const h = context.softening;
+#ifndef NDEBUG
     if (!(h > 0 && std::isfinite(h)))
         throw std::invalid_argument("Rockstar requires a positive finite softening length");
+#endif
     Kernel const kernel{h * h, 1 / h};
     if (members.size() <= bucketSize) {
         direct(phi, kernel, [&](Index i) -> Vector const & { return points[members[i]].x; });

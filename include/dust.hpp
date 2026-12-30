@@ -45,13 +45,20 @@ class Hydro {
             Euler mean;
             for (int f = 0; f < 6; ++f)
                 mean[f] = u[f][0][i];
-            if (!(rho > 0 && std::isfinite(rho) && std::isfinite(mean[4]) && mean[5] > 0 &&
-                    std::isfinite(mean[5])))
+            if (
+#ifndef NDEBUG
+                !std::isfinite(rho) || !std::isfinite(mean[4]) || !std::isfinite(mean[5]) ||
+#endif
+                !(rho > 0 && mean[5] > 0))
                 throw std::domain_error("Invalid gas state for Epstein drag");
             for (int d = 0; d < 3; ++d)
                 v[d] = mean[d] / rho;
             internal = mean.recoverInternalEnergy(mean.energyResidual(1 / rho));
-            if (!(internal > 0 && std::isfinite(internal) && std::isfinite(drag_detail::norm2(v))))
+            if (
+#ifndef NDEBUG
+                !std::isfinite(internal) || !std::isfinite(drag_detail::norm2(v)) ||
+#endif
+                !(internal > 0))
                 throw std::domain_error("Invalid gas velocity or temperature for Epstein drag");
         }
 

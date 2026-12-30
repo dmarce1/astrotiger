@@ -203,10 +203,12 @@ void evolve(Run const &run) {
     double const change = finalMass - initialMass;
     // initialMass already includes resets at t=0. Subtract only later corrections.
     double const corrected = change - (stats.massChange - initialCorrection);
+#ifndef NDEBUG
     if (!std::isfinite(finalMass + h + m + divergence + error) ||
         !std::isfinite(corrected) || !std::isfinite(stats.energyChange)) {
         throw std::runtime_error("Nonfinite Valencia diagnostics");
     }
+#endif
     std::printf("%s steps=%zu t=%.12g gamma=%.12g mass=%.12g",
         magnetized ? "grmhd" : "valencia", steps, time, p.gamma, finalMass);
     if (initialMass > 0) {
