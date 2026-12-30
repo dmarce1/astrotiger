@@ -680,6 +680,8 @@ double MHD<D, N>::advanceInterval(
     traffic_ = {};
     bool const ader = getOptions().hydro.integrator == "ader";
     size_t const sites = getOptions().amr.distributed ? distributed::sites() : 1;
+    if (diffusivity_ && (ader || sites > 1))
+        throw std::invalid_argument("Resistive MHD requires single-locality RK stepping");
     // CT ADER evaluates every interior on the finest clock. Other
     // subcycled solvers visit deeper patches r times as often per level.
     bool const weighted = local && !(ct_ && ader);
@@ -711,7 +713,7 @@ double MHD<D, N>::advanceInterval(
     // Resident and streaming MHD kernels both encode binary subfaces.
     // An explicit audit needs the live potential before each solve. Keep
     // the ordinary resident path free of intermediate device transfers.
-    bool const gpu = !checks && refinementRatio() == 2 && owners_.empty() &&
+    bool const gpu = !checks && !diffusivity_ && refinementRatio() == 2 && owners_.empty() &&
         astro_cuda::enabled(cells());
     if (gpu && !cache) {
         int const index = astro_cuda::deviceIndex();

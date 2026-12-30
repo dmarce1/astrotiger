@@ -72,6 +72,8 @@ inline constexpr std::array kDeuteratedOxygenIonNames{"equilibrium_od_plus_fract
     "equilibrium_hd2o_plus_fraction", "equilibrium_d3o_plus_fraction"};
 
 inline constexpr std::array kFormylIonNames{"equilibrium_hco_plus_fraction", "equilibrium_dco_plus_fraction"};
+inline constexpr std::array kCarbonHydrideNames{"equilibrium_ch_fraction", "equilibrium_cd_fraction",
+    "equilibrium_ch_plus_fraction", "equilibrium_cd_plus_fraction"};
 inline constexpr std::array kIsoformylIonNames{"equilibrium_hoc_plus_fraction", "equilibrium_doc_plus_fraction"};
 
 inline bool hasMolecularWeight(std::size_t speciesCount) {
@@ -106,9 +108,10 @@ inline void writeMolecularWeight(DBfile* file, std::span<double const> species,
             auto const formylStart = heavyIonStart +
                 (hydro.sahaDeuteratedOxygenIons ? kDeuteratedOxygenIonNames.size() * size : 0);
             auto const isoformylStart = formylStart + (hydro.sahaFormylIons ? kFormylIonNames.size() * size : 0);
+            auto const carbonStart = isoformylStart + (hydro.sahaIsoformylIons ? kIsoformylIonNames.size() * size : 0);
             if (hydro.sahaH2)
-                fractions = std::make_unique_for_overwrite<double[]>(isoformylStart +
-                    (hydro.sahaIsoformylIons ? kIsoformylIonNames.size() * size : 0));
+                fractions = std::make_unique_for_overwrite<double[]>(carbonStart +
+                    (hydro.sahaCarbonHydrides ? kCarbonHydrideNames.size() * size : 0));
             for (std::size_t i = 0; i < values.size(); ++i) {
                 auto const gas = fields.equilibriumGas(species, i);
                 values[i] = gas.molecularWeight;
@@ -147,6 +150,12 @@ inline void writeMolecularWeight(DBfile* file, std::span<double const> species,
                 if (hydro.sahaFormylIons) {
                     fractions[formylStart + i] = gas.hcoPlusFraction;
                     fractions[formylStart + size + i] = gas.dcoPlusFraction;
+                }
+                if (hydro.sahaCarbonHydrides) {
+                    fractions[carbonStart + i] = gas.chFraction;
+                    fractions[carbonStart + size + i] = gas.cdFraction;
+                    fractions[carbonStart + 2 * size + i] = gas.chPlusFraction;
+                    fractions[carbonStart + 3 * size + i] = gas.cdPlusFraction;
                 }
                 if (hydro.sahaIsoformylIons) {
                     fractions[isoformylStart + i] = gas.hocPlusFraction;
@@ -194,6 +203,9 @@ inline void writeMolecularWeight(DBfile* file, std::span<double const> species,
             if (hydro.sahaFormylIons)
                 for (std::size_t j = 0; j < kFormylIonNames.size(); ++j)
                     write(kFormylIonNames[j], fractions.get() + formylStart + j * size);
+            if (hydro.sahaCarbonHydrides)
+                for (std::size_t j = 0; j < kCarbonHydrideNames.size(); ++j)
+                    write(kCarbonHydrideNames[j], fractions.get() + carbonStart + j * size);
             if (hydro.sahaIsoformylIons)
                 for (std::size_t j = 0; j < kIsoformylIonNames.size(); ++j)
                     write(kIsoformylIonNames[j], fractions.get() + isoformylStart + j * size);

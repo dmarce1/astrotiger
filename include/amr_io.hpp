@@ -28,9 +28,9 @@
 
 #include "amr_frame.hpp"
 #include "amr_layout.hpp"
+#include "amr_particle_io.hpp"
 #include "amr_regrid.hpp"
 #include "checkpoint.hpp"
-#include "dark_matter_dataset.hpp"
 #include "euler_state.hpp"
 #include "options.hpp"
 #include "pending_output.hpp"
@@ -54,33 +54,6 @@ struct ProfileClock {
     }
 };
 using AcousticClock = ProfileClock;
-
-// Visit consecutive global particle IDs. A reader stages the incoming blocks
-// until the enclosing gas and particle restart has succeeded.
-struct ParticleStream {
-    virtual ~ParticleStream() = default;
-    virtual std::size_t count() const = 0;
-    virtual void beginRead(std::size_t count) = 0;
-    // Safe before the first block and after a partially successful beginRead.
-    virtual void cancelRead() noexcept = 0;
-    virtual void load(std::size_t first, std::span<dark_matter::Particle const> block) = 0;
-    virtual void fetch(std::size_t first, std::span<dark_matter::Particle> block) = 0;
-
-    std::size_t blockSize() const {
-        auto const n = count();
-        return std::min<std::size_t>(8192, n / 2 + n % 2);
-    }
-};
-
-struct GravityCheckpoint {
-    double length;
-    double constant;
-    // A non-null vector selects a joint checkpoint, even when empty before a read.
-    std::vector<dark_matter::Particle> *particles = nullptr;
-    gravity::Method method = gravity::Method::multigrid;
-    // A stream selects the same joint format and takes precedence over the vector.
-    ParticleStream *stream = nullptr;
-};
 
 namespace detail {
 
@@ -294,8 +267,7 @@ void output(Hierarchy const &mesh, std::string const &base, int cycle, double ti
         }
         auto const fractions = [&](bool enabled, auto const& names) {
             if (enabled)
-                for (auto const name : names)
-                    publish(name, DB_QUADVAR, DBPutMultivar);
+                for (auto const name : names) publish(name, DB_QUADVAR, DBPutMultivar);
         };
         auto const& hydro = getOptions().hydro;
         fractions(hydro.sahaDeuteriumIons, visualization::kDeuteriumIonNames);
@@ -305,6 +277,7 @@ void output(Hierarchy const &mesh, std::string const &base, int cycle, double ti
         fractions(hydro.sahaIsoformylIons, visualization::kIsoformylIonNames);
         fractions(hydro.sahaDeuteratedOxygenIons, visualization::kDeuteratedOxygenIonNames);
         fractions(hydro.sahaDeuteratedOxygen, visualization::kDeuteratedOxygenNames);
+        fractions(hydro.sahaCarbonHydrides, visualization::kCarbonHydrideNames);
         fractions(hydro.sahaLithiumHydrides, visualization::kLithiumHydrideNames);
         fractions(hydro.sahaHeliumHydrides,
             std::array{visualization::kHeHPlusFractionName, visualization::kHeDPlusFractionName});
@@ -461,7 +434,7 @@ namespace detail {
             // Version 1 had only 2D rectangular patches and five columns per row.
             // Fixed Euler meshes use version 2. Version 3 stores the angular
             // velocity alongside the original modes in the mesh basis. Version 4
-            // stores ideal MHD on a fixed grid, with optional CT potentials.
+            // stores MHD with optional CT potentials and magnetic diffusivity.
             // Version 5 stores supercomoving Euler modes and the complete scale law.
             // Version 6 adds the physical units for periodic Euler-Poisson.
             // Version 7 records rotation and its clock alongside the expansion law.
@@ -493,9 +466,18 @@ namespace detail {
                     gravity || coupled || scaled || omega.rotating() || requires { requires State::kSRHD; } ||
                     requires { requires State::kHelmholtz; }))
                 throw std::invalid_argument("Invalid fixed AMR profile configuration");
-            int const version = attribute(key,
-                advected ? 11 : profile ? 10 : coupled ? 9 : gravity ? (mixed ? 8 : 6) : mhd ? 4 :
+            // Version 12 extends the mixed checkpoint with a stellar suffix.
+            bool const stellar = gravity && gravity->stars;
+            if (stellar && (!mixed || gravity->stream))
+                throw std::invalid_argument("Star formation requires local particle storage");
+            int const format = attribute(key,
+                stellar ? 12 : advected ? 11 : profile ? 10 : coupled ? 9 : gravity ? (mixed ? 8 : 6) : mhd ? 4 :
                 scaled ? (omega.rotating() ? 7 : 5) : omega.rotating() ? 3 : 2);
+            if ((format == 12) != stellar || (!writing && !stellar && (file.attrExists("star_count") ||
+                    file.attrExists("star_reference_density") || file.nameExists("star_births"))))
+                throw std::runtime_error("Incompatible AMR star formation in " + path);
+            // The gas and particle tables themselves retain the version 8 layout.
+            int const version = stellar ? 8 : format;
             if ((version == 11) != advected || (version == 10) != (profile && !advected))
                 throw std::runtime_error("Incompatible AMR profile checkpoint in " + path);
             if ((version == 9) != coupled || (!writing && !coupled &&
@@ -523,7 +505,7 @@ namespace detail {
                     throw std::runtime_error("Unexpected AMR particle data in " + path);
                 }
                 if (version != 4)
-                    forbid("mhd_ct");
+                    forbid("mhd_ct", "magnetic_diffusivity");
                 if (version != 5 && version != 7)
                     forbid("scale_initial", "scale_rate", "hubble_constant", "omega_radiation",
                         "omega_matter", "omega_curvature", "omega_lambda", "contracting",
@@ -539,17 +521,15 @@ namespace detail {
             if (gravity) {
                 require("gravity_box_length", gravity->length);
                 require("gravity_constant", gravity->constant);
-                if (writing || file.attrExists("gravity_solver"))
+                if (writing || stellar || file.attrExists("gravity_solver"))
                     require("gravity_solver", int(gravity->method));
                 else if (gravity->method != gravity::Method::multigrid)
                     throw std::runtime_error("Legacy AMR gravity checkpoints use multigrid");
             }
-            if ((version == 4) != mhd) {
+            if ((version == 4) != mhd)
                 throw std::runtime_error("Incompatible AMR fluid model in " + path);
-            }
-            if ((version == 5 || version == 7) != scaled) {
+            if ((version == 5 || version == 7) != scaled)
                 throw std::runtime_error("Incompatible AMR grid scale in " + path);
-            }
             if (version >= 2 && version <= 11) {
                 require("dimensions", D);
                 require("layout_mode", int(mesh.layoutMode()));
@@ -557,9 +537,8 @@ namespace detail {
             } else if (version != 1 || D != 2 || mesh.layoutMode() != LayoutMode::patch) {
                 throw std::runtime_error("Incompatible AMR checkpoint version in " + path);
             }
-            if ((version == 3 || version == 7) != omega.rotating()) {
+            if ((version == 3 || version == 7) != omega.rotating())
                 throw std::runtime_error("Incompatible AMR grid rotation in " + path);
-            }
             if (omega.rotating()) {
                 require("omega_x", omega.x);
                 require("omega_y", omega.y);
@@ -594,12 +573,15 @@ namespace detail {
             bool ct = false;
             if constexpr (mhd) {
                 double const gamma = State::adiabaticIndex();
-                if (!(std::isfinite(gamma) && gamma > 1)) {
+                if (!(std::isfinite(gamma) && gamma > 1))
                     throw std::runtime_error("Invalid AMR MHD gamma in " + path);
-                }
                 require("gamma", gamma);
                 ct = mesh.useCT();
                 require("mhd_ct", int(ct));
+                if (!writing && file.attrExists("magnetic_diffusivity") != (mesh.magneticDiffusivity() > 0))
+                    throw std::runtime_error("Incompatible magnetic diffusivity in " + path);
+                if (mesh.magneticDiffusivity())
+                    require("magnetic_diffusivity", mesh.magneticDiffusivity());
             } else if constexpr (requires { requires State::kHelmholtz; }) {
                 State::checkpointEos(require);
             } else if constexpr (requires { requires State::kSRHD; }) {
@@ -613,11 +595,8 @@ namespace detail {
                 require("pressure_switch", getOptions().hydro.dualEnergy.pressureSwitch);
                 require("update_switch", getOptions().hydro.dualEnergy.updateSwitch);
             }
-            if constexpr (!writing) {
-                if (!ct && (file.nameExists("ct_background") || file.nameExists("ct_potential"))) {
-                    throw std::runtime_error("Unexpected AMR CT data in " + path);
-                }
-            }
+            if (!writing && !ct && (file.nameExists("ct_background") || file.nameExists("ct_potential")))
+                throw std::runtime_error("Unexpected AMR CT data in " + path);
             int const nSpecies = expected.value_or(speciesCount(mesh));
             if (nSpecies && !requires { mesh.species(0); }) {
                 throw std::invalid_argument("Species require a hydro mesh");
@@ -629,6 +608,9 @@ namespace detail {
             // An absent marker in an older checkpoint means jump tagging.
             if (getOptions().amr.shadow || (!writing && file.attrExists("amr_shadow")))
                 require("amr_shadow", int(getOptions().amr.shadow));
+            if (!writing && file.attrExists("amr_patch_time") != getOptions().amr.patchTime)
+                throw std::runtime_error("Incompatible amr.patchTime in " + path);
+            if (getOptions().amr.patchTime) require("amr_patch_time", 1);
             require("regrid_interval", getOptions().amr.regridInterval);
             step.cycle = attribute("cycle", step.cycle);
             // Older checkpoints and fixed-cycle intervals are aligned to cycle zero.
@@ -935,13 +917,18 @@ namespace detail {
                 if constexpr (writing) {
                     dark_matter::detail::transferParticles<true>(
                         file, path, gravity->length, *gravity->particles);
+                    if (stellar) transferStars<true>(file, path, step.time,
+                        gravity->particles->size(), *gravity->stars, attribute, require);
                     finish();
                 } else {
                     // Keep the caller's particles intact until gas restoration succeeds.
                     std::vector<dark_matter::Particle> bodies;
                     dark_matter::detail::transferParticles<false>(file, path, gravity->length, bodies);
+                    star_formation::Population stars;
+                    if (stellar) transferStars<false>(file, path, step.time, bodies.size(), stars, attribute, require);
                     finish();
                     gravity->particles->swap(bodies);
+                    if (stellar) *gravity->stars = std::move(stars);
                 }
             } else {
                 finish();

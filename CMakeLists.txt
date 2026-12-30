@@ -66,6 +66,10 @@ if(NOT DEFINED CMAKE_CUDA_STANDARD)
   set(CMAKE_CUDA_STANDARD 20)
 endif()
 find_package(HPX CONFIG REQUIRED PATHS "$ENV{HOME}/local/hpx/${CMAKE_BUILD_TYPE}")
+option(OCTOII_WITH_APEX "Instrument AMR phases using the HPX APEX backend" OFF)
+if(OCTOII_WITH_APEX AND NOT HPX_WITH_APEX)
+  message(FATAL_ERROR "OCTOII_WITH_APEX requires an HPX installation built with HPX_WITH_APEX=ON")
+endif()
 find_library(OCTOII_STACKTRACE_LIBRARY
   NAMES stdc++exp stdc++_libbacktrace
   HINTS ${CMAKE_CXX_IMPLICIT_LINK_DIRECTORIES}
@@ -330,6 +334,10 @@ target_compile_options(dg_constants_benchmark PRIVATE -ffunction-sections -fdata
 
 add_library(amr_parallel STATIC src/amr_parallel.cpp src/amr_collectives.cpp src/amr_poisson.cpp)
 target_link_libraries(amr_parallel PUBLIC dg_transforms HPX::hpx)
+if(OCTOII_WITH_APEX)
+  target_sources(amr_parallel PRIVATE src/amr_apex.cpp)
+  target_compile_definitions(amr_parallel PUBLIC OCTOII_WITH_APEX)
+endif()
 target_compile_options(amr_parallel PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
 target_link_options(amr_parallel INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
@@ -409,6 +417,20 @@ if(BUILD_TESTING)
   add_executable(compare_patch_fields benchmark/compare_patch_fields.cpp)
   target_link_libraries(compare_patch_fields PRIVATE HDF5::HDF5)
   set(OCTOII_AMR_LAUNCHER "" CACHE STRING "Optional two-locality HPX launcher, e.g. mpiexec -n 2")
+  if(OCTOII_WITH_APEX)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_executable(check_amr_apex tests/check_amr_apex.cpp)
+    target_link_libraries(check_amr_apex PRIVATE amr_hydro dark_matter ${OCTOII_STACKTRACE_LIBRARY})
+    add_test(NAME Amr.Apex COMMAND ${Python3_EXECUTABLE} -B
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_amr_apex.py $<TARGET_FILE:check_amr_apex>)
+    set_tests_properties(Amr.Apex PROPERTIES TIMEOUT 120)
+    if(OCTOII_AMR_LAUNCHER)
+      add_test(NAME AmrDistributed.Apex COMMAND ${Python3_EXECUTABLE} -B
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_amr_apex.py $<TARGET_FILE:check_amr_apex>
+        "${OCTOII_AMR_LAUNCHER}")
+      set_tests_properties(AmrDistributed.Apex PROPERTIES PROCESSORS 2 TIMEOUT 180)
+    endif()
+  endif()
   if(OCTOII_AMR_LAUNCHER)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set(amr_check_options)
@@ -500,6 +522,9 @@ if(BUILD_TESTING)
   set_tests_properties(AmrParallel.Sod AmrParallel.OctreeSod AmrParallel.Sedov
     PROPERTIES ENVIRONMENT "APEX_DISABLE=1" PROCESSORS 2)
 endif()
+add_executable(ader_patch_time EXCLUDE_FROM_ALL benchmark/ader_patch_time/compare.cpp src/util.cpp)
+target_compile_options(ader_patch_time PRIVATE ${CXX_FLAGS})
+target_link_libraries(ader_patch_time PRIVATE amr_hydro ${OCTOII_STACKTRACE_LIBRARY})
 add_executable(amr_benchmark EXCLUDE_FROM_ALL benchmark/amr_benchmark.cpp src/util.cpp)
 target_link_libraries(amr_benchmark PRIVATE amr_hydro ${OCTOII_STACKTRACE_LIBRARY})
 
@@ -721,6 +746,24 @@ endif()
 # ------------------------------------------------------------------------------
 # OCTOII EXECUTABLE
 # ------------------------------------------------------------------------------
+# Crash diagnostics use Boost.Stacktrace and libbacktrace independently of
+# the C++23 std::stacktrace support library used by real.hpp.
+add_library(octoII_stacktrace STATIC src/stack_trace.cpp include/stack_trace.hpp)
+target_include_directories(octoII_stacktrace PUBLIC "${PROJECT_SOURCE_DIR}/include")
+if(NOT MSVC)
+  if(NOT TARGET Boost::headers)
+    find_package(Boost CONFIG REQUIRED)
+  endif()
+  list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
+  find_package(Libbacktrace REQUIRED)
+  list(POP_BACK CMAKE_MODULE_PATH)
+  target_link_libraries(octoII_stacktrace PRIVATE Boost::headers Libbacktrace::libbacktrace ${CMAKE_DL_LIBS})
+  target_compile_definitions(octoII_stacktrace PRIVATE BOOST_STACKTRACE_USE_BACKTRACE)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(octoII_stacktrace PRIVATE -fno-omit-frame-pointer)
+  endif()
+endif()
+
 add_hpx_executable(
   octoII
   DEPENDENCIES
@@ -737,12 +780,17 @@ add_hpx_executable(
     dark_matter
     lpt
     grid_io
+    octoII_stacktrace
     ${OCTOII_STACKTRACE_LIBRARY}
   SOURCES
     ${octoII_src}
   HEADERS
     ${octoII_header}
 )
+set_target_properties(octoII PROPERTIES ENABLE_EXPORTS ON)
+if(BUILD_TESTING AND UNIX)
+  add_subdirectory(tests/stacktrace)
+endif()
 include(cmake/binary_puncture.cmake)
 include(cmake/binary_inspiral.cmake)
 include(cmake/amr_spacetime.cmake)
@@ -1068,6 +1116,9 @@ if(BUILD_TESTING)
         ENVIRONMENT "APEX_DISABLE=1")
     endif()
   endif()
+  add_test(NAME Problems.StarFormationRestart COMMAND ${CMAKE_COMMAND}
+    -Ddriver=$<TARGET_FILE:octoII> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_star_formation.cmake)
+  set_tests_properties(Problems.StarFormationRestart PROPERTIES ENVIRONMENT "APEX_DISABLE=1" TIMEOUT 120)
   problem_test(DarkMatter --run.problem=dark_matter --grid.cellsPerAxis=8
     --initial.totalMass=0.03 --initial.particleCount=177 --run.finalTime=0.01)
   set_tests_properties(Problems.DarkMatter PROPERTIES PASS_REGULAR_EXPRESSION "particles=177 mass=0[.]03")
@@ -1899,6 +1950,12 @@ if(BUILD_TESTING)
   target_compile_options(dark_matter_tests PRIVATE
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
   gtest_discover_tests(dark_matter_tests)
+  add_executable(star_formation_tests tests/test_star_formation.cpp src/constants.cpp src/random.cpp)
+  target_link_libraries(star_formation_tests PRIVATE gravity dark_matter amr_hydro GTest::gtest_main
+    HPX::hpx grid_io ${OCTOII_STACKTRACE_LIBRARY})
+  target_compile_options(star_formation_tests PRIVATE ${CXX_FLAGS}
+    $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+  gtest_discover_tests(star_formation_tests PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   add_executable(treepm_tests tests/test_treepm.cpp src/constants.cpp src/random.cpp)
   target_link_libraries(treepm_tests PRIVATE gravity dark_matter amr_hydro GTest::gtest_main
     HPX::hpx grid_io ${OCTOII_STACKTRACE_LIBRARY})
@@ -1971,6 +2028,7 @@ if(BUILD_TESTING)
     src/amr_radiation_hydro.cpp
     tests/test_amr_parallel.cpp
     tests/test_amr_hydro.cpp
+    tests/test_amr_patch_time.cpp
     tests/test_amr_shadow.cpp
     tests/test_amr_ratio.cpp
     tests/test_amr_ratio_radiation.cpp
@@ -2077,6 +2135,7 @@ if(BUILD_TESTING)
       PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   endif()
   add_executable(mhd_tests tests/test_mhd.cpp tests/test_amr_mhd.cpp tests/test_mhd_literature.cpp)
+  target_sources(mhd_tests PRIVATE tests/test_mhd_ohmic.cpp)
   target_link_libraries(mhd_tests PRIVATE amr_mhd HPX::hpx grid_io ${OCTOII_STACKTRACE_LIBRARY})
   target_sources(mhd_tests PRIVATE tests/test_amr_ratio_mhd.cpp tests/test_amr_simd.cpp tests/test_volume_mhd.cpp)
   add_executable(weno_tests tests/weno_reconstruction.cpp tests/weno_uniform.cpp

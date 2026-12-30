@@ -401,11 +401,10 @@ namespace {
         return fraction;
     }
 
-    // Spin-normalized linear singlet rotor and independent oscillators.
-    // Bound each ladder separately at the CO + ion threshold to keep
-    // the high-temperature sum finite. The bend is doubly degenerate.
-    Internal formylSpectrum(double t, double binding, double mhz, std::array<double, 3> modes) {
-        double const theta = planck * 1.e6 * mhz / k;
+    // Linear rotor and independent oscillators. Bound each ladder
+    // separately at dissociation to keep the high-temperature sum finite.
+    template <std::size_t N>
+    Internal linearSpectrum(double t, double binding, double theta, std::array<double, N> modes) {
         Internal q{t / theta, t, 1};
         // A ladder of N states contributes (1-exp(-N x))/(1-exp(-x)).
         // Differentiate the same factors for excitation and Cv.
@@ -419,13 +418,29 @@ namespace {
             q.cv += power * (x < 1.e-4 ? 1 - x * x / 12 : e * (x + e));
         };
         factor(binding, -1);    // Integrate the rotor up to the threshold.
-        for (int i = 0; i < 3; ++i) {
+        for (std::size_t i = 0; i < N; ++i) {
             double const level = modes[i] * hc;
-            int const multiplicity = i == 1 ? 2 : 1;
+            int const multiplicity = i == 1 ? 2 : 1;    // Doubly degenerate formyl bend.
             factor(level, multiplicity);
             factor(std::ceil(binding / level) * level, -multiplicity);
         }
         return q;
+    }
+
+    Internal formylSpectrum(double t, double binding, double mhz, std::array<double, 3> modes) {
+        return linearSpectrum(t, binding, planck * 1.e6 * mhz / k, modes);
+    }
+
+    // X 2Pi neutrals (unresolved electronic weight 4) and X 1Sigma+ ions
+    // (weight 1). Nuclear spins cancel. Dissociation into C or C+ plus
+    // a neutral H/D uses the same electronic weights as the atomic solver.
+    Molecule carbonHydride(double n, double t, double isotope, bool ion,
+        double binding, double b0, double fundamental) {
+        auto q = linearSpectrum(t, binding, b0 * hc, std::array{fundamental});
+        if (!ion)
+            q.sum *= 4;
+        constexpr double carbonIon = 12. - 0.00054858;
+        return associationPair(q, n, t, reduced(ion ? carbonIon : 12., isotope), binding, ion ? 12 : 18);
     }
 
     struct Hydrogen {
@@ -442,6 +457,7 @@ namespace {
         Molecule hdPlus, d2Plus, h2dPlus, hd2Plus, d3Plus;
         Molecule hehPlus, hedPlus;
         Molecule lih, lid, lihPlus, lidPlus;
+        Molecule ch, cd, chPlus, cdPlus;
 
         Hydrogen(SahaMixture const& mix, double rho, double t) {
             if (!mix.sahaH2)
@@ -453,7 +469,7 @@ namespace {
                     he += n.fraction / n.mass;
                 else if (mix.sahaLithiumHydrides && n.charge == 3)
                     li += n.fraction / n.mass;
-                else if (mix.sahaOxygenMolecules && n.charge == 6)
+                else if ((mix.sahaOxygenMolecules || mix.sahaCarbonHydrides) && n.charge == 6)
                     carbon += n.fraction / n.mass;
                 else if (mix.sahaOxygenMolecules && n.charge == 8)
                     oxygen += n.fraction / n.mass;
@@ -465,7 +481,7 @@ namespace {
                     he += n.number;
                 else if (mix.sahaLithiumHydrides && n.charge == 3)
                     li += n.number;
-                else if (mix.sahaOxygenMolecules && n.charge == 6)
+                else if ((mix.sahaOxygenMolecules || mix.sahaCarbonHydrides) && n.charge == 6)
                     carbon += n.number;
                 else if (mix.sahaOxygenMolecules && n.charge == 8)
                     oxygen += n.number;
@@ -568,6 +584,25 @@ namespace {
                 d2 = molecule<dd>(rho, t);
                 if (h > 0)
                     hdGas = molecule<hd>(rho, t);
+            }
+            if (mix.sahaCarbonHydrides && carbon > 0) {
+                // ATcT 1.202, 0 K, C + H - CH (J/mol). CH+ dissociation to C+ + H
+                // from Hechtfischer et al. (ATcT reaction 2452.1).
+                constexpr double neutral = (711393 + 216034 - 592977) / 8.314462618;
+                constexpr double ion = 32946.7 * hc;
+                // B0 and fundamental in cm^-1. CD and CD+ thresholds use
+                // the vibrational zero-point differences in the same well.
+                // CH/CD spectroscopy and approximations are documented in README.
+                // CH+ and CD+  https://arxiv.org/pdf/1802.10032#page=5
+                //              https://arxiv.org/pdf/1004.5271#page=2
+                if (h > 0) {
+                    ch = carbonHydride(rho * avo, t, protium, false, neutral, 14.1923933, 2732.978138);
+                    chPlus = carbonHydride(rho * avo, t, protium, true, ion, 13.93136, 2739.670097);
+                }
+                if (d > 0) {
+                    cd = carbonHydride(rho * avo, t, deuterium, false, neutral + 372.49 * hc, 7.70187357, 2032.03419);
+                    cdPlus = carbonHydride(rho * avo, t, deuterium, true, ion + 372.42 * hc, 7.56474, 2035.40);
+                }
             }
             if (he > 0) {
                 // Use the He-4 molecular data for the whole helium ladder.
@@ -697,8 +732,12 @@ namespace {
             }
         }
 
-        bool bindsOxygen() const {
-            return oxygen > 0 && (carbon > 0 || h > 0 || od.association > 0);
+        bool carbonHydrides() const {
+            return ch.association > 0 || cd.association > 0;
+        }
+
+        bool bindsCarbonOrOxygen() const {
+            return carbonHydrides() || (oxygen > 0 && (carbon > 0 || h > 0 || od.association > 0));
         }
 
         double abundance() const {

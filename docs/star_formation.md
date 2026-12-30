@@ -1,0 +1,120 @@
+# Enzo star formation
+
+`--starFormation.enabled=true` turns on [Enzo Method 0](https://enzo.readthedocs.io/en/latest/physics/star_particles.html#method-0-cen-ostriker)
+(`StarParticleCreation = 1`) in the local 3D periodic gas and particle solver.
+Both RK and ADER use the same source at the end of each accepted coarse step,
+including when the finer levels subcycle. This corresponds to Enzo's
+[once-per-root-step option](https://github.com/enzo-project/enzo-dev/blob/ff0939231ba3900ef579244f2084c6749da1e817/src/enzo/Grid_StarParticleHandler.C#L808-L844).
+OctoII leaves creation off by default.
+
+For example, this small cosmology run uses deliberately permissive density
+and particle mass thresholds and prescribes rapid cooling to exercise
+creation with the Jeans test enabled. These are test values. Calibrate
+them for the physical system and resolution of a scientific run.
+
+```sh
+./octoII --hpx:threads=1 --run.problem=cosmology_3d \
+  --grid.cellsPerAxis=8 --grid.boxLength=100 --grid.scale.initial=0.02 \
+  --initial.particleCount=512 --run.finalTime=0.0001 \
+  --starFormation.enabled=true --starFormation.overdensityThreshold=0 \
+  --starFormation.minimumMass=0 --starFormation.coolingTime=0.001 \
+  --checkpoint.interval=1
+```
+
+The gas projection stores unresolved velocity variance as heat. In the
+8³ CPU check above, the first step created 249 stars. With the same
+initial conditions and the default adiabatic setting it created none.
+
+A fresh 2LPT start needs FFTW3. For other periodic Euler–Poisson problems,
+enable `--gravity.darkMatter=true`. Distributed particle ownership requires
+fixed global ID ranges during a step, so `--amr.distributed=true` is
+rejected when creation is enabled. The implementation covers formation and
+subsequent collisionless motion. It does not inject supernova energy,
+ejecta or radiation.
+
+## Prescription
+
+[Cen & Ostriker (1992)](https://ntrs.nasa.gov/citations/19930031017)
+model star formation by converting a fraction of collapsing gas into a
+collisionless particle. [Bryan et al. (2014), §8.2.2](https://arxiv.org/pdf/1307.2265#page=28)
+describe Enzo's implementation and the separate feedback model. For the
+inequalities, Jeans mass and order of operations OctoII follows
+[`star_maker2.F`, lines 143–283](https://github.com/enzo-project/enzo-dev/blob/ff0939231ba3900ef579244f2084c6749da1e817/src/enzo/star_maker2.F#L143-L283)
+and its [default parameters](https://github.com/enzo-project/enzo-dev/blob/ff0939231ba3900ef579244f2084c6749da1e817/src/enzo/SetDefaultGlobalValues.C#L585-L610).
+
+| Option under `starFormation.` | Default | Meaning |
+| --- | ---: | --- |
+| `enabled` | false | Create star particles |
+| `overdensityThreshold` | 100 | Minimum gas density in units of the initial mean total matter density for cosmology, or in code units otherwise |
+| `useJeans` | true | Require the gas cell mass to reach the local Jeans mass |
+| `temperatureThreshold` | 11000 | Maximum temperature in kelvin for skipping the cooling test |
+| `coolingTime` | −1 | Uniform cooling time in code time units, with −1 for no cooling |
+| `efficiency` | 1 | Fraction converted per free-fall time, from 0 to 1 |
+| `minimumMass` | 10⁹ | Minimum mass of an individual star particle in solar masses |
+| `minimumTime` | 10⁶ | Minimum dynamical time recorded at birth, in years |
+
+Only active leaf cells are candidates. Each must meet the gas density
+threshold and have strictly negative centered velocity divergence.
+A periodic neighbor across a coarse–fine interface supplies restricted
+momentum and density or its coarse mean. All decisions use the same
+pre-conversion state. Cloud-in-cell deposition of existing collisionless
+particles at the candidate's resolution supplies $\rho_p$.
+
+$$
+t_{\rm ff}=\sqrt{\frac{3\pi}{32G(\rho_g+\rho_p)}},\qquad
+M_J=\frac{\pi}{6\sqrt{\rho_g}}
+       \left(\frac{\pi c_{\rm iso}^2}{G}\right)^{3/2}.
+$$
+
+The gas must have $t_{\rm cool}\le t_{\rm ff}$ or $T\le T_{\rm threshold}$.
+The coupled gravity driver is adiabatic. The optional uniform cooling
+time affects only this decision. The C++ source accepts a cell-specific
+cooling-time callback. Named species supply the mean molecular weight for
+temperature recovery and the non-H/He mass fraction for stellar
+metallicity. Anonymous gas uses $P/\rho_g=c_{\rm iso}^2$ and zero metallicity.
+Enzo uses $c_{\rm iso}^2=1.3095\times10^8\,T$ in cgs units for the Jeans test.
+
+For a qualifying cell of mass $M_g=\rho_g\Delta x^3$ the proposed mass is
+
+$$
+M_\star = M_g\min\left(0.9,\epsilon\frac{\Delta t}{t_{\rm ff}}\right).
+$$
+
+Below the minimum particle mass nothing changes. Otherwise a particle
+inherits the cell center, mass-weighted velocity, metallicity, accepted
+time and $\max(t_{\rm ff},t_{\rm min})$. The time floor affects only the
+stored attribute. The source scales all modes of density, momentum,
+energy and partial densities by $q=1-M_\star/M_g$, and the entropy tracer
+by $q^{1/\gamma}$. This preserves specific internal energy and gas
+velocity. Combined mass and momentum are conserved. A collisionless
+particle carries no thermal energy, and the new mass distribution can
+change the discrete gravitational binding energy. Both effects enter
+the reported total energy change.
+
+The frozen cosmology box uses Mpc, Mpc/$c$ and its physical matter
+density. In other problems `hydro.densityUnit` and `hydro.velocityUnit`
+set the cgs scales, with $t_{\rm unit}=\sqrt{G_{\rm code}/(G_{\rm cgs}\rho_{\rm unit})}$.
+The conversions use OctoII's physical constants and Enzo's $3.15\times10^7$
+seconds per year.
+
+## Output and restart
+
+The particle CSV includes the original dark matter followed by stars in
+birth order. Join the companion `<base>.<cycle>.stars.csv` on `id` for
+creation time and dynamical time in code units and metallicity by mass.
+ROCKSTAR receives only the original dark matter population.
+`particle_mass` includes both populations. `stellar_mass` is the stellar
+contribution in code units.
+
+Re-use the same options and supply `--checkpoint.restart=<file>`.
+Version 12 stores the birth records, reference density and formation
+settings alongside the gas and seven-column particle rows. It checks
+metadata and stellar records before publishing the restored state.
+Runs with formation disabled retain version 8 for mixed checkpoints.
+The two versions are deliberately incompatible to avoid silently
+reclassifying existing particles.
+
+Build the `star_formation_tests` target and run
+`ctest -R '^(CenOstriker|StarFormation)\.' --output-on-failure`.
+Build `octoII` and run `ctest -R '^Problems[.]StarFormationRestart$' --output-on-failure`
+to compare both particle tables at restart and after further evolution.

@@ -111,15 +111,21 @@ typename HydroImpl<I, D, Model>::Fields HydroImpl<I, D, Model>::padded(int p, St
                 auto& row = result[f];
                 if (g.count > 1) {
                     for (int c = 0; c < g.count; ++c) {
-                        auto const values =
-                            restrictChild<D, order>(predict(halo.donor(g, c), f, stage.fine()), c);
+                        auto const cell = halo.donor(g, c);
+                        auto const weights = kAder && stage.bins ?
+                            stage.coarse(stage.bins[cell.patch]) : stage.fine();
+                        auto const values = restrictChild<D, order>(predict(cell, f, weights), c);
                         for (int m = 0; m < modes; ++m) {
                             row[m][dst] += values[m];
                         }
                     }
                 } else if (g.child >= 0) {
                     auto const values = prolong<D, order>(
-                        predict(g.first, f, stage.coarse(region(q).level)), g.child);
+                        predict(g.first, f, stage.coarse(stage.level(layout_, q))), g.child);
+                    for (int m = 0; m < modes; ++m)
+                        row[m][dst] = values[m];
+                } else if (kAder && stage.bins && stage.bins[q] < stage.firstLevel) {
+                    auto const values = predict(g.first, f, stage.coarse(stage.bins[q]));
                     for (int m = 0; m < modes; ++m)
                         row[m][dst] = values[m];
                 } else {
@@ -145,6 +151,7 @@ auto& HydroImpl<I, D, Model>::limiterStorage(int p, int stage) {
 template <typename I, int D, template <typename, int> class Model>
 void HydroImpl<I, D, Model>::limit(int scratch, Stage stage, bool check,
     std::span<Moments> budget, bool synchronized) {
+    OCTOII_APEX_PHASE(limitTime, "hydro.limit");
     if (getOptions().hydro.weno()) {
         auto const block = [&](size_t p) -> species::Block & { return grids_[p].species_; };
         auto const reconstruct = [&](int level) {
@@ -186,13 +193,13 @@ void HydroImpl<I, D, Model>::limit(int scratch, Stage stage, bool check,
         return;
     }
     onOwners([&](size_t p) {
-        if (region(p).level >= stage.firstLevel) {
+        if (stage.level(layout_, p) >= stage.firstLevel) {
             grids_[p].limiterSums(
                 limiterStorage(p, scratch), [&] { return padded(p, stage); }, check);
         }
     });
     onOwners([&](size_t p) {
-        if (region(p).level >= stage.firstLevel) {
+        if (stage.level(layout_, p) >= stage.firstLevel) {
             grids_[p].applySums(limiterStorage(p, scratch),
                 budget.empty() ? nullptr : &budget[p], synchronized);
         }
@@ -237,8 +244,9 @@ void HydroImpl<I, D, Model>::synchronizeTau(int p, Stage stage) requires(hasTrac
         auto& maximum = energy[g.slot];
         for (int j = 0; j < g.count; ++j) {
             auto const [q, i] = exchange_.halos[p].donor(g, j);
-            if (region(q).level < stage.firstLevel) {
-                auto const weights = stage.coarse(region(q).level);
+            int const level = stage.level(layout_, q);
+            if (level < stage.firstLevel) {
+                auto const weights = stage.coarse(level);
                 auto const &donor = grids_[q];
                 double value;
                 if constexpr (kAder) {

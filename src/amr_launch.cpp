@@ -378,6 +378,8 @@ Result launchInterval(Mesh &grid, double time, double end, int maxCycles, TimeSt
         return evolve(grid, time, end, maxCycles, stepping, length, constant,
             particles, !particles.empty(), nullptr, endpoint);
     }
+    if (stepping == TimeStepping::patch)
+        throw std::invalid_argument("Patch time stepping requires one HPX locality");
     // Worker construction uses the run options already broadcast to all sites.
     auto const &frame = getOptions().grid;
     auto const &omega = grid.omega();

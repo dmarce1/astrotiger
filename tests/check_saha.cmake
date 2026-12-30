@@ -163,3 +163,11 @@ check_run("Incompatible helmholtz_zbar" ${carbon} ${formyl} ${isoformyl} ${resum
 check_run(1 ${carbon} ${formyl} ${isoformyl} --checkpoint.interval=1)
 check_run(2 ${carbon} ${formyl} ${isoformyl} ${resume})
 check_run("Incompatible helmholtz_zbar" ${carbon} ${formyl} ${resume})
+
+# Carbon hydrides are independent of the oxygen and formyl modes.
+set(ch --hydro.sahaCarbonHydrides=true)
+check_run("sahaCarbonHydrides requires" ${molecular} ${ch})
+check_run("Incompatible helmholtz_zbar" ${carbon} ${formyl} ${isoformyl} ${ch} ${resume})
+check_run(1 ${molecular} ${resolved} ${ch} --checkpoint.interval=1)
+check_run(2 ${molecular} ${resolved} ${ch} ${resume})
+check_run("Incompatible helmholtz_zbar" ${molecular} ${resolved} ${resume})

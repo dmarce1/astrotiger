@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <ratio>
@@ -313,6 +314,12 @@ private:
         int firstLevel;
         // One-level balance leaves at most one waiting donor level.
         int waitingStep = 0;
+        std::uint8_t const *bins = nullptr;
+        int level(Layout const &layout, size_t p) const {
+            if constexpr (kAder)
+                if (bins) return bins[p];
+            return layout[p].level;
+        }
         int substep(int parent) const {
             return parent < firstLevel ? waitingStep : 0;
         }
@@ -357,7 +364,7 @@ private:
         bool provisional = false, std::array<double, 2>* scale = nullptr) const
         requires(!kAder);
     FaceFlux aderFlux(
-        Interface const& face, int timeChild, RotationSample<order> sample, MassModes* mass) const
+        Interface const &face, int timeChild, int timeDelta, RotationSample<order> sample, MassModes *mass) const
         requires(kAder);
     void lift(Interface const& face, int sign, FaceFlux const& flux, double dt, int stage);
     void subcycleFlux(Interface const& face, FaceFlux& correction, double fineDt, Stage stage)
@@ -369,7 +376,8 @@ private:
     void checkFrame() const;
     Options::Grid::Omega solverOmega(double a) const;
     void attempt(double dt, int coarsest, int finest, cosmology::State startScale,
-        bool distributedGpu, bool retainMass, bool replayCpu, bool saveSpeeds);
+        bool distributedGpu, bool retainMass, bool replayCpu, bool saveSpeeds,
+        std::uint8_t const *bins);
 
     int width_;
     int levels_;

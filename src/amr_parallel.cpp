@@ -4,6 +4,9 @@
 #include <exception>
 #include <vector>
 
+#ifdef OCTOII_WITH_APEX
+#include <hpx/functional.hpp>
+#endif
 #include <hpx/future.hpp>
 #include <hpx/modules/async_local.hpp>
 #include <hpx/modules/runtime_local.hpp>
@@ -46,7 +49,12 @@ void runPatches(size_t count, size_t workers, void const *context,
     std::exception_ptr failure;
     try {
         for (size_t i = 1; i < n; ++i) {
+#ifdef OCTOII_WITH_APEX
+            tasks.push_back(hpx::async(hpx::launch::async,
+                hpx::annotated_function(drain, "octoII.amr.patch_worker")));
+#else
             tasks.push_back(hpx::async(hpx::launch::async, drain));
+#endif
         }
         drain();
     } catch (...) {

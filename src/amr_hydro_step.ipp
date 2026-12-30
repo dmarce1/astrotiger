@@ -188,7 +188,8 @@ template <typename I, int D, template <typename, int> class Model>
 void HydroImpl<I, D, Model>::attempt(
     double dt, int coarsest, int finest, cosmology::State startScale,
     [[maybe_unused]] bool distributedGpu, [[maybe_unused]] bool retainMass,
-    [[maybe_unused]] bool replayCpu, [[maybe_unused]] bool saveSpeeds) {
+    [[maybe_unused]] bool replayCpu, [[maybe_unused]] bool saveSpeeds,
+    std::uint8_t const *bins) {
     bool const local = finest > coarsest;
     bool const overlap = partition_ && !distributedGpu && overlapHydro(kAder, isHelmholtz);
     bool const varying = varyingRotation();
@@ -275,7 +276,7 @@ void HydroImpl<I, D, Model>::attempt(
     };
     // The CUDA mixture solver builds DG stage polynomials internally.
     // WENO partial densities still use the patch reconstruction schedule.
-    if (!replayCpu && !partition_ && (!weno || speciesCount_ < 2) &&
+    if (!bins && !replayCpu && !partition_ && (!weno || speciesCount_ < 2) &&
         (!kAder || !drift || Grid::kPredictorMeans)) {
         prepareBatch();
     }
@@ -312,7 +313,7 @@ void HydroImpl<I, D, Model>::attempt(
         int const first = firstActiveLevel(tick, coarsest, finest);
         int const child = first == coarsest ? 0 :
             (tick / refinementPower(finest - first)) % refinementRatio();
-        return {0, first, child};
+        return {0, first, child, bins};
     };
     int const fineSteps = refinementPower(finest - coarsest);
     Stage initial = stageAt(0);
@@ -424,6 +425,7 @@ void HydroImpl<I, D, Model>::attempt(
             if (weno && tick)
                 exchangeTraces(start, Trace::state);
             checkedPhase([&] {
+                OCTOII_APEX_PHASE(predictTime, "hydro.ader.predict");
                 if (weno && tick)
                     limit(0, initial);
 #ifdef OCTOII_CUDA
@@ -439,7 +441,7 @@ void HydroImpl<I, D, Model>::attempt(
                 }
 #endif
                 onOwners([&](size_t p) {
-                    int const level = region(p).level;
+                    int const level = initial.level(layout_, p);
                     if (level >= start) {
                         if (overlap)
                             grids_[p].template aderVolume<true>(stepSize(level), nullptr, sample(level));
@@ -452,7 +454,7 @@ void HydroImpl<I, D, Model>::attempt(
             // shared interfaces after unpack, for every fine substep.
             auto const interiors = [&] {
                 onOwners([&](size_t p) {
-                    int const level = region(p).level;
+                    int const level = initial.level(layout_, p);
                     if (level < start) return;
                     auto &grid = grids_[p];
                     if (overlap) grid.aderInterior(stepSize(level), sample(level));
@@ -476,16 +478,17 @@ void HydroImpl<I, D, Model>::attempt(
                     return;
                 }
 #endif
+                OCTOII_APEX_PHASE(fluxTime, "hydro.ader.faces");
                 faces_.forFaces(layout_, exchange_.interfaces, [&](Interface const &face, size_t) {
-                    int const left = region(face.left.patch).level;
-                    int const right = region(face.right.patch).level;
+                    int const left = initial.level(layout_, face.left.patch);
+                    int const right = initial.level(layout_, face.right.patch);
                     int const level = std::max(left, right);
                     if (level >= start) {
                         int const timeChild = local && left != right ?
                             initial.substep(std::min(left, right)) : -1;
                         MassModes mass;
                         auto const flux = aderFlux(
-                            face, timeChild, sample(level), speciesCount_ > 1 ? &mass : nullptr);
+                            face, timeChild, right - left, sample(level), speciesCount_ > 1 ? &mass : nullptr);
                         if (speciesCount_ > 1)
                             transportSpecies(face, mass, stepSize(level), initial, timeChild);
                         if (!interfaceMass_.empty())
@@ -528,6 +531,7 @@ void HydroImpl<I, D, Model>::attempt(
             }
 #endif
             for (int s = 0; !endpointLimited && s < RK::stageCount(); ++s) {
+                OCTOII_APEX_PHASE(stageTime, "hydro.rk.stage");
                 Stage const stage{s, start, initial.waitingStep};
                 std::array<Options::Grid::Omega, steps.size()> rates;
                 if (varying) {
@@ -610,6 +614,7 @@ void HydroImpl<I, D, Model>::attempt(
 #endif
                     if (reconstruct)
                         limit(s, stage, s != 0);
+                    OCTOII_APEX_PHASE(derivativeTime, "hydro.rk.derivative");
 #ifdef OCTOII_CUDA
                     if (batch) {
                         if constexpr (supportsBatch) {
@@ -701,6 +706,7 @@ void HydroImpl<I, D, Model>::attempt(
                         return;
                     }
 #endif
+                    OCTOII_APEX_PHASE(fluxTime, "hydro.rk.faces");
                     faces_.forFaces(layout_, exchange_.interfaces, [&](Interface const &face, size_t mixed) {
                         int const level =
                             std::max(region(face.left.patch).level, region(face.right.patch).level);
@@ -720,6 +726,7 @@ void HydroImpl<I, D, Model>::attempt(
                     });
                 });
             }
+            OCTOII_APEX_PHASE(combineTime, "hydro.rk.combine");
             onOwners([&](size_t p) {
 #ifdef OCTOII_CUDA
                 if (combined) return;
@@ -733,6 +740,7 @@ void HydroImpl<I, D, Model>::attempt(
                 if (!distributedGpu) finishLimiter(batch);
 #endif
         }
+        OCTOII_APEX_PHASE(endpointTime, "hydro.endpoint");
         exchangeTraces(finish, Trace::endpoint);
         constexpr int scratch = RK::stageCount() - 1;
         bool const synchronized = !weno && hasTracer && tick + 1 == fineSteps;
@@ -769,7 +777,7 @@ void HydroImpl<I, D, Model>::attempt(
             }
 #endif
             onOwners([&](size_t p) {
-                if (region(p).level >= finish) {
+                if (endpoint.level(layout_, p) >= finish) {
                     bool const local = isHelmholtz && speciesCount_ > 1 && getOptions().hydro.localPlasma();
                     if constexpr (!hasTracer) {
                         if (!endpointLimited && !local) {

@@ -27,6 +27,7 @@
 #include "riemann_solver.hpp"
 #include "rockstar_settings.hpp"
 #include "scf.hpp"
+#include "star_formation.hpp"
 
 enum class RotationClock : int { physical, supercomoving };
 
@@ -126,6 +127,7 @@ struct Options {
         int batchCycles = 0;
         AmrPartition partition = AmrPartition::level;
         bool shadow = false;
+        bool patchTime = false;
     } amr;
 
     struct Hydro {
@@ -168,6 +170,7 @@ struct Options {
         bool sahaDeuteratedOxygenIons = false;    // OD+, HDO+, D2O+, H2DO+, HD2O+ and D3O+.
         bool sahaFormylIons = false;    // HCO+ and DCO+.
         bool sahaIsoformylIons = false;    // HOC+ and DOC+.
+        bool sahaCarbonHydrides = false;    // CH, CD and their singly charged ions.
         chemistry::Composition::Ionization sahaProjection;
         void useLocalSaha() {
             if (composition.empty())
@@ -189,6 +192,7 @@ struct Options {
         RiemannSolver srhdSolver = kDefaultSrhdSolver;
         RiemannSolver mhdSolver = kDefaultMhdSolver;
         MhdCleaning mhdCleaning = MhdCleaning::ct;
+        double magneticDiffusivity = 0;    // eta = 1/(mu_0 sigma) in code units
         int species = 0;
         chemistry::Composition composition;
         bool fixedPlasma = false;    // Explicit abar/zbar keep labelled tracers passive.
@@ -243,6 +247,8 @@ struct Options {
         int dimensions = 3;
     } gravity;
 
+    star_formation::Parameters starFormation;
+
     scf::Parameters scf;
 
     struct Output {
@@ -296,12 +302,13 @@ struct Options {
         ar & amr.layout & amr.blockSize & amr.levels & amr.ratio & amr.threshold;
         ar & amr.radiationCellsPerAxis & amr.radiationLevels & amr.radiationThreshold;
         ar & amr.regridInterval & amr.subcycle & amr.parallel & amr.distributed & amr.batchCycles;
-        ar & amr.partition & amr.regridByFineStep & amr.shadow;
+        ar & amr.partition & amr.regridByFineStep & amr.shadow & amr.patchTime;
         ar & hydro.reconstruction;
         ar & hydro.fuShuThreshold;
         ar & hydro.integrator & hydro.eos & hydro.abar & hydro.zbar & hydro.densityUnit & hydro.velocityUnit;
         ar & hydro.sahaMixture;
-        ar & hydro.gamma & hydro.srhdSolver & hydro.mhdSolver & hydro.mhdCleaning & hydro.species;
+        ar & hydro.gamma & hydro.srhdSolver & hydro.mhdSolver & hydro.mhdCleaning;
+        ar & hydro.magneticDiffusivity & hydro.species;
         ar & hydro.valenciaLimiter & hydro.shockThreshold & hydro.atmosphereDensity;
         ar & hydro.atmospherePressure & hydro.atmosphereCutoff & hydro.maxMagnetization;
         ar & hydro.composition & hydro.fixedPlasma & hydro.localSaha & hydro.sahaH2 & hydro.sahaDeuterium;
@@ -312,7 +319,7 @@ struct Options {
         ar & hydro.sahaOxygenIons;
         ar & hydro.sahaDeuteratedOxygenIons;
         ar & hydro.sahaFormylIons;
-        ar & hydro.sahaIsoformylIons;
+        ar & hydro.sahaIsoformylIons & hydro.sahaCarbonHydrides;
         if constexpr (requires { ar >> hydro.localSaha; }) {
             if (hydro.localSaha)
                 hydro.useLocalSaha();
@@ -364,6 +371,7 @@ struct Options {
            & radiation.pairGammas & radiation.pairWeights;
         ar & gravity.multipoleDegree & gravity.selfGravity & gravity.darkMatter;
         ar & gravity.solver & gravity.dimensions;
+        ar & starFormation;
         if (run.problem == "scf")
             ar & scf;
         ar & output.enabled & output.interval;

@@ -10,8 +10,10 @@
 
 Download the timeline HTML and open it in a browser to explore the milestones, physics implementations and films offline.
 
-Build with GCC 13 or newer, CMake, HPX, Boost.Units headers, HDF5 (C and C++)
-and Silo with its HDF5 driver (`libsilo-dev` on Debian/Ubuntu).
+Build with GCC 13 or newer, CMake, HPX, Boost.Units and Boost.Stacktrace
+headers, libbacktrace, HDF5 (C and C++) and Silo with its HDF5 driver
+(`libsilo-dev` on Debian/Ubuntu). The [fatal signal diagnostics](tests/stacktrace/README.md)
+can use the copy of libbacktrace bundled with GCC.
 Set `HPX_DIR` to the directory containing `HPXConfig.cmake` if HPX is outside
 the CMake search path.
 The manufactured solution study and James gravity boundaries use FFTW3
@@ -68,7 +70,8 @@ CTest uses an installed GoogleTest package or downloads the pinned release.
 For an offline build, set `FETCHCONTENT_SOURCE_DIR_GOOGLETEST` to a GoogleTest
 source checkout. Use `-DBUILD_TESTING=OFF` to skip the test dependency or
 `-DCMAKE_BUILD_TYPE=Debug` for AddressSanitizer and UndefinedBehaviorSanitizer
-on the test executables. CTest turns off APEX profiling during tests.
+on the test executables. Standard tests disable APEX profiling. The optional
+[AMR profiling checks](docs/apex.md) run with APEX both disabled and enabled.
 
 ## Floating-point arithmetic
 
@@ -284,7 +287,7 @@ still specify how much of each field is present in each cell.
 * Use `H2`, `HD`, `D2`, `H2+`, `HD+`, `D2+`, `H3+`, `H2D+`, `HD2+`, `D3+`,
   `HeH+`, `HeD+`, `LiH`, `LiD`, `LiH+`, `LiD+`, `CO`, `OH`, `H2O`, `OD`, `HDO`, `D2O`,
   `CO+`, `OH+`, `H2O+`, `H3O+`, `OD+`, `HDO+`, `D2O+`, `H2DO+`, `HD2O+`,
-  `D3O+`, `HCO+`, `DCO+`, `HOC+` or `DOC+` for molecules,
+  `D3O+`, `HCO+`, `DCO+`, `HOC+`, `DOC+`, `CH`, `CD`, `CH+` or `CD+` for molecules,
   and `H+`, `H-`, `D+`, `D-`, `He+` or `He++` for atomic ions.
   The primordial choices follow [Grackle](https://arxiv.org/abs/1610.09591)
   and [Galli & Palla](https://arxiv.org/abs/astro-ph/9803315).
@@ -972,6 +975,13 @@ For a restart, keep the box, initial scale and mesh settings, add
 `--run.finalTime`. The joint checkpoint supplies both states and the AMR
 layout. The generator and thermal history are skipped.
 
+### Enzo star formation
+
+Add `--starFormation.enabled=true` to a local periodic 3D gas and particle
+run for Cen–Ostriker star creation. The [formation guide](docs/star_formation.md)
+covers density, cooling and Jeans criteria, particle masses, units, stellar
+output and joint restart.
+
 ### Dark matter with distributed AMR gas
 
 Set `--gravity.darkMatter=true` on a [periodic 3D Euler–Poisson
@@ -1163,6 +1173,7 @@ pass `--hydro.abar=12 --hydro.zbar=6` explicitly.
 | `hydro.sahaDeuteratedOxygenIons` | false | Include OD⁺, HDO⁺, D₂O⁺, H₂DO⁺, HD₂O⁺ and D₃O⁺ with both oxygen ions and deuterated oxygen enabled |
 | `hydro.sahaFormylIons` | false | Include HCO⁺ and DCO⁺ with `hydro.sahaOxygenMolecules` enabled |
 | `hydro.sahaIsoformylIons` | false | Resolve HOC⁺ and DOC⁺ separately with `hydro.sahaFormylIons` enabled |
+| `hydro.sahaCarbonHydrides` | false | Include CH, CD, CH⁺ and CD⁺ with `hydro.sahaDeuterium` enabled |
 | `hydro.densityUnit` | 10⁵, or 10⁻⁴ for Sedov | Density unit ρ₀ in g/cm³ |
 | `hydro.velocityUnit` | 2 × 10⁸ | Velocity unit v₀ in cm/s |
 
@@ -1776,6 +1787,47 @@ estimates from [Jensen and Kraemer, Table IV, MORBID calculations](https://doi.o
 states near the isomerization barrier are the main limitations of this
 independent-oscillator model.
 
+###### Carbon hydrides
+
+Enable `hydro.sahaCarbonHydrides` with `hydro.sahaH2` and
+`hydro.sahaDeuterium` for fixed or evolved mixtures. For example,
+
+```sh
+./build_helm/octoII --run.problem=sod --hydro.eos=helmholtz \
+  --hydro.sahaMixture=local '--hydro.composition={{0.5,CH+},{0.5,CD+}}' \
+  --hydro.sahaH2=true --hydro.sahaDeuterium=true \
+  --hydro.sahaCarbonHydrides=true --hydro.densityUnit=1e-4 \
+  --hydro.velocityUnit=7e5 --run.finalTime=.00001
+```
+
+`CD` is carbon deuteride. `Cd` remains cadmium. Input labels specify
+the nuclei available to equilibrate. Oxygen is optional. When enabled,
+CO and formyl species compete for the same carbon. The Silo fields
+`equilibrium_ch_fraction`, `equilibrium_cd_fraction`,
+`equilibrium_ch_plus_fraction` and `equilibrium_cd_plus_fraction`
+give molecules per carbon nucleus and are zero in carbon-free cells.
+Keep this option off when resuming an older checkpoint.
+
+The neutral molecules form from C and H or D. Their ions form from C⁺
+and H or D, with the carbon ionization energy counted once. The model
+uses a rigid rotor and a harmonic oscillator, each truncated at the
+dissociation energy. It includes only the ground electronic terms
+(X²Π for CH and CD, X¹Σ⁺ for their ions) with unresolved fine structure.
+Electronic excitation and anharmonicity limit accuracy at high temperatures.
+These are LTE abundances and do not include kinetic production of CH⁺.
+
+[ATcT 1.202](https://atct.anl.gov/Thermochemical%20Data/version%201.202/)
+gives a CH dissociation energy of 334.450 kJ/mol from the 0 K formation
+enthalpies. The [CH⁺ threshold](https://atct.anl.gov/Thermochemical%20Data/version%201.202/species/?species_number=655)
+is 32946.7 cm⁻¹. The model estimates CD and CD⁺ thresholds by adding the
+vibrational zero-point shifts of 372.49 and 372.42 cm⁻¹ respectively,
+assuming the same electronic well for each isotope pair. Rotational
+constants and vibrational fundamentals use the spectroscopy of
+[CH](https://ace.scisat.ca/static/publications/pdfs/CH-solar.pdf#page=2),
+[CD](https://repozytorium.ur.edu.pl/server/api/core/bitstreams/8220312c-7284-4757-8e3a-51ecc544d66c/content#page=6),
+[CH⁺](https://arxiv.org/pdf/1802.10032#page=5) and the
+[CD⁺ isotopologue fit](https://arxiv.org/pdf/1004.5271#page=2).
+
 #### Planar Noh wall shock
 
 Use `--run.problem=noh_wall` in one dimension or `--run.problem=noh_wall_3d`
@@ -1915,6 +1967,10 @@ resolves the contact and both Alfvén waves. Set `--hydro.mhdSolver=hll`
 for the two-wave HLL flux, or `--hydro.mhdSolver=hlld` to select HLLD
 explicitly. HLLD falls back to HLL at individual face points if the
 wave ordering or intermediate states are inadmissible.
+
+For finite conductivity, see [resistive MHD](docs/resistive_mhd.md).
+Set `--hydro.magneticDiffusivity` in code length squared per time.
+Zero retains ideal MHD.
 
 Both solvers default to [constrained transport](include/constrained_transport.hpp)
 (`--hydro.mhdCleaning=ct`). The DG magnetic field has a shared normal
@@ -3225,6 +3281,24 @@ An explicit `--amr.regridInterval` still counts cycles, with zero freezing
 the initial layout. Output and checkpoint intervals also count cycles.
 The reported `steps` includes the checkpoint cycle.
 `fine_steps` and `cell_updates` count accepted work since this invocation.
+
+For local CPU modal ADER hydro, add `--amr.patchTime=true` to choose
+a timestep per patch. This is optional and keeps `--amr.subcycle=true`.
+It requires a dyadic mesh and periodic ideal Euler flow without species,
+gravity, expansion, rotation or shadow tagging. For example,
+
+```bash
+./build/octoII --run.problem=sod --hydro.integrator=ader --amr.levels=1 \
+  --amr.layout=octree --amr.blockSize=4 --amr.patchTime=true \
+  --run.finalTime=0.02 --output.enabled=false
+```
+
+The local CFL bounds are sampled at synchronization. Each patch takes 1, 2,
+4 or 8 equal steps per cycle. Touching patches differ by at most a factor
+of two in time, even across periodic edges and corners. This mode checks
+tags after every cycle by default. An explicit `--amr.regridInterval`
+still counts cycles. Restart with the same time policy. See the
+[algorithm, validation and timings](benchmark/ader_patch_time/README.md).
 
 For [patch MHD](benchmark/mhd.md#time-subcycling), the fine stages advance
 the shared magnetic potential on each coarse–fine face and edge. Both

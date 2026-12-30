@@ -13,7 +13,7 @@
 namespace amr {
 namespace detail {
 
-    template <int D, int N, bool restrictToParent, int firstAxis = 0, typename T>
+    template <int D, int N, bool restrictToParent, int firstAxis = 0, int endAxis = D, typename T>
     constexpr auto dyadicTransfer(std::array<T, kModeSize<D, N>> modes, int const child) {
         static_assert(D >= 0 && D <= 3 && N >= 1 && N <= 4);
         assert(child >= 0 && child < (1 << D));
@@ -71,7 +71,7 @@ namespace detail {
             };
             [&]<int... i>(std::integer_sequence<int, i...>) {
                 (line.template operator()<i>(), ...);
-            }(std::make_integer_sequence<int, (D - firstAxis) * kLower>{});
+            }(std::make_integer_sequence<int, (endAxis - firstAxis) * kLower>{});
         }
         return modes;
     }
@@ -165,6 +165,13 @@ constexpr auto prolong(std::array<T, kModeSize<D, N>> const& parent, int const c
 template <int N, int D = 2, typename T>
 constexpr auto prolongSpatial(std::array<T, kModeSize<D, N>> const& face, int subface) {
     return detail::transfer<D, N, false, 1>(face, subface);
+}
+
+// The spatial face already matches. Map only its leading (time) axis
+// to one of the two halves of the longer ADER predictor.
+template <int N, int D, typename T>
+constexpr auto prolongTime(std::array<T, kModeSize<D, N>> const &face, int half) {
+    return detail::dyadicTransfer<D, N, false, 0, 1>(face, half);
 }
 
 // Sum these contributions over all children for the parent L2 projection.

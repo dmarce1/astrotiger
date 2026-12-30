@@ -1,11 +1,52 @@
 #include <array>
+#include <cstdlib>
+#include <set>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <gtest/gtest.h>
 #include <hpx/modules/serialization.hpp>
 
+#include "../src/amr_time_options.hpp"
 #include "options.hpp"
+
+TEST(Options, PatchTimeRequiresLocalAderAndUsesWholeCycles) {
+    Options opts;
+    auto &a = opts.amr;
+    a.levels = 2;
+    std::set<std::string_view> keys;
+    auto const configure = [&] { configureAmrTime(opts, keys, false); };
+    configure();
+    EXPECT_TRUE(a.subcycle);
+    EXPECT_TRUE(a.regridByFineStep);
+    a.patchTime = true;
+    EXPECT_THROW(configure(), std::invalid_argument);
+    opts.hydro.integrator = "ader";
+    auto const *cuda = std::getenv("OCTOII_CUDA");
+    if ((cuda && *cuda && std::string_view(cuda) != "0") || amr::distributed::sites() != 1) {
+        EXPECT_THROW(configure(), std::invalid_argument);
+        return;
+    }
+    configure();
+    EXPECT_FALSE(a.regridByFineStep);
+    EXPECT_EQ(a.regridInterval, 1);
+    keys.insert("amr.regridInterval");
+    a.regridInterval = 0;
+    opts.run.problem = "blast-3d";
+    configure();
+    EXPECT_EQ(a.regridInterval, 0);
+    a.ratio = 3;
+    EXPECT_THROW(configure(), std::invalid_argument);
+    a.ratio = 2;
+    a.distributed = true;
+    EXPECT_THROW(configure(), std::invalid_argument);
+    a.distributed = false;
+    keys.insert("amr.subcycle");
+    a.subcycle = false;
+    EXPECT_THROW(configure(), std::invalid_argument);
+}
 
 TEST(Options, HpxRoundTrip) {
     Options sent{};
@@ -33,6 +74,8 @@ TEST(Options, HpxRoundTrip) {
     sent.amr.ratio = 3;
     sent.amr.regridByFineStep = true;
     sent.amr.shadow = true;
+    EXPECT_FALSE(sent.amr.patchTime);
+    sent.amr.patchTime = true;
     sent.amr.partition = AmrPartition::domain;
     sent.amr.radiationCellsPerAxis = 16;
     sent.amr.radiationLevels = 1;
@@ -166,6 +209,7 @@ TEST(Options, HpxRoundTrip) {
     EXPECT_EQ(received.amr.subcycle, sent.amr.subcycle);
     EXPECT_EQ(received.amr.regridByFineStep, sent.amr.regridByFineStep);
     EXPECT_EQ(received.amr.shadow, sent.amr.shadow);
+    EXPECT_EQ(received.amr.patchTime, sent.amr.patchTime);
     EXPECT_EQ(received.amr.partition, sent.amr.partition);
     EXPECT_TRUE(received.hydro.weno());
     EXPECT_EQ(received.hydro.fuShuThreshold, sent.hydro.fuShuThreshold);
@@ -248,6 +292,7 @@ TEST(Options, HpxRebuildsLocalSahaProjection) {
     hydro.sahaDeuteratedOxygenIons = true;
     hydro.sahaFormylIons = true;
     hydro.sahaIsoformylIons = true;
+    hydro.sahaCarbonHydrides = true;
     hydro.useLocalSaha();
 
     std::vector<char> buffer;
@@ -271,6 +316,7 @@ TEST(Options, HpxRebuildsLocalSahaProjection) {
     EXPECT_TRUE(received.hydro.sahaDeuteratedOxygenIons);
     EXPECT_TRUE(received.hydro.sahaFormylIons);
     EXPECT_TRUE(received.hydro.sahaIsoformylIons);
+    EXPECT_TRUE(received.hydro.sahaCarbonHydrides);
     EXPECT_LT(received.hydro.sahaProjection.deuterium, received.hydro.sahaProjection.charges.size());
     EXPECT_EQ(received.hydro.sahaProjection.deuterium, hydro.sahaProjection.deuterium);
     EXPECT_TRUE(received.hydro.localPlasma());

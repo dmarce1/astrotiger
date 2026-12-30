@@ -19,14 +19,16 @@
 #include "nuclear_hydro.hpp"
 #endif
 #include "amr_problem_options.hpp"
+#include "amr_time_options.hpp"
 #include "options.hpp"
+#include "mhd_options.hpp"
 #include "problem_catalog.hpp"
 #include "problems.hpp"
 #include "saha_options.hpp"
 #include "scf_options.hpp"
+#include "star_formation_options.hpp"
 
 static void setOptions(Options const& opts);
-
 HPX_PLAIN_ACTION(setOptions);
 
 static std::vector<abel::PhotonBin> parseSpectrum(std::string_view text) {
@@ -148,7 +150,6 @@ bool processOptions(int argc, char* argv[]) {
         ("burn.temperature", withDefault(opts.burn.temperature), "nuclear_burn temperature in K")
         ("burn.fuel", withDefault(opts.burn.fuel), "isotope or mixture such as {{0.5,C-12},{0.5,O-16}}");
 #endif
-
     std::string abelModel = "modern";
     std::string abelInitial = "{{0.7599,H},{0.0001,H+},{0.24,He}}";
     std::string spectrum;
@@ -166,7 +167,6 @@ bool processOptions(int argc, char* argv[]) {
         ("abel.spectrum", withDefault(spectrum), "photon bins in eV:photons/cm^2/s, comma separated")
         ("abel.lymanWernerFlux", withDefault(lymanWernerFlux), "specific flux at 12.87 eV in erg/cm^2/s/Hz")
         ("abel.orthoParaRatio", withDefault(orthoParaRatio), "H2 ortho/para ratio for direct dissociation");
-
     auto& scale = opts.grid.scale;
     po::options_description grid("Grid and initial conditions");
     grid.add_options()    //
@@ -220,9 +220,11 @@ bool processOptions(int argc, char* argv[]) {
         ("amr.radiationThreshold", po::value<double>(&opts.amr.radiationThreshold),
             "radiation_hydro_3d radiation energy jump (default amr.threshold)")
         ("amr.regridInterval", po::value(&opts.amr.regridInterval),
-            "cycles per regrid (default four fine steps, zero freezes the mesh)")
+            "cycles per regrid (default four fine steps or one patch-time cycle, zero freezes the mesh)")
         ("amr.subcycle", po::value(&opts.amr.subcycle),
             "take amr.ratio fine steps per parent step (default on for supported AMR)")
+        ("amr.patchTime", withDefault(opts.amr.patchTime),
+            "select dyadic timesteps per patch for single-locality CPU ADER hydro")
         ("amr.parallel", withDefault(opts.amr.parallel), "schedule independent patches on HPX workers")
         ("amr.distributed", withDefault(opts.amr.distributed), "distribute AMR patches over HPX localities")
         ("amr.partition", po::value<std::string>()->default_value("level"),
@@ -254,8 +256,8 @@ bool processOptions(int argc, char* argv[]) {
             "include D-, HD+, D2+, H2D+, HD2+ and D3+ in molecular Saha equilibrium")
         ("hydro.sahaHeliumHydrides", withDefault(opts.hydro.sahaHeliumHydrides),
             "include HeH+ and HeD+ in molecular Saha equilibrium (requires hydro.sahaDeuterium)")
-        ("hydro.sahaLithiumHydrides", withDefault(opts.hydro.sahaLithiumHydrides),
-            "include LiH, LiD, LiH+ and LiD+ in molecular Saha equilibrium (requires hydro.sahaDeuterium)")
+        ("hydro.sahaLithiumHydrides", withDefault(opts.hydro.sahaLithiumHydrides), "LiH, LiD, LiH+, LiD+ (requires hydro.sahaDeuterium)")
+        ("hydro.sahaCarbonHydrides", withDefault(opts.hydro.sahaCarbonHydrides), "CH, CD, CH+, CD+ (requires hydro.sahaDeuterium)")
         ("hydro.sahaOxygenMolecules", withDefault(opts.hydro.sahaOxygenMolecules), "CO, OH and H2O (requires hydro.sahaDeuterium)")
         ("hydro.sahaFormylIons", withDefault(opts.hydro.sahaFormylIons), "include HCO+ and DCO+ with CO")
         ("hydro.sahaIsoformylIons", withDefault(opts.hydro.sahaIsoformylIons), "include HOC+ and DOC+ with formyl ions")
@@ -291,6 +293,8 @@ bool processOptions(int argc, char* argv[]) {
             "MHD Riemann solver, hlld (default) or hll")
         ("hydro.mhdCleaning", po::value<std::string>(),
             "MHD divergence control, ct (default) or glm")
+        ("hydro.magneticDiffusivity", withDefault(opts.hydro.magneticDiffusivity),
+            "Ohmic magnetic diffusivity in code length squared per time (0 selects ideal MHD)")
         ("hydro.dualEnergy.pressureSwitch", withDefault(opts.hydro.dualEnergy.pressureSwitch),
             "recover pressure from tau at or below this thermal energy fraction")
         ("hydro.dualEnergy.updateSwitch", withDefault(opts.hydro.dualEnergy.updateSwitch),
@@ -375,6 +379,7 @@ bool processOptions(int argc, char* argv[]) {
         ("gravity.multipoleDegree", withDefault(opts.gravity.multipoleDegree),
             "maximum gravity harmonic degree (0-16)");
 
+    addStarFormationOptions(physics, opts.starFormation, withDefault);
     auto& mc = opts.mcfld;
     po::options_description mcfld("MCFLD (interface, streaming, equilibrium, diffusion, sphere or sod)");
     mcfld.add_options()
@@ -759,32 +764,7 @@ bool processOptions(int argc, char* argv[]) {
             throw std::invalid_argument("--hydro.srhdSolver must be hll or hllc");
         }
     }
-    auto const mhdSolver = values.find("hydro.mhdSolver");
-    auto const mhdCleaning = values.find("hydro.mhdCleaning");
-    if ((mhdSolver != values.end() || mhdCleaning != values.end()) && !problems::isMHD(opts.run.problem)) {
-        throw std::invalid_argument(mhdSolver != values.end() ?
-            "--hydro.mhdSolver requires an MHD problem" : "--hydro.mhdCleaning requires an MHD problem");
-    }
-    if (mhdSolver != values.end()) {
-        auto const& solver = mhdSolver->second.as<std::string>();
-        if (solver == "hll") {
-            opts.hydro.mhdSolver = RiemannSolver::hll;
-        } else if (solver == "hlld") {
-            opts.hydro.mhdSolver = RiemannSolver::hlld;
-        } else {
-            throw std::invalid_argument("--hydro.mhdSolver must be hll or hlld");
-        }
-    }
-    if (mhdCleaning != values.end()) {
-        auto const& cleaning = mhdCleaning->second.as<std::string>();
-        if (cleaning == "ct") {
-            opts.hydro.mhdCleaning = MhdCleaning::ct;
-        } else if (cleaning == "glm") {
-            opts.hydro.mhdCleaning = MhdCleaning::glm;
-        } else {
-            throw std::invalid_argument("--hydro.mhdCleaning must be ct or glm");
-        }
-    }
+    configureMHD(opts, values);
     auto const& dualEnergy = opts.hydro.dualEnergy;
     if (!(dualEnergy.pressureSwitch >= 0 && dualEnergy.updateSwitch >= 0 &&
             std::isfinite(dualEnergy.pressureSwitch) && std::isfinite(dualEnergy.updateSwitch))) {
@@ -866,15 +846,7 @@ bool processOptions(int argc, char* argv[]) {
             throw std::invalid_argument("Invalid radiation AMR width, levels or threshold");
         }
     }
-    bool const refined = opts.amr.levels > 0 || opts.amr.radiationLevels > 0;
-    if (!values.count("amr.subcycle"))
-        opts.amr.subcycle = refined && !fld;
-    if (fld && opts.amr.subcycle)
-        throw std::invalid_argument("FLD solves all occupied levels in one synchronized step");
-    opts.amr.regridByFineStep = opts.amr.subcycle && !values.count("amr.regridInterval");
-    if (opts.amr.subcycle && !refined) {
-        throw std::invalid_argument("--amr.subcycle requires --amr.levels > 0");
-    }
+    configureAmrTime(opts, values, fld);
     if (opts.checkpoint.interval < 0) {
         throw std::invalid_argument("--checkpoint.interval must be nonnegative");
     }
@@ -979,6 +951,7 @@ bool processOptions(int argc, char* argv[]) {
     if (!values.count("output.interval") && opts.run.problem == "sod") {
         opts.output.interval = 1;
     }
+    checkStarFormationOptions(opts, values, benchmark);
     setOptions(opts);
     return true;
 }
