@@ -44,6 +44,7 @@ crossings, or 0.05 for the sphere. Gas evolution respects its own CFL limit.
 | `grid.cellsPerAxis` | 8, with 4–128 cells on each axis. Use `grid.order=1` for the cell averages. |
 | `grid.boxLength` | Override the physical box side in cm. |
 | `mcfld.diffusionThreshold` | Minimum optical depth for hybrid diffusion, default 3 and minimum 3. |
+| `mcfld.p1Interface` | Convert all incident packets and emit the combined P1 half current. Default false, local CPU only. |
 | `mcfld.subcellInterface` | Use a planar split from the reconstructed extinction inside a cell. Default false. |
 | `mcfld.packetsPerCell` | Number per census birth or source sample, default 8. |
 | `mcfld.maxPackets` | Maximum number in one packet vector, default 4,194,304. A failed step rolls back the state. |
@@ -343,7 +344,7 @@ duration in seconds.
 * The [moving P1/Marshak match](include/mcfld/moving_interface.hpp) uses
   boosted half currents. At rest, for cell optical thickness τ, the transmitted
   fraction is p = 8/(3τ + 4) and the outward leakage speed is q = 2c/(3τ + 4).
-  An isotropic field balances because pc/4 = q. The remaining packet weight
+  An isotropic field balances because pc/4 = q. By default, the residual weight
   reflects. Inadmissible hybrid interfaces revert to packet transport.
 * A packet arriving at time t after the start of a step contributes its
   projected energy density to I and that density times (1 − t/Δt) to J.
@@ -358,6 +359,71 @@ MCFLD uses its own finite-volume gas step.
 It does not implement DG transport, reduced light speed, frequency
 groups or self-gravity. The standalone project's moving
 self-gravitating star requires additional gravity and initialization machinery.
+
+## Experimental P1 interface
+
+Choose `--mcfld.p1Interface=true` for full packet conversion in a single-locality
+CPU hybrid run. Both whole faces and `--mcfld.subcellInterface=true` are
+supported, including octree subfaces. The default still splits incident
+packets. The two choices use the same cell-depth criterion and ordinary
+diffusion operator. Restart with the same choice. Explicit CUDA, distributed
+transport and forced pure modes reject this option.
+
+At a streaming-to-diffusion crossing, end the packet history and transfer
+the full incident energy to the radiation ledger, reserving material work
+and applying the incident momentum. Streaming-to-streaming crossings are
+unchanged. For each interface aperture let I be the incident energy over
+one flight interval. At rest, for centroid-to-face optical depth d, define
+
+```text
+p = 4 / (3 d + 2)                 q = c / (3 d + 2)
+Q = q E_stage A Δt               O = Q + (1 − p) I
+```
+
+This is the same Marshak net current as the split scheme. Only the total
+outgoing energy O is sampled. The stage uses p times the incident arrival
+moment (p I for backward Euler). The endpoint charges the exact outgoing
+correction used on that replay. Each struck aperture tracks incident energy
+and its first remaining-time moment independently. Replays iterate both as
+well as the existing cell moments and gas velocity. Emission samples uniform
+leakage plus the positive response at its mean arrival time. For a negative
+response it samples a bounded uniform interval centered on the combined
+mean. These choices preserve the first time moment in expectation and
+discard finer time structure.
+
+The face-normal P1 approximation fits both half currents. In the stationary
+case the crossing density on 0 < μ < 1 is proportional to
+`μ [2(O + I) + 3 μ (O − I)]`. A moving face in the material frame uses
+the boosted normal, crossing cone and existing moving current coefficients.
+The approximation omits tangential flux. A negative outgoing intensity,
+inadmissible time moment or negative total causes rollback and a conservative
+switch of the affected cell to packets for that interval. No packet weight
+is clipped. A thin diffusion fragment can therefore remain in diffusion
+even when p exceeds one.
+
+Compare `mc_to_diffusion - diffusion_to_mc` for net exchange. Both gross
+counters include the returned energy in P1 mode. The new emission angles,
+positions and times can change subsequent histories. [Densmore (2006)](https://doi.org/10.1016/j.anucene.2005.11.007)
+compares Marshak and asymptotic matching under anisotropic illumination.
+Angular accuracy under strong companion irradiation requires a separate
+transport reference.
+
+The matched pulse in `Mcfld.P1AndSplitCpuPulseEnergyBudgets` records the
+gross currents, net transfer, crossings and final packet count in GoogleTest
+XML. For the 100 cm cube with 4³ cells, eight packets per cell, seed 42 and
+two steps of 0.02 L/c, the optimized CPU run gave
+
+| Interface | In (erg) | Out (erg) | Net into diffusion (erg) | Crossings | Final packets |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Split | 9.845208 | 0.502587 | 9.342621 | 140 | 1,024 |
+| P1 | 189.520258 | 180.177637 | 9.342621 | 140 | 1,011 |
+
+Repeating this configuration with paired seeds 0 through 63 on MrCharlie
+(GCC 13.3, CPU, double precision) gave a mean net transfer of 11.0360244858 erg
+for both methods. The largest paired difference was below 1.64e-13 erg.
+The maximum relative total energy change was below 8e-16 in both runs.
+This short test checks conservation and the current match. It does not
+measure runtime or the effect of sustained, anisotropic irradiation.
 
 ## Verification and references
 

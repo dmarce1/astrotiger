@@ -23,6 +23,7 @@ using Vote = Parallel::Vote;
 // the ray across cells. HPX moves only the packet, with unwrapped x.
 Report trace(Parallel const &domain, PacketMetric const &metric, double stop, std::ostream *out) {
     std::size_t const n = domain.shape()[0];
+    auto owner = domain.owner(n / 4);
     std::vector<Packet> local;
     Report report;
     auto advance = &grrad::advancePacket;
@@ -41,6 +42,10 @@ Report trace(Parallel const &domain, PacketMetric const &metric, double stop, st
             return;
         }
         auto const &p = local.front();
+        // Reject NaN on the owning site before the maximum can mask it.
+        if (!std::isfinite(p.position[0])) {
+            throw std::invalid_argument("Invalid GR packet coordinate");
+        }
         Frame const frame = metric(report.time, p.position);
         double const e = packetMomentum(frame, p).energy;
         std::copy_n(p.position.begin(), 3, v.begin());
@@ -51,7 +56,7 @@ Report trace(Parallel const &domain, PacketMetric const &metric, double stop, st
 
     Vote v{};
     Vote sample = domain.checked([&] {
-        if (domain.rank() == domain.owner(n / 4)) {
+        if (domain.rank() == owner) {
             Packet p{{.25, 0, 0}, {}};
             p.momentum = metric(0, p.position).lower({.8, .6, 0});
             local.push_back(p);
@@ -86,7 +91,12 @@ Report trace(Parallel const &domain, PacketMetric const &metric, double stop, st
             observe(v);
         }, v);
         if (domain.sites() > 1) {
-            domain.migrate(local, 1);
+            // The endpoint vote gives every site the same unwrapped x.
+            auto const next = domain.packetOwner(sample[0]);
+            if (next != owner) {
+                domain.migrate(local, 1);
+                owner = next;
+            }
         }
     }
     domain.checked(record);

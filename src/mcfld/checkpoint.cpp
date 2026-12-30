@@ -111,7 +111,8 @@ void controls(Archive<reading> &io, Config const &c, CheckpointClock const &cloc
         encode(c.linearTolerance), Word(c.linearIterations), encode(c.couplingTolerance),
         Word(c.couplingIterations), Word(c.packetsPerCell), Word(c.seed), Word(c.boundary),
         Word(c.mode), Word(c.amrLevels), Word(c.subcycle), encode(c.amrThreshold),
-        Word(c.subcellInterface), encode(c.subcellMinStreamingFraction),
+        // Bit zero preserves the original whole/cut flag in existing checkpoints.
+        Word(c.subcellInterface) | (Word(c.p1Interface) << 1), encode(c.subcellMinStreamingFraction),
         encode(c.interfaceTailFraction), Word(c.hydro), Word(clock.regridInterval),
         Word(clock.regridByFineStep)};
     for (auto const key : expected) {

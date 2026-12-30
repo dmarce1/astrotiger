@@ -9,8 +9,9 @@
 #include <utility>
 #include <vector>
 
+#include <hpx/execution/executors/static_chunk_size.hpp>
+#include <hpx/modules/threading_base.hpp>
 #include <hpx/parallel/algorithms/for_loop.hpp>
-#include <hpx/threading_base/threading_base_fwd.hpp>
 
 #include "boltzmann.hpp"
 #include "spectrum.hpp"
@@ -99,7 +100,16 @@ Spectrum linearSpectrum(cosmology::LptParameters const& parameters, double a, do
         // The application can share work across its local HPX threads. Standalone
         // library callers and unit tests need no runtime or private worker pool.
         if (hpx::threads::get_self_ptr()) {
-            hpx::experimental::for_loop(hpx::execution::par, 0, local - 1, solve);
+            // Limit the expensive high-k tail without coarsening HPX's
+            // default four chunks per worker on short local ranges.
+            auto const workers = hpx::this_thread::get_pool()->get_os_thread_count();
+            if (workers > 1 && std::size_t(local - 1) > 16 * workers) {
+                using hpx::execution::experimental::static_chunk_size;
+                hpx::experimental::for_loop(
+                    hpx::execution::par.with(static_chunk_size(4)), 0, local - 1, solve);
+            } else {
+                hpx::experimental::for_loop(hpx::execution::par, 0, local - 1, solve);
+            }
         } else {
             for (int i = 0; i < local - 1; ++i) {
                 solve(i);
