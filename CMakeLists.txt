@@ -1,7 +1,35 @@
 cmake_minimum_required(VERSION 3.18)
 
+# Avoid quota-limited /tmp without caching a scheduler's job-specific TMPDIR.
+set(_octoii_tmpdir "")
+if(IS_DIRECTORY "/var/tmp" AND ("$ENV{TMPDIR}" STREQUAL "" OR "$ENV{TMPDIR}" MATCHES "^(/var)?/tmp/?$"))
+  set(_octoii_tmpdir "/var/tmp")
+endif()
+set(OCTOII_COMPILER_TMPDIR "${_octoii_tmpdir}" CACHE PATH
+  "Compiler temporary directory (empty to inherit the build environment)")
+if(OCTOII_COMPILER_TMPDIR)
+  if(NOT IS_DIRECTORY "${OCTOII_COMPILER_TMPDIR}")
+    message(FATAL_ERROR "OCTOII_COMPILER_TMPDIR is not a directory: ${OCTOII_COMPILER_TMPDIR}")
+  endif()
+  set(ENV{TMPDIR} "${OCTOII_COMPILER_TMPDIR}")
+endif()
+
 option(CMAKE_EXPORT_COMPILE_COMMANDS "Generate the compilation database for C++ editors" ON)
 project(octoII LANGUAGES C CXX)
+
+# Make and Ninja run separately from configure. Keep any existing launchers
+# (including environment defaults for languages enabled later) in the chain.
+if(OCTOII_COMPILER_TMPDIR)
+  foreach(lang IN ITEMS C CXX CUDA Fortran)
+    foreach(tool IN ITEMS COMPILER LINKER)
+      set(launcher CMAKE_${lang}_${tool}_LAUNCHER)
+      if(NOT DEFINED ${launcher} AND DEFINED ENV{${launcher}})
+        set(${launcher} "$ENV{${launcher}}")
+      endif()
+      list(PREPEND ${launcher} env "TMPDIR=${OCTOII_COMPILER_TMPDIR}")
+    endforeach()
+  endforeach()
+endif()
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
