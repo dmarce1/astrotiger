@@ -124,7 +124,8 @@ def _sources(edges, rho, isotopes, order):
         ni, co = isotopes[i].get("ni56", 0.0), isotopes[i].get("co56", 0.0)
         if ni or co:
             fraction = area * length / volumes[i]
-            yield ni*fraction, co*fraction, low, length, column, rho[i]
+            # A solar mass fits in float32 grams, but its decay power in erg/s does not.
+            yield float(ni)*fraction, float(co)*fraction, low, length, column, rho[i]
 
 
 def _transmission(depth):
@@ -165,6 +166,8 @@ def light_curve(edges, masses, isotopes, days, *, kappa_gamma=0.025,
         raise ValueError("gamma opacity must be nonnegative and optical opacity positive")
     if not (isfinite(step_days) and step_days > 0):
         raise ValueError("step_days must be finite and positive")
+    kappa_gamma, kappa_optical = float(kappa_gamma), float(kappa_optical)
+    step_days = float(step_days)
     # Match mass and kinetic energy of the binned profile to a uniform sphere.
     v2 = shell_velocity_moment(edges, masses) / fsum(masses)
     diffusion2 = 9 * kappa_optical * fsum(masses) / (4 * pi**3 * C * sqrt(v2))
@@ -173,7 +176,7 @@ def light_curve(edges, masses, isotopes, days, *, kappa_gamma=0.025,
     # Compute transfer both at heating quadrature points and requested outputs.
     times, widths, t = [], [], 0.0
     for day in days:
-        end = day * DAY
+        end = float(day) * DAY
         if not isfinite(end) or end <= t:
             raise ValueError("days must be positive and strictly increasing")
         steps = ceil((end - t) / (step_days * DAY))
@@ -233,6 +236,7 @@ def spectrum(epoch, angstroms):
         if not epoch.temperature:
             result.append(0.0)
             continue
+        wave = float(wave)
         x = 1.4387768775e8 / (wave * epoch.temperature)
         result.append(epoch.luminosity * (15/pi**4) * x**4 / expm1(x) / wave
                       if x < 700 else 0.0)
@@ -242,17 +246,17 @@ def spectrum(epoch, angstroms):
 def line_847(edges, masses, isotopes, day, kev_edges, *, order=32, kappa_line=0.069):
     """Direct Co-56 line photon luminosity (photons/s in each energy bin)."""
     edges, rho = _shell_grid(edges, masses, isotopes, order)
-    t = day * DAY
+    t = float(day) * DAY
     if not (isfinite(t) and t > 0 and isfinite(kappa_line) and kappa_line >= 0):
         raise ValueError("require positive epoch and nonnegative line opacity")
     if len(kev_edges) < 2 or not all(0 < a < b and isfinite(b)
                                      for a, b in zip(kev_edges, kev_edges[1:])):
         raise ValueError("line energy boundaries must be positive and increasing")
     # Leising (2022), Appendix A. Map each bin to a slab in projected velocity.
-    v = [C * (energy / 847.0 - 1) for energy in kev_edges]
+    v = [C * (float(energy) / 847.0 - 1) for energy in kev_edges]
     photons = [0.0] * (len(v)-1)
     _, made, ec = _chain(t)
-    scale = kappa_line / (t*t)
+    scale = float(kappa_line) / (t*t)
     for n, c, low, length, column, density in _sources(edges, rho, isotopes, order):
         rate = (n*made + c*ec) * NUCLEI_PER_GRAM / TAU_CO / length
         # Clip in segment-local coordinates, even for sub-ulp projections.
