@@ -235,6 +235,34 @@ TEST(Lightcone, ObserveThePostKickUnwrappedDrift) {
     EXPECT_EQ(sky(map, 1), expected);
 }
 
+TEST(Lightcone, AdjacentShellsShareTheStoredPeriodicEndpoint) {
+    constexpr double r = 1. / 64;
+    for (double const sign : {-1., 1.}) {
+        for (double const distance : {std::nextafter(2 * r, 0.), 2 * r, std::nextafter(2 * r, 1.)}) {
+            for (double const inner : {std::nextafter(r, 0.), r, std::nextafter(r, 1.)}) {
+                Map first(1), second(1);
+                Shell const shell(first, 1., .125, inner);
+                double const start = sign > 0 ? 1 - r : r;
+                dark_matter::Particle body{{start, 0, 0}, {sign * distance, 0, 0}, 1};
+                dark_matter::detail::kickDrift(body, {}, 0., 1., 1., &shell);
+                // Rounding after the periodic translation puts all these
+                // drifts at the same stored distance from the observer.
+                ASSERT_EQ(body.position[0], sign > 0 ? r : 1 - r);
+                Shell(second, 1., inner, r / 2).observe(body.position, {}, 1.);
+                std::vector<float> expected(12), empty(12);
+                expected[sign > 0 ? 4 : 6] = 4096;
+                EXPECT_EQ(sky(first, 1), inner <= r ? expected : empty);
+                EXPECT_EQ(sky(second, 1), inner <= r ? empty : expected);
+
+                // Exercise the direct, unwrapped drift interface as well.
+                Map direct(1);
+                Shell(direct, 1., .125, inner).observe({start, 0, 0}, body.momentum, 1.);
+                EXPECT_EQ(sky(direct, 1), sky(first, 1));
+            }
+        }
+    }
+}
+
 TEST(Lightcone, ANewPeriodicImageEntersTheApertureDuringTheDrift) {
     Map map(1);
     Shell shell(map, 1, 1.25, .75);

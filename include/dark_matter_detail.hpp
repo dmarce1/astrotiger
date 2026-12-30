@@ -192,7 +192,8 @@ inline void kickDrift(auto &particle, Vector const &g, double kick, double drift
     Vector const before = particle.position;
     kickDrift(particle, g, kick, drift, length);
     auto const &p = particle.momentum;
-    shell->observe(before, {drift * p[0], drift * p[1], drift * p[2]}, particle.mass);
+    shell->observe(before, {drift * p[0], drift * p[1], drift * p[2]}, particle.mass,
+        particle.position);
 }
 
 inline void finishKick(auto &particle, Vector const &g, double kick,

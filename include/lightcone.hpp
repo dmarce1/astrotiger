@@ -40,6 +40,10 @@ class Shell {
 public:
     Shell(Map &map, double length, double outer, double inner);
     void observe(Vector const &position, Vector const &displacement, double mass) const;
+    // Use the drift's stored endpoint when it is available, including any
+    // rounding from a fused update and wrapping into the periodic box.
+    void observe(Vector const &position, Vector const &displacement, double mass,
+        Vector const &wrapped) const;
 };
 
 // One instance per evolving ID block. Completed shells are independent
