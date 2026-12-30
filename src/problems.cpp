@@ -94,6 +94,7 @@ namespace {
         {"nuclear_burn", 1.e-8, {1, 1}, runNuclearBurn, "constant-density, self-heating nuclear burn"},
 #endif
 #include "linear_gr_catalog.inc"
+#include "ensman_catalog.inc"
         {"sod", 0.125, kHydro, runHydro, "periodic Sod shock tube", true},
         {"sedov", 0.1, kHydro, runHydro, "cylindrical Sedov blast", true},
         {"cosmology_3d", 0.01, {16, kHydro.order}, runAmrGravity,
