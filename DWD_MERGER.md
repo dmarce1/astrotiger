@@ -117,9 +117,17 @@ On this diode mesh each side receives a fraction ρᵢ/(ρL + ρR) of the
 extensive work, divided by its own volume. This is a local choice for the
 stellar surface. I found no exact precedent for this split. Equal shares
 at the abrupt gas–atmosphere transition exhausted the local energy in
-the coarse test. The same neighbor reserve and Helmholtz admissibility
-checks remain active. Test sensitivity of the surface temperature as
-resolution changes.
+the coarse test. A bound using the sum of the absolute modal amplitudes
+can also report zero available heat in cells with positive mean thermal
+energy. On this local diode mesh only, allow a debit up to half the mean
+internal energy, less a roundoff margin, before requesting help from
+neighbors. This is a transfer budget, not an EOS guarantee. Check the
+actual Helmholtz mean and limit inadmissible gas and isotope modes together
+while preserving their means. An inadmissible mean or insufficient
+neighboring heat stops the run. [Zhang and Shu (2011)](https://www.sciencedirect.com/science/article/abs/pii/S0021999110006017)
+discuss positivity about cell averages with source terms. The half-energy
+budget is an OctoII choice. Test surface temperatures under changes in
+resolution and timestep.
 
 The [orbit update](src/dwd_orbit.cpp) partitions stellar gas above 1 g/cm³
 using the effective acceleration and predicted centers, following

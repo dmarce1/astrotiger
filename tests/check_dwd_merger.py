@@ -57,6 +57,8 @@ def verify(directory):
         assert all(map(math.isfinite, row.values()))
         assert abs(row["mass_error_g"]) < 1.e-10 * SUN
         assert abs(row["energy_error_erg"]) < 1.e-8 * abs(first["energy_erg"])
+        assert abs(row["Jz_error"]) < 1.e-8 * abs(first["Jz"])
+        assert max(row["dense_peak_K"], row["He_T_K"]) < 1.01e7
         assert row["primary_bound_g"] > 0 and row["secondary_bound_g"] > 0
         assert row["L1_valid"] and row["driving"] and row["L1_rho"] < 1.e4
     assert rows[-1]["drive_work_erg"] < 0 and rows[-1]["drive_dJz"] < 0

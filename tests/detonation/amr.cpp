@@ -7,6 +7,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include <helmholtz/eos.hpp>
 #include <hpx/hpx_init.hpp>
@@ -182,6 +183,35 @@ void limitTest() {
 }
 
 #ifdef OCTOII_JAMES
+void diodeWorkTest() {
+    Mesh mesh(4, 0);
+    mesh.enableDiode();
+    auto const gas = state(1.e9, 0.);
+    mesh.initialize([&](auto const &) { return gas; });
+    auto &u = mesh.state(0);
+    auto &energy = u[4];
+    double const e = energy[0][0];
+    // A troubled mode invalidates some nodes, while the mean can
+    // supply a small debit. Gas and composition must be limited together.
+    energy[1][0] = 2 * e;
+    mesh.speciesField(0).higher[0] = 1.e-8;
+    require(amr::gravity_work::reserve(u, 0) == 0, "Missing polynomial deficit");
+    std::vector<std::vector<double>> work(1, std::vector<double>(64));
+    work[0][0] = -1.e-6 * e;
+    amr::gravity_work::apply(mesh, work);
+    require(energy[0][0] == e - 1.e-6 * e && energy[1][0] == 0 &&
+        mesh.speciesField(0).higher[0] == 0, "Diode gravity work did not limit the troubled cell");
+    require(energy[0][1] == e, "Unnecessary atmospheric transfer");
+    std::ranges::fill(work[0], -2 * e);
+    bool rejected = false;
+    try {
+        amr::gravity_work::apply(mesh, work);
+    } catch (std::domain_error const &) {
+        rejected = true;
+    }
+    require(rejected && energy[0][1] == e, "Invalid gravity debit committed");
+}
+
 void diodeTest() {
     // A uniform through-flow would have zero net loss on a periodic mesh.
     // The diode blocks the inlet, with either a coarse or fine outlet.
@@ -241,6 +271,7 @@ int main() {
         ignitionTest();
         limitTest();
 #ifdef OCTOII_JAMES
+        diodeWorkTest();
         diodeTest();
 #endif
         std::cout << "Local 3D AMR detonation checks passed\n";
