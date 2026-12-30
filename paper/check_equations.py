@@ -30,7 +30,7 @@ def inventory(name="octoII"):
 def index():
     audit = (HERE / "equation_audit.md").read_text()
     rows = re.findall(r"^\| \[(\d+)\]\((.+?)\) \| (.+)$", audit, re.M)
-    assert len(rows) == 157
+    assert len(rows) == 165
     assert [(int(n), link) for n, link, _ in rows] == list(enumerate(inventory(), 1))
     assert all(re.search(r"/blob/[a-f0-9]{40}/.+#L\d+-L\d+", text) for _, _, text in rows)
 
@@ -558,7 +558,62 @@ def check_source_intervals():
     assert Q(3, 10) * (2 - Q(1, 3)) == Q(1, 2)
 
 
+def magnetic_start():
+    # Tensor products of two-point Lobatto derivatives on a unit cube.
+    def derivative(a, bit):
+        return [a[i | bit] - a[i & ~bit] for i in range(8)]
+
+    ax = [i*i + 3*i for i in range(8)]
+    ay = [i**3 - i for i in range(8)]
+    bx = [-v for v in derivative(ay, 1)]
+    by = derivative(ax, 1)
+    bz = [x - y for x, y in zip(derivative(ay, 4), derivative(ax, 2))]
+    assert all(x + y + z == 0 for x, y, z in zip(
+        derivative(bx, 4), derivative(by, 2), derivative(bz, 1)))
+
+
+def check_discrete_controls():
+    # SSPRK(3,3) with a limited stage. The endpoint uses its own prefix.
+    u, k0, k1, k2 = map(F, (7, -1, 4, 2))
+    stage = (u + k0/4) + k1/4
+    prefix = (u + k0/6) + k1/6
+    assert stage != prefix
+    assert prefix + 2*k2/3 == u + (k0 + k1 + 4*k2)/6
+    # The small-transfer branch has to cover both endpoint increments.
+    rho, scale = (F(3), F(2)), (F(2), F(7))
+    bound = min(rho) / (10**12 * max(scale))
+    assert all(bound*s*10**12 <= d for s, d in zip(scale, rho))
+    assert 2*bound*max(scale)*10**12 > min(rho)
+    beam = float.fromhex('0x1.fffffffffffffp+1023')
+    assert (beam/2 + beam/2) + (beam/2 - beam/2) == beam
+    # The damped flux is an initial guess, with a positive proper interval.
+    alpha, dt, chi = F(3, 4), F(2), F(5)
+    guess = F(2) / (1 + alpha*dt*chi)
+    assert 0 < guess < 2 and guess + alpha*dt*chi*guess == 2
+    # Diagonal A. The solution correction must use s before updating r.
+    diag, rhs = (F(2), F(3)), (F(7), F(-1))
+    partial = (F(2), F(-1))
+    s = [b - d*y for b, d, y in zip(rhs, diag, partial)]
+    v = [d*z for d, z in zip(diag, s)]
+    omega = sum(t*z for t, z in zip(v, s)) / sum(t*t for t in v)
+    x = [y + omega*z for y, z in zip(partial, s)]
+    r = [z - omega*t for z, t in zip(s, v)]
+    assert r == [b - d*y for b, d, y in zip(rhs, diag, x)]
+    assert sum(t*z for t, z in zip(v, r)) == 0
+    # A fractional endpoint has only its stored time and the nominal interval.
+    def advance(t, n):
+        for _ in range(n):
+            k = math.floor(t / 0.1)
+            t += (k+1)*0.1 - k*0.1
+        return t
+
+    assert advance(advance(0.037, 13), 61) == advance(0.037, 74)
+    assert 256*13*(10+9)*8 == 2277992 - 1772136 == 505856
+
+
 if __name__ == "__main__":
+    magnetic_start()
+    check_discrete_controls()
     check_source_intervals()
     if not __debug__:
         raise SystemExit("Enable Python assertions to run equation checks.")
@@ -579,4 +634,4 @@ if __name__ == "__main__":
     stellar_checks()
     coupled_checks()
     field_and_binary_checks()
-    print("157 indexed equations and selected independent algebra checks passed.")
+    print("165 indexed equations and selected independent algebra checks passed.")

@@ -482,3 +482,53 @@ Transport shells,Kinetic energy of a thin shell,20.3,87,https://github.com/dmarc
 Transport export,Consumer volume and mass consistency,20.3,87,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/tools/supernova/artis.py#L26-L41
 Temperature cutoff,Active duration within a hot interval,20.3,87,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/tools/supernova/network.py#L207-L231
 Ejecta histories,Positive age and separation of accepted times,20.3,87,https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/tools/supernova/ejecta.py#L114-L129
+Reactive species,Eligibility of the reduced local storage plan,21.1,88,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/src/amr_hydro.cpp#L116-L128
+Species coefficients,"Borrowed modes, limited stage and endpoint prefix",21.1,88,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/include/species.hpp#L249-L326
+Volume flux,Reusing the gas momentum and species samples,21.1,88,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/include/hyper_subgrid/flux.ipp#L462-L492
+Reacting contact,"Storage per field, active cell and patch",21.1,88,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/benchmark/species_dg_storage/README.md#L46-L100
+Reacting contact,Alternating runs against the full layout,21.1,88,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/benchmark/species_dg_storage/timings.csv#L1-L49
+Species checks,"Upwind face evaluation, rollback and time order",21.1,88,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/tests/test_species.cpp#L64-L225
+Cubic nodal flux,Scale of the uncoupled mass correction,21.1,88,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/include/nodal_hydro.hpp#L434-L457
+Shear,Finite transverse transfer and density control,21.1,88,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/tests/test_nodal_amr_transfer.cpp#L46-L69
+LeBlanc tube,Star-density threshold for the falling contact,21.1,88,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/include/literature_hydro.hpp#L337-L347
+Adaptive tube,Contact and pressure jumps in separate windows,21.1,88,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/src/amr_volume_tube_run.cpp#L195-L243
+Uniform tube,Contact location from the same density threshold,21.1,88,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/src/literature_hydro.cpp#L78-L90
+Contact checks,Uniform and refined line tests,21.1,88,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/tests/check_leblanc_contact.py#L1-L45
+Stellar equilibrium,Accepted Newton proposal and trial residual,21.1,88,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/src/scf.cpp#L867-L921
+Run parameters,"Explicit inputs, file errors and nonfinite numbers",21.1,88,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/src/run_option_validation.hpp#L10-L35
+AMR moments,Higher-moment closure and split flux,21.2,89,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/include/amr_radiation.hpp#L135-L165
+Boundary tensors,Distinct boundary slots on an owned box,21.2,89,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/include/amr_radiation.hpp#L209-L271
+Subcycled moments,"Old states, ghost import and coarse tensor lifetime",21.2,89,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/include/amr_radiation.hpp#L492-L548
+Radiation checks,"Subcycling, regridding and streaming near the upper range",21.2,89,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/tests/test_amr_radiation.cpp#L184-L263
+GR exchange,Proper interval and gas complement,21.2,89,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/src/grrad_exchange.cpp#L54-L115
+GR exchange,Subresolution gas correction and new flux guess,21.2,89,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/src/grrad_exchange.cpp#L148-L191
+GR exchange checks,Stiff scattering and radiation-dominated absorption,21.2,89,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/tests/test_grrad.cpp#L232-L288
+GR diffusion,Local frame and symmetric face reuse,21.2,89,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/src/grrad_parallel_fld.cpp#L98-L157
+GR diffusion,Shared fourth power of the lapse,21.2,89,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/src/grrad_parallel_fld.cpp#L261-L276
+Thermal grains,Stabilized linear residual and solution,21.2,89,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/src/dust_thermal_linear.hpp#L22-L60
+Thermal grains,Per-grain nonlinear bounds,21.2,89,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/src/dust_thermal.cpp#L287-L331
+Thermal checks,Cold dilute grains and stiff two-band sources,21.2,89,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/tests/test_dust_thermal.cpp#L188-L244
+Phase groups,Bounded workspace and one evaluation per trial,21.2,89,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/src/dust_phase.cpp#L66-L76
+Phase mixtures,Radius interpolation and streaming for large components,21.2,89,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/src/dust_phase_mixture.ipp#L258-L320
+Legacy clock,Reproducing rounded sums of fixed intervals,21.2,89,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/include/mcfld/run_time.hpp#L19-L71
+Fractional clock,Reconstructed spacings and final clipping,21.2,89,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/include/mcfld/run_time.hpp#L74-L99
+Restart checks,Exponent changes and repeated off-grid restarts,21.2,89,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/tests/test_mcfld_clock.cpp#L158-L218
+Planar burning,Grid dependence of the pressure-to-burn distance,21.3,90,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/docs/detonation_convergence.md#L289-L336
+Shock histories,Tagged mass at common age and probe shift,21.3,90,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/docs/detonation_convergence.md#L373-L437
+Gradient sensitivity,Time-step changes in marginal gradients,21.3,90,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/docs/detonation_convergence.md#L486-L511
+Periodic slab,Pressure crossings and integrated heat in 3D,21.3,90,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/tests/detonation/slab.cpp#L140-L186
+Startup controls,Original transit and shorter post-storage tests,21.3,90,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/docs/detonation_convergence.md#L189-L287
+Ejecta transport,Widened shell edges and radioactive source products,21.3,90,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/tools/supernova/transport.py#L54-L129
+ARTIS,Mass fractions and free-neutron bound,21.3,90,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/tools/supernova/artis.py#L38-L76
+ARTIS tests,Fixed-width masses and threshold rounding,21.3,90,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/tests/check_supernova_artis.py#L88-L112
+Wind heating,"Current, sign and energy checks",21.4,90,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/tests/pulsar_evolution/current.cpp#L1-L127
+Wind heating,One-way control and energy accounting,21.4,90,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/docs/pulsar_evolution.md#L136-L165
+Wind heating,Mean voltages and charge residual,21.4,90,https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/docs/pulsar_evolution.md#L234-L253
+Magnetic equilibrium,Integrated Euler equation and electromagnetic sources,21.5,90,https://github.com/dmarce1/octoII/blob/fdf9a5620ea649cf0a84a9fcff9b370cface5780/src/rotating_star.cpp#L198-L270
+Electric matching,Surface harmonics and charge condition,21.5,90,https://github.com/dmarce1/octoII/blob/fdf9a5620ea649cf0a84a9fcff9b370cface5780/src/rotating_star.cpp#L284-L333
+Seed field,Dipole inside and outside the polar radius,21.5,90,https://github.com/dmarce1/octoII/blob/fdf9a5620ea649cf0a84a9fcff9b370cface5780/src/rotating_star.cpp#L821-L846
+Magnetic data,Densitized nodal curl and exterior atmosphere,21.5,90,https://github.com/dmarce1/octoII/blob/fdf9a5620ea649cf0a84a9fcff9b370cface5780/include/rotating_grmhd_data.hpp#L33-L92
+Rotating GRMHD,Metric options and hydrodynamic balance,21.5,90,https://github.com/dmarce1/octoII/blob/fdf9a5620ea649cf0a84a9fcff9b370cface5780/src/rotating_grmhd.cpp#L114-L198
+Equilibrium tests,Stationary residuals and charge at the surface,21.5,90,https://github.com/dmarce1/octoII/blob/fdf9a5620ea649cf0a84a9fcff9b370cface5780/tests/rotating_grmhd/check.cpp#L200-L297
+Diagnostic runs,Initial divergence and short-step failures,21.5,90,https://github.com/dmarce1/octoII/blob/fdf9a5620ea649cf0a84a9fcff9b370cface5780/docs/rotating_grmhd.md#L284-L325
+Long evolution,Magnetic losses and three-rotation failure,21.5,90,https://github.com/dmarce1/octoII/blob/fdf9a5620ea649cf0a84a9fcff9b370cface5780/docs/rotating_grmhd.md#L381-L413
