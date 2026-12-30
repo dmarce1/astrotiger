@@ -68,8 +68,9 @@ struct PacketPatch {
         std::unique_ptr<PacketPatch> patch;
         std::vector<Medium> material;
         Result state;
-        // Coupled births occupy monotonically increasing global leaf/ordinal
-        // ranges. This cursor survives escapes, changes of mesh and restart.
+        // Each accepted thermal substep reserves global leaves * packetsPerCell
+        // IDs, including dark leaves. Escapes, regrids and restart never reclaim
+        // IDs. The one-past cursor can reach 2^32 while Ray::index ends at 2^32-1.
         std::uint64_t nextID = 0;
         std::uint64_t thermalSteps = 0; // Accepted RNG epochs, including both halves of a split.
         std::size_t fieldsSent = 0, raysSent = 0, batches = 0;
