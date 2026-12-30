@@ -39,6 +39,20 @@ struct EulerIO {
         if (0.5 * std::max(std::abs(u[0]), std::abs(u[1])) > bound)
             throw std::runtime_error("Invalid nodal checkpoint state");
         Grid::check(u);
+        // Only the active dual-energy branch evaluates tau^gamma. Check
+        // both gamma*p and gamma*p/rho before the first CFL vote. For
+        // tau > 1 the half power is no larger than tau and cannot overflow.
+        double const tau = u.getTau();
+        if (tau > 1 && u.useTau(u.energyResidual(1 / rho))) {
+            static_assert(Gas::kGamma <= 2 && Gas::kGamma * Gas::kGammaMinusOne >= 1);
+            // Allow for rounding of pow, the reciprocal and the products.
+            constexpr double margin = 1 - 8 * std::numeric_limits<double>::epsilon();
+            constexpr double limit = std::numeric_limits<double>::max() * margin /
+                (Gas::kGamma * Gas::kGammaMinusOne);
+            double const root = std::sqrt(std::min(1., rho) * limit);
+            if (tau > root && std::pow(tau, 0.5 * Gas::kGamma) > root)
+                throw std::runtime_error("Invalid nodal checkpoint tracer pressure");
+        }
     }
 
     // Reuse the idle stage buffer for the five Silo zone averages and coordinates.
