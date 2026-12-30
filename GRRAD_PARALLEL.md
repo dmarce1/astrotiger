@@ -55,11 +55,127 @@ has no mesh refinement, load balancing or distributed checkpoint format.
   [Ginkgo's distributed solver guide](https://gko-project.org/user-guide/concepts/distributed/solvers-and-preconditioners.html).
   With `closedX=true` and `limited=false` a one-dimensional grid has closed ends.
 * Packet migration sends six doubles per migrating photon via HPX, retaining
-  the unwrapped position and weighted covariant momentum. The homogeneous
+  the unwrapped position and weighted covariant momentum. In the single-ray
+  trace every site gets the endpoint x in the existing success vote. They
+  use the same periodic owner calculation as migration and skip its vote
+  and all-to-all when the photon stays on its site. The homogeneous
   hybrid layer instead keeps histories local and rotates the single emitter.
   Replay requires the same number of sites because each has its own stream.
   Output and diagnostic totals use reductions. The pulse driver gathers
   final profile rows only when requested.
+
+### Face channel lifetime
+
+HPX 2 [keeps a channel for each sender and tag](https://github.com/TheHPXProject/hpx/blob/c8a2b59c1100ac975222927b2a85192f406e1ba2/libs/full/collectives/include/hpx/collectives/detail/channel_communicator.hpp#L48-L105).
+Each locality alternates two tags on the shared face communicator. One site
+uses no channels. Two sites exchange both faces in one message and retain
+two entries per site. With three or more sites the senders distinguish the
+directions, giving at most four entries per site.
+
+Each exchange waits for all its sends and consumes both incoming traces.
+Sending to a neighbor in round i+2 requires having received its round i+1
+message. To send that message the neighbor had to consume round i from us.
+This proves that the slot is empty even if a neighbor is delayed, including
+back-to-back calls without a vote. Remote send completion alone would
+not prove consumption. The slot belongs to the communicator, so creating
+another driver or changing the trace length cannot restart the sequence.
+
+The solvers also have the following existing drain points.
+
+* The CPU and CUDA transport stages finish the exchange before the stencil
+  vote. Coupled gas and optional metric exchanges finish before their
+  respective gas and recovery votes.
+* Diffusion finishes setup faces before the workspace vote. Each search
+  exchanges its traces before the matrix-product vote, even when a CUDA
+  search fails and supplies a placeholder. The final profile consumes
+  both endpoint values before its output vote.
+* A failed preparation vote skips the exchange everywhere. A failure after
+  exchange discards trial results everywhere. The next collective attempt
+  therefore uses the same slot on every site. This covers checked solver
+  failures. Loss of a locality or a failed HPX transport is outside this
+  retry protocol.
+
+### Channel measurements
+
+Against `9d1e138f` on Sagan, a one-worker-per-locality CPU probe ran 10,000
+consecutive exchanges with a rotating delayed neighbor and distinct left
+and right values. Each rank sent two doubles per round. At 10, 100, 1,000
+and 10,000 rounds a private instrumented build counted actual HPX map
+insertions under the sender lock and measured the change in jemalloc
+thread allocated minus deallocated bytes across each insertion. Each new
+key cost 496 bytes. The new counts were constant at all four observations.
+
+| Sites | Entries per site at 10,000, before → after | Insertion bytes per site, before → after | Messages and payload sent per site |
+| --- | ---: | ---: | ---: |
+| 2 | 10,000 → 2 | 4,960,000 → 992 | 10,000 messages, 160,000 bytes |
+| 3 | 20,000 → 4 | 9,920,000 → 1,984 | 20,000 messages, 160,000 bytes |
+
+Insertion bytes exclude payloads and other runtime storage. Process-wide
+jemalloc allocated bytes at 10,000 rounds ranged from 10.05 to 10.21 MB
+across the two bounded runs. Traffic counts describe logical HPX sends
+and exclude protocol overhead.
+
+The 128-cell photon case to time 2 took 1,024 steps. At two sites it
+performed 3 migrations and at three sites 5, down from 1,024 in both
+cases. Each skipped migration saved one vote and one all-to-all. All
+1,025 profile rows matched the original byte for byte. One two-site
+Callgrind sample of the console process around the profile run counted
+191.2 million instructions before and 74.2 million after, including
+runtime activity and excluding the peer.
+
+The face packet shares its vector across HPX's local copy out of the
+channel. Serialization still writes just the vector. Once the receive
+completes, the sole consumer moves the vector out. The two-site path
+keeps one combined message. The larger ring still joins the two halves.
+
+The shared packet removed 160,000 cumulative allocation bytes per site
+at the receive copy in the 10,000-round probe. To include ownership costs
+we also measured all allocations on the console worker during warm
+exchanges. The table gives bytes allocated per exchange, rounded to
+the nearest byte, with the bounded tags in both variants.
+
+| Doubles per face | Exchanges | Two sites, vector → shared | Three sites, vector → shared |
+| ---: | ---: | ---: | ---: |
+| 1 | 256 | 6,756 → 6,755 | 14,255 → 14,271 |
+| 4,096 | 64 | 138,036 → 72,516 | 243,994 → 178,490 |
+| 65,536 | 16 | 2,104,218 → 1,055,599 | 3,684,628 → 2,636,014 |
+
+These jemalloc worker counters include HPX and measure cumulative
+allocation. The smallest three-site case cost 16 extra bytes per
+exchange. At the larger widths the savings approached the size of the
+two incoming faces. In a separate two-site Callgrind sample, console
+instructions in those three batches changed from 24.0 to 23.3 million,
+17.0 to 12.6 million and 27.7 to 25.7 million, respectively.
+
+### Two-locality timing
+
+On Sagan the two HPX localities had one worker each, pinned to CPUs 8
+and 3 with both siblings reserved. After a warm-up, ten matched triples
+alternated the execution order of the original, bounded and shared-buffer
+variants. Each face measurement used the slower site's second pass.
+The photon measurement averaged two warm runs without profile output.
+Ratios are geometric means of paired times with 95% Student t intervals
+on log ratios. A ratio below one favors the change.
+
+| Work per pass | Bounded / original | Shared / bounded |
+| --- | ---: | ---: |
+| 1 double per face × 1,024 exchanges | 0.985 [0.938, 1.033] | 0.779 [0.712, 0.853] |
+| 4,096 doubles × 256 | 0.999 [0.942, 1.059] | 0.782 [0.713, 0.857] |
+| 65,536 doubles × 48 | 0.985 [0.900, 1.077] | 0.848 [0.770, 0.934] |
+| 1,024 photon steps | 0.328 [0.321, 0.334] | 1.018 [0.979, 1.059] |
+| Entire probe including launch | 0.855 [0.846, 0.865] | 0.959 [0.922, 0.997] |
+
+The bounded variant includes the single-photon shortcut. Median photon
+time fell from 46.28 to 15.25 ms. Tag reuse alone had no resolved effect
+on face time. The shared buffer improved all three face intervals.
+These are single-host results. Three-site tests covered correctness
+and allocation behavior.
+
+The comparison used GCC 15, `-O2 -DNDEBUG -fno-fast-math -ffp-contract=off`,
+HPX 2.0.0 with jemalloc and the MPI parcelport, and APEX disabled at
+runtime. The installed async headers include local fixes. The channel
+server and queue headers matched HPX `c8a2b59c`. Stock async headers with
+this APEX build failed to compile in `get_function_address`.
 
 ## Accelerator coverage
 
