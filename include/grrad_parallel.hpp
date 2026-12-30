@@ -32,6 +32,7 @@ public:
     std::size_t sites() const { return ranks; }
     bool device() const { return accelerator; }
     std::size_t owner(std::size_t x) const;
+    std::size_t packetOwner(double xInBoxLengths) const;
 
     // All spans are LOCAL, except for replicated band metadata. Input and
     // output must be disjoint. Discard trial output on a collective failure.

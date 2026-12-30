@@ -24,7 +24,7 @@ namespace {
 struct Channels {
     c::communicator votes, routes;
     c::channel_communicator halo;
-    std::size_t generation = 0, tag = 0, migration = 0;
+    std::size_t generation = 0, migration = 0, faceSlot = 0;
 
     Channels(c::num_sites_arg n, c::this_site_arg id)
       : votes(c::create_communicator("/octoII/grrad/votes/", n, id)),
@@ -45,6 +45,14 @@ Channels &channels(Parallel const &p) {
     return *active;
 }
 
+// HPX channel get copies out of a const any. Share the vector for that
+// local copy, serialize only the payload and move it out once received.
+struct Face {
+    std::shared_ptr<std::vector<double>> data = std::make_shared<std::vector<double>>();
+
+    void serialize(auto &ar, unsigned) { ar & *data; }
+};
+
 struct Combine {
     Parallel::Vote operator()(Parallel::Vote a, Parallel::Vote const &b) const {
         for (int k = 0; k < 4; ++k) {
@@ -55,7 +63,6 @@ struct Combine {
         }
         return a;
     }
-    void serialize(auto &, unsigned) {}
 };
 
 } // namespace
@@ -117,28 +124,40 @@ std::vector<double> Parallel::faces(std::vector<double> traces) const {
     }
     auto &ch = channels(*this);
     c::that_site_arg const left{(me + ranks - 1) % ranks}, right{(me + 1) % ranks};
+    // HPX retains a channel per (sender, tag). Even without an intervening
+    // vote, sending round i+2 requires receiving i+1 from this neighbor.
+    // It could only send i+1 after consuming our i. Two slots thus suffice
+    // for consecutive calls, including the combined two-site exchange.
+    c::tag_arg const tag{ch.faceSlot};
+    ch.faceSlot ^= 1;
     using Buffer = std::vector<double>;
     if (ranks == 2) {
         std::swap_ranges(traces.begin(), middle, middle);
-        c::tag_arg const tag{++ch.tag};
-        auto sent = c::set(ch.halo, left, std::move(traces), tag);
-        auto received = c::get<Buffer>(ch.halo, left, tag);
+        auto sent = c::set(ch.halo, left, Face{std::make_shared<Buffer>(std::move(traces))}, tag);
+        auto received = c::get<Face>(ch.halo, left, tag);
         sent.get();
-        return received.get();
+        return std::move(*received.get().data);
     }
-    c::tag_arg const low{++ch.tag}, high{++ch.tag};
     Buffer upper(middle, traces.end());
     traces.resize(half);
-    auto a = c::set(ch.halo, left, std::move(traces), low);
-    auto b = c::set(ch.halo, right, std::move(upper), high);
-    auto l = c::get<Buffer>(ch.halo, left, high);
-    auto r = c::get<Buffer>(ch.halo, right, low);
+    auto a = c::set(ch.halo, left, Face{std::make_shared<Buffer>(std::move(traces))}, tag);
+    auto b = c::set(ch.halo, right, Face{std::make_shared<Buffer>(std::move(upper))}, tag);
+    auto l = c::get<Face>(ch.halo, left, tag);
+    auto r = c::get<Face>(ch.halo, right, tag);
     a.get();
     b.get();
-    auto result = l.get();
-    auto other = r.get();
+    auto result = std::move(*l.get().data);
+    auto other = std::move(*r.get().data);
     result.insert(result.end(), other.begin(), other.end());
     return result;
+}
+
+std::size_t Parallel::packetOwner(double x) const {
+    if (!std::isfinite(x)) {
+        throw std::invalid_argument("Invalid GR packet coordinate");
+    }
+    x -= std::floor(x);
+    return owner(std::min(global[0] - 1, std::size_t(x * global[0])));
 }
 
 void Parallel::migrate(std::vector<Packet> &packets, double length) const {
@@ -149,12 +168,7 @@ void Parallel::migrate(std::vector<Packet> &packets, double length) const {
             throw std::invalid_argument("Invalid GR packet domain");
         }
         for (auto const &p : packets) {
-            double x = p.position[0] / length;
-            if (!std::isfinite(x)) {
-                throw std::invalid_argument("Invalid GR packet coordinate");
-            }
-            x -= std::floor(x);
-            auto const id = owner(std::min(global[0] - 1, std::size_t(x * global[0])));
+            auto const id = packetOwner(p.position[0] / length);
             if (id == me) {
                 keep.push_back(p);
             } else {

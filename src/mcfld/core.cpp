@@ -89,6 +89,9 @@ void validateConfig(Config const& c) {
     if (c.subcycle && !c.amrLevels) {
         throw std::invalid_argument("MCFLD subcycling requires AMR");
     }
+    if (c.p1Interface && (c.cuda || c.distribution || c.mode != RadiationMode::hybrid)) {
+        throw std::invalid_argument("MCFLD P1 interface requires local CPU hybrid transport");
+    }
     if (c.distribution && c.cuda && !c.amrLevels) {
         throw std::invalid_argument("Distributed uniform MCFLD requires CPU transport");
     }

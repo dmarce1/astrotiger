@@ -51,17 +51,29 @@ inline constexpr T ipow(T x, int n) {
     static constexpr T kOne = T(1);
     auto exponent = static_cast<unsigned>(n);
     if (n < 0) {
+        if constexpr (std::is_integral_v<T>) {
+            if (x == 0)
+                throw std::domain_error("Zero raised to a negative integer power");
+        }
         x = kOne / x;
         exponent = 0u - exponent;    // Also defined for INT_MIN.
     }
+    auto const multiply = [](T& value, T const& factor) {
+        if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>) {
+            if (__builtin_mul_overflow(value, factor, &value))
+                throw std::overflow_error("Integer power exceeds the result type");
+        } else {
+            value *= factor;
+        }
+    };
     T result = kOne;
     while (exponent) {
         if (exponent & 1) {
-            result *= x;
+            multiply(result, x);
         }
         exponent >>= 1;
         if (exponent) {
-            x *= x;
+            multiply(x, x);
         }
     }
     return result;
@@ -74,18 +86,35 @@ inline constexpr T binco(T n, T k) {
         if (k == 0) {
             return kOne;
         }
-        if (k < 0 || k > n) {
+        if (k < 0)
             return T(0);
+        if constexpr (std::is_signed_v<T>) {
+            if (n < 0) {
+                // C(n,k) = (-1)^k C(k-n-1,k). Form the upper argument
+                // without negating the minimum signed integer.
+                using U = std::make_unsigned_t<T>;
+                U const top = U(k) + U(-(n + 1));
+                U const magnitude = binco(top, U(k));
+                T result;
+                if (k % 2 ? __builtin_sub_overflow(0, magnitude, &result) :
+                            __builtin_add_overflow(0, magnitude, &result))
+                    throw std::overflow_error("Binomial coefficient exceeds the result type");
+                return result;
+            }
         }
+        if (k > n)
+            return T(0);
         k = std::min(k, T(n - k));
     } else if constexpr (std::is_floating_point_v<T>) {
         if (!std::isfinite(n) || !std::isfinite(k)) {
             throw std::domain_error("Nonfinite binomial argument");
         }
+        if (k < 0 && std::trunc(k) == k)
+            return T(0);
         // Symmetry only applies to whole arguments. Avoid passing through
         // the much larger central coefficient on the way to a small result.
         if (n >= 0 && std::trunc(n) == n && std::trunc(k) == k) {
-            if (k < 0 || k > n) {
+            if (k > n) {
                 return T(0);
             }
             k = std::min(k, n - k);
@@ -95,6 +124,18 @@ inline constexpr T binco(T n, T k) {
         constexpr T last = std::numeric_limits<T>::radix / std::numeric_limits<T>::epsilon();
         if (k >= last) {
             throw std::overflow_error("Binomial index exceeds consecutive integer range");
+        }
+        // For fractional n, symmetry cannot avoid a large middle term.
+        // Pair the positive numerators in increasing order with 1,...,m
+        // (DLMF 1.2.6). The remaining ratios have magnitude below one.
+        if (n > 0 && k > n / 2 && std::trunc(k) == k && std::trunc(n) != n) {
+            T const m = std::min(k, std::ceil(n));
+            T result = kOne;
+            for (T i = kOne; i <= m; ++i)
+                result *= (n - (m - i)) / i;
+            for (T i = m + kOne; i <= k; ++i)
+                result *= (n - (i - kOne)) / i;
+            return result;
         }
     }
     T result = kOne;
@@ -135,7 +176,10 @@ inline constexpr T factorial(int n) {
 
 template <typename T>
 inline constexpr T sqr(T r) {
-    return r * r;
+    if constexpr (std::is_integral_v<T>)
+        return ipow(r, 2);
+    else
+        return r * r;
 }
 
 template <typename T>
