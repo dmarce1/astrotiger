@@ -68,7 +68,10 @@ transfers take 39. The figures include the snapshot and these 352 bytes.
 
 For this fixed mesh, add 112 bytes per patch interface for gas and partial
 mass plus 624 per mixed interface for six flux modes per species. There
-are 208 interfaces, including 128 mixed ones. The benchmark
+are 208 interfaces, including 128 mixed ones. For a Double_Det run with
+diode boundaries, count only actual interpatch interfaces and add 112 bytes
+per physical boundary face for its one-sided transfer (one gas and 13 partial
+mass integrals). This fixture has no diode faces. The benchmark
 reads actual per-block field and transfer capacities after commit and
 reconstructs the transient snapshot and released mass arrays from the mesh.
 The second sensor uses 16 bytes per cell. The ensuing single-worker burn
