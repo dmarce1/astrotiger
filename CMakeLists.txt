@@ -38,7 +38,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # FLAGS
 # ------------------------------------------------------------------------------
 set(ALL_FLAGS -std=c++23 -Wall -Wno-comma-subscript -I${PROJECT_SOURCE_DIR}/include)
-set(CXX_FLAGS  ${ALL_FLAGS} -march=native)
+set(OCTOII_CPU_FLAGS -march=native)
+set(CXX_FLAGS ${ALL_FLAGS} ${OCTOII_CPU_FLAGS})
+
+# The C++ driver needs -pg for both compilation and the final link.
+string(APPEND CMAKE_CXX_FLAGS_PROFILE " -g -pg -O2 -DNDEBUG")
 
 # ------------------------------------------------------------------------------
 # DEPENDENCIES
@@ -863,7 +867,7 @@ endif()
 target_compile_options(octoII PUBLIC
   $<$<CONFIG:Release>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -O3>>
   $<$<CONFIG:Debug>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -O0 -g -fno-omit-frame-pointer -fsanitize=address>>
-  $<$<CONFIG:Profile>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS} -g -pg -O2 -DNDEBUG>>
+  $<$<CONFIG:Profile>:$<$<COMPILE_LANGUAGE:CXX>:${CXX_FLAGS}>>
 )
 
 target_link_options(octoII PUBLIC
@@ -931,6 +935,19 @@ if(BUILD_TESTING)
     ${OCTOII_STACKTRACE_LIBRARY})
   add_test(NAME AbelHydro.Split COMMAND abel_hydro_tests)
   set_tests_properties(AbelHydro.Split PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME AbelHydro.Gravity COMMAND ${Python3_EXECUTABLE} -B
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_abel_gravity.py $<TARGET_FILE:octoII>
+      --compare $<TARGET_FILE:compare_patch_fields> --launcher "${OCTOII_AMR_LAUNCHER}")
+  endif()
+  problem_test(AbelExpansion --run.problem=sod_3d --grid.cellsPerAxis=4 --amr.levels=1
+    --grid.scale.hubbleConstant=1 --abel.hydro=true --abel.spectrum=20:1e8 --run.finalTime=1e-5)
+  set_tests_properties(Problems.AbelExpansion PROPERTIES PASS_REGULAR_EXPRESSION "abel_heat=([1-9]|0[.]0*[1-9])")
+  if(OCTOII_HAVE_2LPT)
+    problem_test(AbelCosmology --run.problem=cosmology_3d --lpt.sigma8=0 --grid.cellsPerAxis=4
+      --initial.particleCount=128 --lpt.closePack=true --abel.hydro=true --run.finalTime=1e-5)
+    set_tests_properties(Problems.AbelCosmology PROPERTIES PASS_REGULAR_EXPRESSION "abel_redshift=49")
+  endif()
   problem_test(AbelHeating --run.problem=sod --amr.layout=octree --grid.cellsPerAxis=4
     --abel.hydro=true --abel.spectrum=20:1e8 --run.finalTime=1e-5)
   problem_test(AbelCooling --run.problem=sod --amr.layout=octree --grid.cellsPerAxis=4
@@ -2086,7 +2103,14 @@ if(BUILD_TESTING)
     tests/test_gravity_density.cpp tests/test_hermite_multipole.cpp tests/test_literature_gravity.cpp)
   target_link_libraries(gravity_tests PRIVATE gravity GTest::gtest_main)
   target_sources(gravity_tests PRIVATE tests/test_gravity_fft.cpp)
-  target_compile_options(gravity_tests PRIVATE
+  if(Python3_Interpreter_FOUND AND CMAKE_EXPORT_COMPILE_COMMANDS AND
+      CMAKE_GENERATOR MATCHES "^(Ninja|Unix Makefiles)$")
+    add_test(NAME Build.CmakeCoverage COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_cmake_coverage.py
+      ${CMAKE_BINARY_DIR}/compile_commands.json "$<CONFIG>" ${CMAKE_CXX_COMPILER}
+      $<TARGET_FILE:gravity_tests>)
+  endif()
+  target_compile_options(gravity_tests PRIVATE ${OCTOII_CPU_FLAGS}
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
   if(OCTOII_JAMES)
     target_sources(gravity_tests PRIVATE tests/test_nodal_gravity.cpp)

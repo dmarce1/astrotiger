@@ -28,7 +28,12 @@ The new directory holds [the two ARTIS inputs](https://github.com/artis-mcrt/art
   shell. With edges in cm/s beginning at zero, the outer velocity becomes
   km/s. For mass in g, the density is
   `3 M / (4 π t³ (v_outer³ − v_inner³))` with t in seconds. The file gives
-  log₁₀ of this cgs density and −99 for a vacuum shell.
+  log₁₀ of this cgs density and −99 for a vacuum shell. The exporter
+  checks the velocities after converting back from km/s. Like the
+  [ARTIS volume calculation](https://github.com/artis-mcrt/artis/blob/v2026.11.9/grid.cc#L994-L998),
+  it subtracts the rounded velocity cubes for this check. If the implied
+  mass differs from the input by more than 10⁻⁹ in relative terms, export
+  stops before writing any files. Use wider velocity bins in that case.
 * Each isotope dictionary gives grams under lowercase sn160 names. The
   exporter divides by the total represented nuclear mass. It writes
   `X_Ni56`, `X_Co56`, `X_Fe52`, `X_Cr48` and named columns for all other

@@ -16,6 +16,7 @@
 #include "distribution.hpp"
 #include "mcfld/checkpoint.hpp"
 #include "mcfld/core.hpp"
+#include "mcfld/run_time.hpp"
 #include "pending_output.hpp"
 #include "options.hpp"
 #include "problems.hpp"
@@ -176,6 +177,7 @@ void runMcfld(Run const& run) {
     }
     auto& time = clock.time;
     auto& steps = clock.steps;
+    RunTime const timeline = RunTime::resume(time, steps, end, limit, c.hydro);
     auto const depth = [&] { return grid.mesh ? grid.mesh->deepestLevel() : 0; };
     amr::RegridSchedule schedule(options.amr, depth(), clock.origin);
     auto add = [](size_t& total, size_t delta) {
@@ -189,20 +191,13 @@ void runMcfld(Run const& run) {
             clock.origin = steps;
             schedule = amr::RegridSchedule(options.amr, depth(), steps);
         }
-        Time dt = std::min(limit, end - time);
-        if (c.hydro) {
-            dt = std::min(dt, hydroTimeStep(grid, c));
-        }
-        // Do not turn roundoff at the requested endpoint into another
-        // volume-source emission and a spurious round of random draws.
-        if (end - time - dt <= 8 * std::numeric_limits<double>::epsilon() * end) {
-            dt = end - time;
-        }
-        if (!(time + dt > time)) {
+        Time const bound = c.hydro ? std::min(limit, hydroTimeStep(grid, c)) : limit;
+        auto const [dt, next] = timeline.step(time, steps, end, bound, c.hydro);
+        if (!(next > time)) {
             throw std::runtime_error("MCFLD step stalled");
         }
         advanceStep(grid, radiation, c, dt, diagnostics);
-        time += dt;
+        time = next;
         ++steps;
         add(clock.ticks, diagnostics.radiationSubsteps);
         add(clock.replays, diagnostics.couplingIterations);

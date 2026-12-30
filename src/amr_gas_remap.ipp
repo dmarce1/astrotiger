@@ -196,12 +196,13 @@ bool project(Mesh &old, Mesh &next, Field const &phi, double mean, Field &work,
 }
 
 void settle(auto &mesh, double length, double mean, Field &work, Field const &phi,
-    d::Result &traffic) {
+    d::Result &traffic, double time) {
+    double const scale = mesh.scale().enabled() ? mesh.scale().at(time).a : 1.;
     for (std::size_t p = 0; p < mesh.size(); ++p) {
         if (!mesh.owns(p)) continue;
         auto const &rho = mesh.state(p)[3][0];
         for (std::size_t i = 0; i < rho.size(); ++i)
-            work[p][i] -= 0.5 * (rho[i] - mean) * phi[p][i];
+            work[p][i] = scale * (work[p][i] - 0.5 * (rho[i] - mean) * phi[p][i]);
     }
     if (!d::resident) {
         amr::gravity_work::apply(mesh, work);
