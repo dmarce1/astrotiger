@@ -169,10 +169,14 @@ __device__ Vector<D> moment(Basis<D> const &b, Cell<D> const &cell,
     }
     Vector<D> delta;
     unsigned mask = 0;
+    // Same vector scale as limitHydro, including zero transverse speed.
+    double momentumScale = fabs(u.value[0][0]);
+    for (int d = 1; d < D; ++d)
+        momentumScale = fmax(momentumScale, fabs(u.value[d][0]));
     for (int f = 0; f < u.fields; ++f) {
         double const kept = copysign(fmax(fabs(means.u[f]), fabs(faces.u[f])), a.u[f]);
         delta.u[f] = kept - a.u[f];
-        double const scale = fmax(fabs(u.value[f][0]), fabs(a.u[f]));
+        double const scale = fmax(f < D ? momentumScale : fabs(u.value[f][0]), fabs(a.u[f]));
         if (fabs(delta.u[f]) > DBL_EPSILON * scale)
             mask |= 1u << f;
     }
