@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <limits>
 #include <stdexcept>
+#include <type_traits>
 
 #include <boost/numeric/odeint/stepper/runge_kutta_dopri5.hpp>
 
@@ -12,7 +13,7 @@
 namespace cosmology {
 namespace {
 
-    void checkScale(double a) {
+    void checkScale(auto a) {
         if (!(a > 0 && std::isfinite(a))) {
             throw std::domain_error("Scale factor must be finite and positive");
         }
@@ -47,18 +48,26 @@ namespace {
             model.omegaRadiation == 0 && model.omegaLambda == 0;
     }
 
+    // Leave exponent headroom for a^4, the clock derivatives and the RK stages.
+    // Keep the common range on the original double precision path.
+    bool needsWide(double magnitude) {
+        return magnitude < 0x1p-192 || magnitude > 0x1p192;
+    }
+
     // CosmicTiger's dimensionless Friedmann variable u = a da/dt / H0 satisfies u^2 = P(a).
     // The unsigned sum gives a local scale even when signed components nearly cancel.
+    template <typename Real>
     struct Polynomial {
-        double value;
-        double amplitude;
+        Real value;
+        Real amplitude;
     };
 
-    Polynomial polynomial(ScaleFactor const& model, double a) {
-        double const positive = model.omegaRadiation + model.omegaMatter * a;
-        double const k = model.omegaCurvature * a * a;
-        double const vacuum = model.omegaLambda * a * a * a * a;
-        double const amplitude = positive + std::abs(k) + std::abs(vacuum);
+    template <typename Real>
+    Polynomial<Real> polynomial(ScaleFactor const& model, Real a) {
+        Real const positive = model.omegaRadiation + model.omegaMatter * a;
+        Real const k = model.omegaCurvature * a * a;
+        Real const vacuum = model.omegaLambda * a * a * a * a;
+        Real const amplitude = positive + std::abs(k) + std::abs(vacuum);
         if (!(amplitude > 0 && std::isfinite(amplitude))) {
             throw std::overflow_error("Friedmann components out of range");
         }
@@ -74,15 +83,17 @@ namespace {
             return std::abs(static_cast<long double>(model.rate)) / a;
         if (curvatureOnly(model))
             return static_cast<long double>(model.hubbleConstant) / a;
-        return static_cast<long double>(model.hubbleConstant) *
-            std::sqrt(polynomial(model, a).amplitude) / a / a;
+        auto const u = needsWide(a) ?
+            std::sqrt(polynomial(model, static_cast<long double>(a)).amplitude) :
+            std::sqrt(polynomial(model, a).amplitude);
+        return static_cast<long double>(model.hubbleConstant) * u / a / a;
     }
 
-    double checked(double value) {
-        if (!std::isfinite(value)) {
+    double checked(auto value) {
+        if (!(std::abs(value) <= std::numeric_limits<double>::max())) {
             throw std::overflow_error("Scale factor conversion out of range");
         }
-        return value;
+        return static_cast<double>(value);
     }
 
     // Compute the end scale directly in the chosen clock. Near collapse, converting
@@ -141,15 +152,15 @@ State ScaleFactor::state(double a) const {
     }
     if (curvatureOnly(*this))
         return {a, contracting ? -hubbleConstant : hubbleConstant};
-    auto const [p, amplitude] = polynomial(*this, a);
-    if (p < -32 * std::numeric_limits<double>::epsilon() * amplitude) {
-        throw std::domain_error("Scale outside the Friedmann solution");
-    }
-    // As in frequency(), only the complete conversion needs to fit in double.
-    double const speed = static_cast<long double>(hubbleConstant) * std::sqrt(std::max(0., p)) / a;
-    if (!std::isfinite(speed)) {
-        throw std::overflow_error("Friedmann derivative out of range");
-    }
+    auto const derivative = [&]<typename Real>(Real scale) {
+        auto const [p, amplitude] = polynomial(*this, scale);
+        if (p < -32 * std::numeric_limits<double>::epsilon() * amplitude) {
+            throw std::domain_error("Scale outside the Friedmann solution");
+        }
+        return static_cast<long double>(hubbleConstant) * std::sqrt(std::max(Real(0), p)) / scale;
+    };
+    double const speed =
+        checked(needsWide(a) ? derivative(static_cast<long double>(a)) : derivative(a));
     return {a, contracting ? -speed : speed};
 }
 
@@ -167,6 +178,86 @@ double ScaleFactor::acceleration(double a) const {
 State ScaleFactor::at(double physicalTime) const {
     auto const start = state(initial);
     return physicalTime == 0 ? start : advance(start, physicalTime).end;
+}
+
+template <typename Real>
+static Interval friedmannInterval(ScaleFactor const& model, State start, Real elapsed, Clock clock) {
+    // Evolve signed u using the acceleration equation, including at u=0. A
+    // square-root RHS for da/dt alone would stick at a maximum of expansion.
+    using Variables = std::array<Real, 5>;
+    long double const h0 = model.hubbleConstant;
+    Real const u = static_cast<long double>(start.a) * start.adot / h0;
+    Variables y{start.a, u, 0, 0, 0};
+    auto const initialP = polynomial(model, y[0]);
+    if (!(std::abs(y[1] * y[1] - initialP.value) <= 1e-10 * initialP.amplitude)) {
+        throw std::domain_error("Initial expansion rate violates Friedmann constraint");
+    }
+    auto const rhs = [&](Variables const& x, Variables& dx, Real) {
+        Real const a = x[0];
+        Real const dt = clock == Clock::physical ? 1 : clock == Clock::conformal ? a : a * a;
+        Real const deta = dt / a;
+        dx = {model.hubbleConstant * deta * x[1],
+            model.hubbleConstant * deta *
+                (Real(0.5) * model.omegaMatter +
+                    a * (model.omegaCurvature + Real(2) * model.omegaLambda * a * a)),
+            dt, deta, deta / a};
+    };
+
+    boost::numeric::odeint::runge_kutta_dopri5<Variables, Real> integrator;
+    Real t = 0;
+    Real h = elapsed;
+    for (int attempts = 0; t != elapsed; ++attempts) {
+        if constexpr (std::is_same_v<Real, double>) {
+            // A long expansion or contraction can leave the initial range.
+            if (needsWide(y[0]))
+                return friedmannInterval(model, start, static_cast<long double>(elapsed), clock);
+        }
+        Variables dy, next, slope, error;
+        rhs(y, dy, t);
+        Real const uScale = std::sqrt(polynomial(model, y[0]).amplitude);
+        // Limit fractional changes even in contraction, before evaluating any RK stages.
+        Real const limit = ScaleFactor::maxStepFraction / (model.hubbleConstant * dy[4] * uScale);
+        h = std::copysign(std::min({std::abs(h), std::abs(elapsed - t), limit}), elapsed);
+        if (attempts == 100000 || t + h == t) {
+            throw std::domain_error("Friedmann integration stalled or reached a singularity");
+        }
+        integrator.do_step(rhs, y, dy, t, next, slope, h, error);
+        checkScale(next[0]);
+        Real norm = 0;
+        for (size_t i = 0; i < y.size(); ++i) {
+            Real const scale = i == 1 ? uScale : std::max(std::abs(y[i]), std::abs(next[i]));
+            Real const relative = error[i] == 0 ? 0 : std::abs(error[i]) / scale;
+            if (!std::isfinite(relative) || !std::isfinite(next[i])) {
+                throw std::overflow_error("Friedmann integration out of range");
+            }
+            norm = std::max(norm, relative);
+        }
+        constexpr Real tolerance = 2e-13;
+        if (norm <= tolerance) {
+            // Remove small constraint drift away from the ill-conditioned turning point.
+            auto const p = polynomial(model, next[0]);
+            if (p.value > 0) {
+                Real const projected = std::copysign(std::sqrt(p.value), next[1]);
+                if (std::abs(projected - next[1]) <= tolerance * uScale) {
+                    next[1] = projected;
+                }
+            }
+            t = h == elapsed - t ? elapsed : t + h;
+            y = next;
+        }
+        h *= norm == 0 ? 4 : std::clamp(Real(0.9) * std::pow(tolerance / norm, Real(0.2)),
+            Real(0.2), Real(4));
+    }
+    auto const finalP = polynomial(model, y[0]);
+    if (!(std::abs(y[1] * y[1] - finalP.value) <= 1e-10 * finalP.amplitude)) {
+        throw std::runtime_error("Integration lost the Friedmann constraint");
+    }
+    double const end = checked(y[0]);
+    if constexpr (!std::is_same_v<Real, double>)
+        checkScale(end);
+    return {{end, checked(h0 * y[1] / y[0])}, checked(clock == Clock::physical ? elapsed : y[2]),
+        checked(clock == Clock::conformal ? elapsed : y[3]),
+        checked(clock == Clock::supercomoving ? elapsed : y[4])};
 }
 
 Interval ScaleFactor::advance(State start, double elapsed, Clock clock) const {
@@ -192,72 +283,11 @@ Interval ScaleFactor::advance(State start, double elapsed, Clock clock) const {
         return linearInterval({start.a, std::copysign(hubbleConstant, start.adot)}, elapsed, clock);
     }
 
-    // Evolve signed u using the acceleration equation, including at u=0. A
-    // square-root RHS for da/dt alone would stick at a maximum of expansion.
-    using Variables = std::array<double, 5>;
-    long double const h0 = hubbleConstant;
-    double const u = static_cast<long double>(start.a) * start.adot / h0;
-    Variables y{start.a, u, 0, 0, 0};
-    auto const initialP = polynomial(*this, start.a);
-    if (!(std::abs(y[1] * y[1] - initialP.value) <= 1e-10 * initialP.amplitude)) {
-        throw std::domain_error("Initial expansion rate violates Friedmann constraint");
-    }
-    auto const rhs = [&](Variables const& x, Variables& dx, double) {
-        double const a = x[0];
-        double const dt = clock == Clock::physical ? 1 : clock == Clock::conformal ? a : a * a;
-        double const deta = dt / a;
-        dx = {hubbleConstant * deta * x[1],
-            hubbleConstant * deta *
-                (0.5 * omegaMatter + a * (omegaCurvature + 2 * omegaLambda * a * a)),
-            dt, deta, deta / a};
-    };
-
-    boost::numeric::odeint::runge_kutta_dopri5<Variables> integrator;
-    double t = 0;
-    double h = elapsed;
-    for (int attempts = 0; t != elapsed; ++attempts) {
-        Variables dy, next, slope, error;
-        rhs(y, dy, t);
-        double const uScale = std::sqrt(polynomial(*this, y[0]).amplitude);
-        // Limit fractional changes even in contraction, before evaluating any RK stages.
-        double const limit = maxStepFraction / (hubbleConstant * dy[4] * uScale);
-        h = std::copysign(std::min({std::abs(h), std::abs(elapsed - t), limit}), elapsed);
-        if (attempts == 100000 || t + h == t) {
-            throw std::domain_error("Friedmann integration stalled or reached a singularity");
-        }
-        integrator.do_step(rhs, y, dy, t, next, slope, h, error);
-        checkScale(next[0]);
-        double norm = 0;
-        for (size_t i = 0; i < y.size(); ++i) {
-            double const scale = i == 1 ? uScale : std::max(std::abs(y[i]), std::abs(next[i]));
-            double const relative = error[i] == 0 ? 0 : std::abs(error[i]) / scale;
-            if (!std::isfinite(relative) || !std::isfinite(next[i])) {
-                throw std::overflow_error("Friedmann integration out of range");
-            }
-            norm = std::max(norm, relative);
-        }
-        constexpr double tolerance = 2e-13;
-        if (norm <= tolerance) {
-            // Remove small constraint drift away from the ill-conditioned turning point.
-            auto const p = polynomial(*this, next[0]);
-            if (p.value > 0) {
-                double const projected = std::copysign(std::sqrt(p.value), next[1]);
-                if (std::abs(projected - next[1]) <= tolerance * uScale) {
-                    next[1] = projected;
-                }
-            }
-            t = h == elapsed - t ? elapsed : t + h;
-            y = next;
-        }
-        h *= norm == 0 ? 4 : std::clamp(0.9 * std::pow(tolerance / norm, 0.2), 0.2, 4.);
-    }
-    auto const finalP = polynomial(*this, y[0]);
-    if (!(std::abs(y[1] * y[1] - finalP.value) <= 1e-10 * finalP.amplitude)) {
-        throw std::runtime_error("Integration lost the Friedmann constraint");
-    }
-    return {{y[0], checked(h0 * y[1] / y[0])},
-        clock == Clock::physical ? elapsed : y[2], clock == Clock::conformal ? elapsed : y[3],
-        clock == Clock::supercomoving ? elapsed : y[4]};
+    // Bound |a * adot / H0| before squaring even for inconsistent input rates.
+    if (needsWide(start.a) || needsWide(hubbleConstant) || std::abs(start.adot) > 0x1p127 ||
+        (elapsed != 0 && needsWide(std::abs(elapsed))))
+        return friedmannInterval(*this, start, static_cast<long double>(elapsed), clock);
+    return friedmannInterval(*this, start, elapsed, clock);
 }
 
 double ScaleFactor::stepFrequency(double a) const {

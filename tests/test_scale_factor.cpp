@@ -185,6 +185,55 @@ TEST(Friedmann, PureComponentsAndSignedTimeIntervals) {
     verify({1, 0, 1, 0, 0, 0, 1}, std::exp(t), -std::expm1(-t), -std::expm1(-2 * t) / 2);
 }
 
+TEST(Friedmann, RadiationAndVacuumClocksRetainFiniteIntervals) {
+    auto const verify = [](ScaleFactor const& model, double ratio, double speed, double dt,
+                            double eta, double drift) {
+        double const a = model.initial;
+        auto const start = model.at(0.);
+        for (auto const clock : {Clock::physical, Clock::conformal, Clock::supercomoving}) {
+            double const elapsed = clock == Clock::physical ? dt :
+                clock == Clock::conformal ? eta : drift;
+            auto const forward = model.advance(start, elapsed, clock);
+            EXPECT_NEAR(forward.end.a / a, ratio, 3e-12);
+            EXPECT_NEAR(forward.end.adot / speed, 1., 3e-12);
+            EXPECT_NEAR(forward.physical / dt, 1., 3e-12);
+            EXPECT_NEAR(forward.conformal / eta, 1., 3e-12);
+            EXPECT_NEAR(forward.supercomoving / drift, 1., 3e-12);
+            auto const back = model.advance(forward.end, -elapsed, clock);
+            EXPECT_NEAR(back.end.a / a, 1., 3e-12);
+            EXPECT_NEAR(back.end.adot / start.adot, 1., 3e-12);
+            EXPECT_NEAR(back.physical / dt, -1., 3e-12);
+            EXPECT_NEAR(back.conformal / eta, -1., 3e-12);
+            EXPECT_NEAR(back.supercomoving / drift, -1., 3e-12);
+        }
+    };
+
+    // Pure radiation with H0 = a(0). Neither a^2 nor its reciprocal needs to fit.
+    double const r = std::sqrt(9. / 8);
+    for (double const a : {0x1p-540, 0x1p540}) {
+        ScaleFactor const model{a, 0., a, 1., 0., 0., 0.};
+        EXPECT_EQ(model.state(a).adot, 1.);
+        EXPECT_EQ(model.stepFrequency(a), 1. / a);
+        verify(model, r, 1. / r, a / 16, r - 1, std::log(r) / a);
+    }
+    // Pure vacuum doubles in log(2) even when a^4 is outside double range.
+    for (double const a : {0x1p-300, 0x1p300}) {
+        ScaleFactor const model{a, 0., 1., 0., 0., 0., 1.};
+        EXPECT_EQ(model.state(a).adot, a);
+        EXPECT_EQ(model.stepFrequency(a), 1.);
+        verify(model, 2., 2 * a, std::log(2.), .5 / a, .375 / a / a);
+    }
+}
+
+TEST(Friedmann, RejectsOutOfRangeDriftAndInconsistentRateWithoutOverflow) {
+    ScaleFactor const model{0x1p-540, 0., 1., 0., 0., 0., 1.};
+    auto const start = model.at(0.);
+    std::feclearexcept(FE_ALL_EXCEPT);
+    EXPECT_THROW(model.advance(start, std::log(2.)), std::overflow_error);
+    EXPECT_THROW(model.advance({1., 0x1p900}, 0.), std::domain_error);
+    EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_DIVBYZERO | FE_INVALID), 0);
+}
+
 TEST(Friedmann, MatterLambdaFromHighRedshiftAndMixedDerivatives) {
     ScaleFactor const model{.initial = 1. / 101, .hubbleConstant = 0.8};
     double const ratio = std::sqrt(model.omegaLambda / model.omegaMatter);
