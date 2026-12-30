@@ -123,7 +123,6 @@ ctest --test-dir "$b/plane" --output-on-failure
 "$b/plane/planar" he slab 2e7 12 0.7 1 amr inert
 python3 tests/detonation/survey.py "$b/plane/planar" --full > "$b/results.csv"
 cmake -S . -B "$b/mesh" -DOCTOII_HELMHOLTZ=ON -DOCTOII_NUCLEAR_NETWORK=aprox13 \
-    -DCMAKE_PROJECT_octoII_INCLUDE="$PWD/tests/detonation/AMR.cmake" \
     -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DOCTOII_BUILD_MMS=OFF
 cmake --build "$b/mesh" --target amr_detonation nuclear_hydro_tests -j1
 ctest --test-dir "$b/mesh" -R '^Detonation[.]AMR$|^ReactingHydro[.]Split$' --output-on-failure
