@@ -20,6 +20,7 @@
 #endif
 #include "amr_problem_options.hpp"
 #include "amr_time_options.hpp"
+#include "dwd.hpp"
 #include "options.hpp"
 #include "mhd_options.hpp"
 #include "problem_catalog.hpp"
@@ -425,8 +426,8 @@ bool processOptions(int argc, char* argv[]) {
 
     po::options_description settings;
     settings.add(run).add(grid).add(amr).add(physics).add(mcfld).add(output);
+    dwd::addOptions(settings);
     command.add(settings);
-
     // Explicit values stored first take precedence over the same keys in the file.
     po::variables_map values;
     constexpr int style = po::command_line_style::default_style &
@@ -452,6 +453,7 @@ bool processOptions(int argc, char* argv[]) {
         }
     }
     po::notify(values);
+    dwd::checkOptions(values, opts.run.problem);
     checkScfOptions(values, opts.run.problem, opts.run.mode, opts.scf.contact);
     if (opts.run.problem == "mcfld") {
         bool const sphere = opts.run.mode == "sphere";
