@@ -8,6 +8,7 @@ import sys
 
 import amr_catalog_optics
 import amr_catalog_radial
+import amr_catalog_radiation
 import amr_catalog_walls
 
 
@@ -792,64 +793,22 @@ def check_resident_fld():
         invoke(*base, distributed, "--" + key, rejection=reason)
 
 
-def check_volume_radiation_hydro(records, prefix, modes, time):
-    for degree in (1, 2, 3):
-        name = f"{prefix}_3d_m{degree}"
-        row = records[name]
-        aliases = [f"{prefix}_m{degree}_3d"]
-        if degree == 1:
-            aliases.append(prefix + "_3d")
-        check(row["driver"] == "runVolumeRadiation" and row["default_order"] == 1
-              and row["default_width"] == 8 and row["modes"] == modes and set(row["aliases"]) == set(aliases)
-              and row["distributed_amr_layouts"] == ["patch", "octree"], f"Wrong capabilities for {name}")
-        uniform = invoke("--run.problem=" + name, f"--run.finalTime={time / 10}")
-        check("width=8 order=1 " in uniform and "radiation_integral=" in uniform
-              and f"volume_m{degree} " not in uniform, f"Lost uniform {name}")
-        fixed = [f"--run.finalTime={time}", "--grid.cellsPerAxis=12", "--amr.threshold=0.98",
-                 "--amr.levels=1", "--amr.subcycle=false", "--amr.regridInterval=0"]
-        for i, alias in enumerate([name, *aliases]):
-            layout = ["--amr.layout=octree", "--amr.blockSize=2"] if i else ["--amr.layout=patch"]
-            log = invoke("--run.problem=" + alias.replace("_", "-"), *fixed, *layout)
-            fields = dict(word.split("=", 1) for word in log.split() if "=" in word)
-            total = float(fields["material_integral"]) + float(fields["radiation_integral"])
-            check(f"problem={name} " in log and f"volume_m{degree} " in log and "backend=cpu" in log
-                  and int(fields["steps"]) > 0 and abs(float(fields["energy_residual"])) < 1e-8
-                  and abs(total / float(fields["initial_integral"]) - 1) < 1e-8
-                  and abs(float(fields["mass_integral"]) / float(fields["initial_mass"]) - 1) < 1e-10,
-                  f"Wrong coupled volume budget for {alias}")
-        problem = "--run.problem=" + name
-        invoke(problem, *fixed, "--run.mode=" + modes[0], rejection="Adaptive periodic radiation requires FV")
-        invoke(problem, *fixed, "--amr.ratio=3", rejection="amr.ratio=2")
-        subcycled = ["--amr.subcycle=true" if arg == "--amr.subcycle=false" else arg for arg in fixed]
-        invoke(problem, *subcycled, rejection="--amr.subcycle=false")
-        invoke(problem, *fixed, "--checkpoint.interval=1", rejection="does not support periodic checkpoints")
-
-
 def check_volume_moments(records):
     amr_catalog_walls.check_volume(records, invoke, check)
     amr_catalog_radial.check_thermal(records, invoke, check)
-    check_volume_radiation_hydro(records, "advected_pulse", ["dynamic", "rest", "dynamic_rest"], 1e-9)
-    check_volume_radiation_hydro(records, "radiative_acoustic", ["thick"], 0.026)
-    for prefix in ("gaussian_pulse", "radiation_front", "radiation", "marshak", "su_olson", "emitting_sphere",
-                   "equilibrium_sphere", "line_source", "point_source"):
-        for degree in (1, 2, 3):
-            check_volume_moment(records, prefix, degree)
-    check_volume_moment(records, "emitting_sphere", 4)
-    check_volume_moment(records, "point_source", 4)
+    amr_catalog_radiation.check_volume_radiation_hydro(records, "advected_pulse", ["dynamic", "rest", "dynamic_rest"], 1e-9, invoke, check)
+    amr_catalog_radiation.check_volume_radiation_hydro(records, "radiative_acoustic", ["thick"], 0.026, invoke, check)
     amr_catalog_optics.check_volume(records, invoke, check)
 
 
-def main():
-    suite = sys.argv[2:]
-    check(suite in ([], ["--core"], ["--volume-moments"]), "Unknown catalog suite")
-    data = json.loads(invoke("--run.catalog"))
-    check(data["schema"] == 1 and data["normalize_hyphens"], "Unexpected schema")
-    records = {r["name"]: r for r in data["problems"]}
-    check(len(records) == len(data["problems"]), "Duplicate catalog name")
-    check(data["distributed_amr_basis"] == "dispatch", "Catalog is not a verification report")
-    if suite == ["--volume-moments"]:
-        check_volume_moments(records)
-        return
+def check_volume_profiles(records, profiles):
+    for prefix in profiles:
+        max_degree = 4 if prefix in ("emitting_sphere", "point_source") else 3
+        for degree in range(1, max_degree + 1):
+            check_volume_moment(records, prefix, degree)
+
+
+def check_core(data, records):
     listed = [line.split() for line in invoke("--run.listProblems").splitlines()[1:] if line]
     available = {k for k, r in records.items() if r["available"]}
     check(len(listed) == len(available) and {r[0] for r in listed} == available, "Listings differ")
@@ -897,58 +856,6 @@ def main():
     for profile in ("isentropic_vortex", "advected_square", "advected_square_slow"):
         check_periodic_dg(records, profile, air=True)
         check_periodic_dg(records, profile + "_3d", air=True)
-    for name in ("double_rarefaction_3d", "shu_osher_3d", "interacting_blasts_3d", "leblanc_3d", "noh_wall_3d"):
-        check_fixed_hydro(records, name)
-    for name in ("noh", "noh_3d", "implosion", "implosion_3d", "rayleigh_taylor", "rayleigh_taylor_3d",
-                 "double_mach", "double_mach_3d", "keplerian_disk", "keplerian_disk_3d"):
-        check_fixed_hydro(records, name)
-    check(records["radiation_fld"]["modes"] == ["periodic", "reflecting"], "FLD boundary catalog")
-    check_resident_fld()
-    for name in ("gaussian_pulse", "gaussian_pulse_m1"):
-        check_gaussian(records, name)
-    check_gaussian_alias(records)
-    check_su_olson(records)
-    check_sphere(records)
-    check_equilibrium_sphere(records)
-    check_advected_pulse(records)
-    check_radiative_acoustic(records)
-    amr_catalog_optics.check_plane(records, invoke, check)
-    amr_catalog_walls.check_slab(records, invoke, check)
-    amr_catalog_radial.check_blast(records, invoke, check)
-    for prefix in ("ensman_heating", "ensman_cooling"):
-        check_ensman(records, prefix)
-    for degree in (1, 2, 3, 4):
-        check_exchange_slab(records, degree)
-        check_marshak(records, degree)
-    for degree in (2, 3, 4):
-        check_axial_gaussian(records, degree)
-    if suite != ["--core"]:
-        check_volume_moments(records)
-    check_fixed_pn(records, "gaussian_pulse_p1")
-    check_fixed_pn(records, "gaussian_pulse_3d_p1")
-    for prefix in ("gaussian_pulse", "radiation"):
-        for suffix in ("m0", "p0"):
-            check_fixed_pn(records, f"{prefix}_{suffix}")
-            check_fixed_pn(records, f"{prefix}_3d_{suffix}")
-        for degree in (1, 2):
-            if prefix == "radiation" or degree > 1:
-                invoke(f"--run.problem={prefix}_3d_p{degree}", "--amr.levels=1", rejection="AMR and ADER require")
-                invoke(f"--run.problem={prefix}_p{degree}", "--amr.levels=1", rejection="AMR and ADER require")
-    for prefix in ("gaussian_pulse", "gaussian_pulse_3d"):
-        invoke(f"--run.problem={prefix}_p16", "--amr.layout=octree", rejection="AMR and ADER require")
-        invoke(f"--run.problem={prefix}_p01", "--amr.levels=1", rejection="positive P_N degree")
-    uniform = invoke("--run.problem=gaussian-pulse-3d-p2", "--grid.cellsPerAxis=8", "--run.finalTime=0.0001")
-    check("angular_degree=2" in uniform and "amr dimensions=" not in uniform, "Lost uniform Cartesian P2")
-    for name in ("kelvin_helmholtz_3d", "gresho_3d"):
-        check_periodic_dg(records, name)
-    check_rotor(records)
-    for name in ("brio_wu", "ryu_jones_2a", "brio_wu_3d", "ryu_jones_2a_3d"):
-        check_fixed_mhd(records, name)
-    for name, end in (("orszag_tang_3d", 0.5), ("mhd_blast_3d", 0.2),
-                      ("mhd_blast_axis_3d", 0.2), ("current_sheet_3d", 10)):
-        check_fixed_mhd(records, name, end)
-    for name in ("grrad", "gravity", "dark_matter"):
-        check(not records[name]["distributed_amr"], f"Unverified path for {name}")
     for degree in (1, 2, 4, 16):
         name = f"gaussian_pulse_p{degree}"
         result = invoke(f"--run.problem={name}", "--grid.cellsPerAxis=8", "--grid.order=1",
@@ -975,6 +882,93 @@ def main():
         invoke("--run.problem=radiation_" + suffix, rejection="positive P_N degree")
     print(f"Catalog verified with {len(available)} available, {len(records) - len(available)} disabled, "
           f"{len(aliases)} aliases")
+
+
+def check_fixed_meshes(records):
+    for name in ("double_rarefaction_3d", "shu_osher_3d", "interacting_blasts_3d", "leblanc_3d", "noh_wall_3d"):
+        check_fixed_hydro(records, name)
+    for name in ("noh", "noh_3d", "implosion", "implosion_3d", "rayleigh_taylor", "rayleigh_taylor_3d",
+                 "double_mach", "double_mach_3d", "keplerian_disk", "keplerian_disk_3d"):
+        check_fixed_hydro(records, name)
+
+
+def check_slab(records):
+    check(records["radiation_fld"]["modes"] == ["periodic", "reflecting"], "FLD boundary catalog")
+    check_resident_fld()
+    for name in ("gaussian_pulse", "gaussian_pulse_m1"):
+        check_gaussian(records, name)
+    check_gaussian_alias(records)
+    check_su_olson(records)
+    check_sphere(records)
+    check_equilibrium_sphere(records)
+    check_advected_pulse(records)
+    check_radiative_acoustic(records)
+    amr_catalog_optics.check_plane(records, invoke, check)
+    amr_catalog_walls.check_slab(records, invoke, check)
+    amr_catalog_radial.check_blast(records, invoke, check)
+    for prefix in ("ensman_heating", "ensman_cooling"):
+        check_ensman(records, prefix)
+    for degree in (1, 2, 3, 4):
+        check_exchange_slab(records, degree)
+        check_marshak(records, degree)
+    for degree in (2, 3, 4):
+        check_axial_gaussian(records, degree)
+
+
+def check_transport(records):
+    check_fixed_pn(records, "gaussian_pulse_p1")
+    check_fixed_pn(records, "gaussian_pulse_3d_p1")
+    for prefix in ("gaussian_pulse", "radiation"):
+        for suffix in ("m0", "p0"):
+            check_fixed_pn(records, f"{prefix}_{suffix}")
+            check_fixed_pn(records, f"{prefix}_3d_{suffix}")
+        for degree in (1, 2):
+            if prefix == "radiation" or degree > 1:
+                invoke(f"--run.problem={prefix}_3d_p{degree}", "--amr.levels=1", rejection="AMR and ADER require")
+            if degree > 1:
+                invoke(f"--run.problem={prefix}_p{degree}", "--amr.levels=1", rejection="AMR and ADER require")
+    for prefix in ("gaussian_pulse", "gaussian_pulse_3d"):
+        invoke(f"--run.problem={prefix}_p16", "--amr.layout=octree", rejection="AMR and ADER require")
+        invoke(f"--run.problem={prefix}_p01", "--amr.levels=1", rejection="positive P_N degree")
+    uniform = invoke("--run.problem=gaussian-pulse-3d-p2", "--grid.cellsPerAxis=8", "--run.finalTime=0.0001")
+    check("angular_degree=2" in uniform and "amr dimensions=" not in uniform, "Lost uniform Cartesian P2")
+    for name in ("kelvin_helmholtz_3d", "gresho_3d"):
+        check_periodic_dg(records, name)
+    check_rotor(records)
+    for name in ("brio_wu", "ryu_jones_2a", "brio_wu_3d", "ryu_jones_2a_3d"):
+        check_fixed_mhd(records, name)
+    for name, end in (("orszag_tang_3d", 0.5), ("mhd_blast_3d", 0.2),
+                      ("mhd_blast_axis_3d", 0.2), ("current_sheet_3d", 10)):
+        check_fixed_mhd(records, name, end)
+    for name in ("grrad", "gravity", "dark_matter"):
+        check(not records[name]["distributed_amr"], f"Unverified path for {name}")
+
+
+def main():
+    data = json.loads(invoke("--run.catalog"))
+    check(data["schema"] == 1 and data["normalize_hyphens"], "Unexpected schema")
+    records = {r["name"]: r for r in data["problems"]}
+    check(len(records) == len(data["problems"]), "Duplicate catalog name")
+    check(data["distributed_amr_basis"] == "dispatch", "Catalog is not a verification report")
+    # Each CTest owns a disjoint set of CLI probes. Running without a
+    # selector exercises the same groups with one shared catalog read.
+    suites = {
+        "--core": lambda: check_core(data, records),
+        "--fixed-hydro": lambda: check_fixed_meshes(records),
+        "--slab": lambda: check_slab(records),
+        "--transport": lambda: check_transport(records),
+        "--volume-moments": lambda: check_volume_moments(records),
+        "--volume-pulse": lambda: check_volume_profiles(records, ("gaussian_pulse", "radiation_front", "radiation")),
+        "--volume-slab": lambda: check_volume_profiles(records, ("marshak", "su_olson", "emitting_sphere")),
+        "--volume-source": lambda: check_volume_profiles(records, ("equilibrium_sphere", "line_source", "point_source")),
+        "--radiation": lambda: amr_catalog_radiation.verify(records, invoke, check),
+    }
+    if len(sys.argv) == 2:
+        for verify in suites.values():
+            verify()
+    else:
+        check(len(sys.argv) == 3 and sys.argv[2] in suites, "Unknown catalog suite")
+        suites[sys.argv[2]]()
 
 
 if __name__ == "__main__":
