@@ -837,6 +837,7 @@ if(OCTOII_JAMES AND OCTOII_HELMHOLTZ AND OCTOII_NUCLEAR_NETWORK STREQUAL "aprox1
 endif()
 include(cmake/amr_spacetime.cmake)
 include(cmake/relativistic_amr.cmake)
+include(cmake/rotating_grmhd.cmake)
 include(cmake/amr_noh.cmake)
 include(cmake/amr_corner.cmake)
 include(cmake/amr_volume_tube.cmake)
@@ -1025,7 +1026,8 @@ if(BUILD_TESTING)
   set_tests_properties(Problems.KerrSchild_InvalidOrder PROPERTIES WILL_FAIL TRUE)
   problem_test(Puncture --run.problem=schwarzschild_puncture --run.finalTime=0.04 --output.interval=1)
   set_tests_properties(Problems.Puncture PROPERTIES
-    PASS_REGULAR_EXPRESSION "schwarzschild_puncture steps=[1-9].*limited_elements=8 nodes=6328")
+    # Including the buffer, 6^3 elements give 208 * 4^3 DG nodes and 8 * 7^3 FD nodes.
+    PASS_REGULAR_EXPRESSION "schwarzschild_puncture steps=[1-9].*limited_elements=8 nodes=16056 ")
   problem_test(PunctureInvalidGrid --run.problem=schwarzschild_puncture --grid.cellsPerAxis=6)
   problem_test(PunctureInvalidOrder --run.problem=schwarzschild_puncture --grid.order=3)
   set_tests_properties(Problems.PunctureInvalidGrid Problems.PunctureInvalidOrder PROPERTIES WILL_FAIL TRUE)

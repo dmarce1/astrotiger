@@ -1,0 +1,196 @@
+\newcommand{\checkcode}[2]{\href{https://github.com/dmarce1/octoII/blob/45bab0152d3dbea7910e322171ba40fe4afc79a4/#1}{#2}}
+\section{Discrete Updates and Their Numerical Controls}\label{sec:discretecontrols}
+\subsection{Storage and Flux Corrections in Gas Dynamics}\label{sec:speciesreuse}
+\runin{Reactive subcycling}
+For the local three-dimensional modal Helmholtz DG3 solver with reactions, an isotope field has a cell mean and nine higher coefficients.
+The reaction snapshot preserves all ten through the two source half-steps and any retry.
+After the first fine endpoint, the original means remain available for donor correction while the \checkcode{include/species.hpp}{transport step} borrows the higher-mode storage for the next trial.
+
+Consider a patch with no outstanding requests for coarse time predictions.
+Write $K_j$ for the step-scaled increments of SSPRK(3,3), numbered from zero, and $u$ for the vector of coefficients at the start of this substep.
+Before evaluating $K_2$, the solver forms two sums in the original Butcher order,
+\begin{equation}\label{eq:speciesfold}
+ u_2=(u+a_{20}K_0)+a_{21}K_1,\qquad
+ p=(u+b_0K_0)+b_1K_1,\qquad u_{\rm end}=p+b_2K_2 .
+\end{equation}
+Here $a_{20}=a_{21}=1/4$, $b_0=b_1=1/6$ and $b_2=2/3$. The stage limiter acts on $u_2$ and leaves $p$ intact. Storing $p$ in the first slot frees the second for $K_2$.
+Waiting parents retain both predictor increments.
+The host volume calculation uses the normal momentum as the mass flux and evaluates each species polynomial once for all three directions.
+The 13-species DG3 face calculation saves the upwind samples for reuse.
+Neither change removes quadratic modes or any of the 64 reaction samples per cell per source half-step.
+Partitioned and CUDA runs keep the original stage storage.
+
+In a \checkcode{benchmark/species_dg_storage/README.md}{helium--carbon--oxygen contact test}, 32 coarse cells advanced once and 256 fine cells twice.
+For 13 isotopes the reduction on each fine cell was $13(10+9)\times8=1976$ bytes.
+The peak array payload attributed to the reacting species step fell from 2,277,992 to 1,772,136 bytes (22.2\%).
+These counts exclude the gas, gravity and network workspaces.
+Passive transport lacked the independent reaction snapshot and used 1,968,384 bytes in both versions.
+The reacting and passive output snapshots matched the reference byte for byte.
+An independent relaxation test of the 130 coefficients gave orders 3.07 and 3.04 for the first isotope mean over 8, 16 and 32 steps.
+In 12 alternating pairs against \texttt{2749ecee} on one Ryzen 9 3900X worker, the median ratio of reference to revised reacting time was 1.009, with individual ratios from 0.963 to 1.056.
+The reduction in storage is clear. The timing variation exceeds the median gain.
+
+\runin{Density control and shear}
+An edge can carry a finite shear correction even when its mass transfer is comparable to roundoff.
+Let $f_\rho$ be the density component of the edge correction and $s_i,s_j$ its positive endpoint multipliers.
+The uncoupled cubic nodal limiter sets the edge factor to unity when
+\begin{equation}\label{eq:sheartol}
+ |f_\rho|\max(s_i,s_j)\le 10^{-12}\min(\rho_i^{\rm pred},\rho_j^{\rm pred}).
+\end{equation}
+Only the sign test treats this mass transfer as zero. The update retains the original correction at both endpoints.
+Larger transfers use the directional density budgets. The energy flux coupled to gravity retains its own selection rule.
+
+\runin{Measuring a contact}
+In the LeBlanc tube a larger density jump can occur inside the rarefaction.
+On both uniform and adaptive meshes the diagnostic searches between the initial discontinuity and the midpoint of the exact contact and shock positions.
+It selects the largest downward density jump crossing the arithmetic mean of the two star densities.
+This selection changes the reported position without changing the flux.
+
+\runin{Equilibrium and external data}
+In the stellar self-consistent field solver the Newton trial supplies both a model and its proposed density map.
+Once GMRES finishes, the solver reuses the residual buffer to evaluate the trial. It retains the density map if the residual decreases and the trial is accepted.
+At startup OctoII reports unreadable configuration files and rejects nonfinite explicit double-precision options before numerical comparisons.
+The check leaves internal defaults and sentinels intact.
+
+\subsection{Radiation, Grains and Restart Times}\label{sec:sourceprecision}
+\runin{Reusing moment closures}
+For $\M{2}$ through $\M{4}$ the adaptive moment solver evaluates the closing tensor on the old cell state and shares it among incident faces.
+In units with transport speed unity, the two halves of the Lax--Friedrichs flux are
+\begin{equation}\label{eq:halveslf}
+ \widehat F=\left(\tfrac12 F_L+\tfrac12 U_L\right)
+             +\left(\tfrac12 F_R-\tfrac12 U_R\right).
+\end{equation}
+Scaling before the addition avoids overflowing the intermediate sum for a bright streaming beam with $F_L=U_L$.
+After computing interior fluxes the solver retains one tensor per distinct boundary cell.
+A three-dimensional box with all widths $n_d>2$ needs $\prod_d n_d-\prod_d(n_d-2)$ such entries. A thinner box keeps all cells.
+Waiting parents retain these data until their level starts again. Imported states supply their tensors after the exchange completes.
+Completion or rollback discards the derived data. The $P_1$ and $\M{1}$ paths still use upwind and HLL fluxes, respectively.
+
+\runin{Relativistic exchange}
+The local implicit $\M{1}$ solver uses the lapse $\alpha$ to form the interval $h=\alpha\Delta t$ in the orthonormal frame.
+When backtracking fails in the presence of scattering, one alternative initial guess keeps the old radiation energy and damps the old flux,
+\begin{equation}\label{eq:restartgr}
+ E^{(0)}=E^n,\qquad \vect F^{(0)}=
+ \frac{\vect F^n}{1+h(\chi_a+\chi_s)} .
+\end{equation}
+Here $\chi_a$ and $\chi_s$ are the absorption and scattering coefficients in the initial material state.
+The solver requires a smaller residual before continuing with the same backward Euler equation and full time interval.
+A distinct loss of precision occurs when subtracting a full Newton correction leaves all four radiation components unchanged.
+The energy correction can still be significant for the gas.
+The solver adds that correction times the spatial volume factor to the gas energy obtained by conservation and accepts the pair only if all four residuals satisfy the tolerance.
+For distributed relativistic diffusion, adjacent local rows share their common face conductance. A spatially uniform metric also permits reuse of the frame and fourth power of the lapse.
+
+\runin{Grain temperatures}
+The thermal solver applies the Newton matrix $A$ to vectors without assembling a dense matrix across overlapping cells.
+In a stabilized biconjugate gradient iteration let $p$ be the search direction, $\lambda$ the first step coefficient, $s=r-\lambda A p$ the intermediate residual and $v=As$.
+Unless $s$ already meets the stopping criterion, the update is
+\begin{equation}\label{eq:grainkrylov}
+ \omega=\frac{v\cdot s}{v\cdot v},\qquad
+ x'=x+\lambda p+\omega s,\qquad r'=s-\omega v .
+\end{equation}
+Using $s$ in the solution update before overwriting it preserves $r'=b-Ax'$ for right-hand side $b$.
+The linear solve tests the squared residual against $10^{-28}\|b\|^2$.
+The nonlinear step limits each grain separately. A cooling step retains at least one tenth of its old thermal energy.
+A connected grain normally heats by at most a factor of two in energy per iteration.
+The first iteration or a grain starting at zero can use a larger bound set by the radiation temperature scale of the connected energy reservoir.
+In the separate phase exchange calculation, each trial stores the optical coefficients and thermal emission for up to 256 population--group combinations. Larger systems evaluate the bands as needed.
+
+\runin{Fractional restarts}
+For a fixed MCFLD interval $\delta t$, let $\mathcal F$ denote binary64 rounding and $q_k=\mathcal F(k\delta t)$.
+A regular step after $n$ completed steps targets $q_{n+1}$. For a fractional restart the target before clipping to the end time is
+\begin{equation}\label{eq:fractionclock}
+ k=\left\lfloor\mathcal F(t/\delta t)\right\rfloor,\qquad
+ t_{\rm next}=\mathcal F\!\left[t+\mathcal F(q_{k+1}-q_k)\right].
+\end{equation}
+Reconstructing the neighboring interval from the saved time preserves the same rounding across a second restart.
+A legacy checkpoint can instead contain the sum of $n$ successive rounded additions.
+Outside the near-boundary tolerance the reader requires both a summation error bound and an exact match to that legacy sum.
+It reconstructs the sum by skipping equal strides within each binary exponent.
+A regression test recognizes the old step 300 and reaches step 400 exactly, while preserving a fractional time one representable number earlier.
+
+\subsection{Front Speed at Finite Travel Distance}\label{sec:frontdistance}
+The \checkcode{docs/detonation_convergence.md}{planar comparison} repeats the launches of Table~\ref{tab:burncontrol} with source fraction $f=1$.
+For pure helium at 24 cells per $R$, moving the observing interval from $4R$--$10R$ to $10R$--$16R$ raises the mean speed from 1.11971 to 1.21931 in units of $10^9$ cm~s$^{-1}$.
+The 8.89\% change exceeds the 2.03\% difference between 24 and 48 cells per $R$ over the earlier interval, normalized to the finer value.
+Over 12, 24 and 48 cells per $R$, the separation between the pressure crossing and the first qualifying reacted cell remains 3.64, 3.88 and 3.79 cell widths.
+Thus the physical separation still shrinks with the grid spacing.
+Halving the Courant number from 0.7 to 0.35 also changes the outcome of the marginal 400 m carbon--oxygen gradient on the coarsest mesh.
+
+\begin{table}[htb]
+\centering
+\caption{Helium Burning at a Common Age of 8.465 ms}\label{tab:parcelage}
+\begin{tabular}{lrrr}
+\toprule
+Model & $X(\mathrm{He})$ & Specific heat release & Distance behind shock\\
+ & & ($10^{17}$ erg~g$^{-1}$) & (km)\\
+\midrule
+Free wave & 0.53458 & 7.0438 & 37.072\\
+Steady flow & 0.47830 & 7.8953 & 43.368\\
+Constant density & 0.33070 & 10.1312 & \multicolumn{1}{c}{---}\\
+\bottomrule
+\end{tabular}
+\par\raggedright\tablecomments{The \checkcode{docs/detonation_convergence.md}{material comparison} at baseline \texttt{ef80402c} uses \code{aprox13} and 48 cells per $R$ in the free wave. The prescribed shock speed is the measured $\pow{1.19553}{9}$ cm~s$^{-1}$ during the parcel transit from the $9.5R$ to the $10R$ probe. The distance follows the tagged mass column, distinct from the threshold separation.}
+\end{table}
+
+Only one of six steady integrations reached the tagged age at both increment bounds when supplied with the speed over the parcel's own interval.
+For that case the free wave released 10.8\% less heat than the steady solution (Table~\ref{tab:parcelage}).
+The comparison tests the reaction history conditional on the speed. It cannot independently predict that speed.
+
+The optional three-dimensional slab test advances the production Helmholtz RK3 scheme with split reactions in a periodic cube of side $8R$ without gravity.
+At one fine cell per $R$, a mixed mesh uses 288 cells and a uniform fine mesh uses 512.
+In the original 40 ms helium runs the pressure crossing reached $2R$ on the mixed mesh even with reactions disabled, while the uniform reacting run reached only $1.896R$.
+Consequently this crossing cannot identify sustained propagation.
+After the species storage change, the eight Release startup rows on \texttt{37ccf062} matched the earlier results.
+The shorter 0.4 ns carbon--oxygen check in Debug and Release does not establish agreement over the full $4\,\mu$s interval or during the long helium transit.
+
+\runin{Exported isotope masses}
+The radiation diagnostics of Section~\ref{sec:ejectagrowth} convert fixed-width inputs to double precision before forming shell volumes, radioactive source products and spectral weights.
+A mass in grams that fits in single precision can still overflow when multiplied by the specific decay power.
+The ARTIS export forms element and isotope fractions after conversion and rejects a free-neutron mass above $10^{-12}$ of the shell mass. A regression check uses the next representable number above this bound.
+\FloatBarrier
+
+\subsection{Current and Heat in a Prescribed Wind}\label{sec:windreturn}
+A \checkcode{tests/pulsar_evolution/current.cpp}{one-way test} connects an ideal Michel wind to a kinetic tube and a magnetized $\M{1}$ receiver.
+One northern column on a $9\times12\times12$ mesh receives the current inferred from the Maxwell curls.
+Each exterior step advances eight links in four kinetic substeps before depositing the returning kinetic energy in a layer 1 cm thick.
+The column retains the full longitudinal field energy because the wind remains ideal and receives no feedback.
+Its driver work therefore enters as an external source, unlike the internal transfer in Equation~\eqref{eq:pulsarbudget}.
+
+In the \checkcode{docs/pulsar_evolution.md}{control added to \texttt{f98d04cc}}, reversing the spin and charge signs reversed current and voltage while preserving the heat.
+At $\Omega=0.1$ and final time 0.016, the means of the endpoint voltages were $-209.408$, $-197.803$ and $-191.996$ statV over 8, 16 and 32 steps.
+At 32 steps the energy residual of the tube and receiver was $-\pow{4.68}{-14}$ times the heat and the transported charge residual vanished.
+The retained radiation energy varied nonmonotonically with the step count.
+This test isolates the dependence of heat exchange on the time step. It leaves the effect of the current on the stellar torque undetermined.
+
+\subsection{Rotating Magnetized Stars}\label{sec:magspin}
+A prescribed dipole and a field supported by stellar currents provide two distinct tests of the rotating-star solver (Section~\ref{sec:rotgr}).
+The \href{https://github.com/dmarce1/octoII/blob/fdf9a5620ea649cf0a84a9fcff9b370cface5780/src/rotating_star.cpp}{dipole seed} adds a smooth poloidal field to a hydrodynamic equilibrium while leaving the fluid and metric unchanged.
+The resulting magnetic force perturbs the star.
+The aligned model instead iterates the four metric potentials, the fluid and two electromagnetic potentials together.
+
+Following \citet{bocquet95}, let $\Psi=A_\phi=\varpi^2 a$ be the flux function, $e$ the proper energy density including rest mass, $p$ the pressure and $j^\mu$ the electric four-current.
+For a constant current function $f$, the perfect conductor obeys $A_t=C-\Omega\Psi$ and
+\begin{equation}\label{eq:magspin}
+ j^\phi-\Omega j^t=(e+p)f,\qquad
+ \ln h+\ln N-\ln\Gamma-f\Psi=\ln h_c+\ln N_c ,
+\end{equation}
+where $\Gamma=(1-U^2)^{-1/2}$.
+The limit $f=0$ recovers Equation~\eqref{eq:rotfirst}.
+The exterior solution cancels the electric monopole and matches $A_t$ at selected surface latitudes by fitting $C$ and decaying even harmonics.
+A jump in the normal electric field allows surface charge.
+
+Both models initialize a uniform Cartesian mesh by sampling $A_i=a(-y,x,0)$ at Lobatto nodes.
+With $D_i$ the strong nodal derivatives, the initial densitized field is
+\begin{equation}\label{eq:magcurl}
+ \sqrt{\gamma}\,(B^x,B^y,B^z)
+ =(-D_z A_y,\,D_z A_x,\,D_x A_y-D_y A_x).
+\end{equation}
+The mixed derivatives commute, so the discrete divergence vanishes to roundoff.
+A common potential trace fixes the normal field on each shared face.
+The exterior gas starts at the atmosphere floor. The evolution uses hyperbolic cleaning.
+
+The \href{https://github.com/dmarce1/octoII/blob/fdf9a5620ea649cf0a84a9fcff9b370cface5780/docs/rotating_grmhd.md}{fixed-metric tests} separate the accuracy of the initial field from the stability of the update.
+For the aligned polytrope at $\Omega=0.01509$ and $f=0.005$ on $8^3$ cells, the rms divergence rose from $\pow{6.85}{-22}$ to $\pow{3.71}{-9}$ in one step to $t=0.01$.
+The first full CFL step failed on both $4^3$ and $8^3$ cells.
+Subtracting the residual of the unmagnetized star allowed both magnetic models on $4^3$ cells to run for three rotations, but the baryon mass more than doubled and the angular momentum changed sign.
+These coarse grids support initial-data checks and short diagnostics only.

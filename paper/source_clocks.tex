@@ -136,8 +136,8 @@ For a moving candidate with thermal root $h$, the check requires $h_f>0$ and $|h
 A separate first-iteration test can retain the initial moments if the nominal change is unresolved but rounding would spuriously change the heat.
 
 \runin{Packet clocks}
-For a fixed MCFLD step $\delta t$, the \cyclecode{include/mcfld/run_time.hpp}{clock} evaluates the next boundary as $t_*+(n-n_*+1)\delta t$ after $n$ completed steps.
-The anchor $(t_*,n_*)$ is the origin or a fractional restart.
+For a fixed MCFLD step $\delta t$, a regular run targets $(n+1)\delta t$ after $n$ completed steps.
+Section~\ref{sec:sourceprecision} gives the rounding convention for fractional and legacy restarts.
 Within eight machine epsilons times the end time, a nominal full step retains its duration and ends exactly at the requested time.
 A genuinely shorter last step uses the remaining interval. Hydro steps use the current time and their individual limits.
 A 200-step restart test checks that roundoff cannot trigger one more emission and transport cycle.
