@@ -431,8 +431,18 @@ namespace detail {
                     }();
                     auto const &a = budget[i];
                     auto const &b = budget[i + step];
-                    V theta = select(f.getDensity() > 0.0, min(a.minus, b.plus),
-                        select(f.getDensity() < 0.0, min(a.plus, b.minus), V(1)));
+                    V mass = f.getDensity();
+                    if constexpr (policy == DensityBounds::cubic && !coupled) {
+                        // A roundoff-sized mass transfer must not limit the transverse
+                        // momentum, energy and tracer on this edge. Use the larger of
+                        // the two endpoint increments and the smaller density.
+                        V const rho = min(predicted(i).getDensity(), predicted(i + step).getDensity());
+                        using std::abs;
+                        mass = select(abs(mass) * max(scale[k], scale[k + 1]) <= 1.e-12 * rho,
+                            V(0), mass);
+                    }
+                    V theta = select(mass > 0.0, min(a.minus, b.plus),
+                        select(mass < 0.0, min(a.plus, b.minus), V(1)));
                     if constexpr (coupled) {
                         if constexpr (requires { timeFlux.audit(edge - 1, i, step, k, theta); })
                             timeFlux.audit(edge - 1, i, step, k, theta);
