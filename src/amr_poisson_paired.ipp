@@ -14,23 +14,29 @@
             // The second plane has opposite parity. Keep both half-planes
             // contiguous and preserve the color order on the wire.
             out.resize(plane + extra);
-            auto const *face = v.data() + level.at(i, 0, 0);
-            auto const *next = i ? face - plane : face + plane;
-            auto const *rhs = level.rhs.data() + size_t(i) * plane;
-            for (int j = 0; j < m; ++j) {
-                int const red = (i + j) & 1;
-                auto *row = out.data() + size_t(j) * half;
-                for (int r = 0; r < half; ++r) {
-                    row[r] = face[2 * r + red];
-                    row[plane / 2 + r] = next[2 * r + (1 - red)];
+            auto const fill = [&](int, int begin, int end) {
+                auto const *face = v.data() + level.at(i, begin, 0);
+                auto const *next = i ? face - plane : face + plane;
+                auto const *rhs = level.rhs.data() + size_t(i) * plane + size_t(begin) * m;
+                for (int j = begin; j < end; ++j) {
+                    int const red = (i + j) & 1;
+                    auto *row = out.data() + size_t(j) * half;
+                    for (int r = 0; r < half; ++r) {
+                        row[r] = face[2 * r + red];
+                        row[plane / 2 + r] = next[2 * r + (1 - red)];
+                    }
+                    if (refresh)
+                        for (int r = 0; r < half; ++r)
+                            row[plane + r] = rhs[2 * r + (1 - red)];
+                    face += m;
+                    next += m;
+                    rhs += m;
                 }
-                if (refresh)
-                    for (int r = 0; r < half; ++r)
-                        row[plane + r] = rhs[2 * r + (1 - red)];
-                face += m;
-                next += m;
-                rhs += m;
-            }
+            };
+            if (parallelFaces && m >= 256)
+                level.rows(1, fill);
+            else
+                fill(0, 0, m);
             if (refresh && sideSamples)
                 for (int f = 0; f < 4; ++f)
                     std::copy_n(level.sides.data() + (size_t(f) * size + i) * m, m,
@@ -52,7 +58,7 @@
         // Reconstruct black directly from packed red neighbors while
         // restoring each red value once. No row reads another row's
         // ghost writes. An isolated reflection uses the old black center.
-        level.rows(2, [&](int d, int begin, int end) {
+        auto const reconstruct = [&](int d, int begin, int end) {
             if (packets[d].empty())
                 return;
             int const i = d ? size : -1;
@@ -86,11 +92,19 @@
                         dz = row[left] + row[right];
                     }
                     ghost[p ^ 1] = row[r];
-                    ghost[p] = (cache[q + r] + ((dx + dy) + dz)) * (1. / 6.);
+                    ghost[p] = level.update(ghost[p], cache[q + r] + ((dx + dy) + dz));
                 }
             }
+        };
+        // Only red values enter a black update. Each face chunk reads
+        // exactly the ghost rows it has just produced, even on two planes.
+        level.rows(2, [&](int d, int begin, int end) {
+            reconstruct(d, begin, end);
+            if (parallelFaces)
+                level.relaxRows<isolated>(d ? size - 1 : 0, begin, end, 1);
         });
-        level.relax<isolated>(-1, 1, 1);
+        if (!parallelFaces)
+            level.relax<isolated>(-1, 1, 1);
         if constexpr (isolated)
             level.reflect();
     }
