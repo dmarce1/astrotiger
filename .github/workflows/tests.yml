@@ -21,8 +21,9 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 360
     env:
-      CC: /usr/bin/gcc-13
-      CXX: /usr/bin/g++-13
+      # Ubuntu 26.04's HDF5 and GoogleTest require CXXABI_1.3.15.
+      CC: gcc-15
+      CXX: g++-15
       CMAKE_BUILD_PARALLEL_LEVEL: 2
       TMPDIR: /var/tmp
       OMP_NUM_THREADS: 1
@@ -41,8 +42,8 @@ jobs:
         run: |
           sudo apt-get -o DPkg::Lock::Timeout=120 update -qq
           sudo apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends \
-            build-essential gcc-13 g++-13 cmake ninja-build pkg-config curl git \
-            libasio-dev libhwloc-dev libboost-dev libfftw3-dev \
+            build-essential gcc-15 g++-15 cmake ninja-build pkg-config curl git \
+            libasio-dev libhwloc-dev libboost-dev libfftw3-dev libgtest-dev \
             libhdf5-dev libsilo-dev python3-numpy python3-h5py
 
       - name: Restore HPX
@@ -50,7 +51,7 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ~/.cache/octoii/hpx
-          key: hpx-ubuntu26-x64-gcc13-${{ hashFiles('.github/ci/build_hpx.sh') }}
+          key: hpx-ubuntu26-x64-${{ env.CXX }}-${{ hashFiles('.github/ci/build_hpx.sh') }}
 
       - name: Build HPX
         if: steps.hpx.outputs.cache-hit != 'true'
@@ -64,17 +65,15 @@ jobs:
           key: ${{ steps.hpx.outputs.cache-primary-key }}
 
       - name: Configure OctoII
-        # Build the pinned GoogleTest with GCC 13. Ubuntu's archive needs a newer C++ runtime.
         run: |
           echo "LD_LIBRARY_PATH=$HOME/.cache/octoii/hpx/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
           /usr/bin/cmake -S . -B /var/tmp/octoii-build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
-            -DCMAKE_DISABLE_FIND_PACKAGE_GTest=ON \
             -DCMAKE_PREFIX_PATH="$HOME/.cache/octoii/hpx" \
             -DPython3_EXECUTABLE=/usr/bin/python3
 
-      - name: Verify GoogleTest linkage with grrad_tests
-        run: /usr/bin/cmake --build /var/tmp/octoii-build --target grrad_tests
+      - name: Verify HDF5 and GoogleTest linkage
+        run: /usr/bin/cmake --build /var/tmp/octoii-build --target compare_patch_fields grrad_tests
 
       - name: Build OctoII and all default tests
         run: /usr/bin/cmake --build /var/tmp/octoii-build
