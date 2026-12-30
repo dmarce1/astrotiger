@@ -1,5 +1,7 @@
-// Movie time is not simulation time. Index each saved epoch in millionths
-// of a code unit, preserving even the original's 0.153125 interval exactly.
+// Use coordinate time. A native N128 step is 0.00765625 code units.
+// All six recording schedules are integral on this scale.
+const orbitScale = 100000000;
+
 function orbitSeries(movie) {
   if (movie.width !== 1600 || movie.height !== 900) return null;
   let times = movie.orbitTimes;
@@ -17,8 +19,8 @@ function orbitSeries(movie) {
   const stamps = new Map();
   let last = -1;
   for (const [i, t] of times.entries()) {
-    const tick = Math.round(t * 1e6);
-    if (!Number.isSafeInteger(tick) || Math.abs(t * 1e6 - tick) > 1e-6 || tick <= last) return null;
+    const tick = Math.round(t * orbitScale);
+    if (!Number.isSafeInteger(tick) || Math.abs(t * orbitScale - tick) > 1e-4 || tick <= last) return null;
     stamps.set(tick, i * den / num);
     last = tick;
   }
@@ -57,6 +59,11 @@ function orbitComparison(entry) {
   if (series.length > 2) add("All runs", series);
   const production = series.filter(r => r.movie.compareOrbit);
   if (production.length > 2) add("Production", production);
+  const refined = production.filter(r => r.movie.orbitTimes);
+  const originalFour = series.filter(r => ["Original", "N64", "N80", "N96"].includes(r.name));
+  const label = runs => runs.map(r => r.name).join(" + ");
+  if (refined.length > 2 && refined.length < production.length) add(label(refined), refined);
+  if (originalFour.length === 4 && series.length > 4) add(label(originalFour), originalFour);
   for (let i = series.length - 1; i > 0; --i) {
     for (let j = i - 1; j >= 0; --j) {
       add(series[j].name + " + " + series[i].name, [series[j], series[i]]);
@@ -66,27 +73,42 @@ function orbitComparison(entry) {
   choose.hidden = groups.length === 1;
   box.append(element("summary", "", "Compare orbital runs side by side"),
              element("p", "", "Only times saved by every selected run are shown. " +
-               "The coordinates and lapse scale match. The slider steps between snapshots."),
+               "The coordinates and lapse scale match. The slider skips unshared frames."),
              controls, range, status, panels);
 
   const fine = groups.findIndex(({runs}) => runs.length === 2 &&
     runs[0].movie.id === "black_hole_orbit_n80" && runs[1].movie.id === "black_hole_orbit_n96");
-  if (fine >= 0 && groups[fine].ticks.includes(19232500)) {
+  if (fine >= 0 && groups[fine].ticks.includes(1923250000)) {
     const note = element("p", "", "The mint outlines use a degree-12 fit. In N80 and N96 it first " +
       "resolves one common horizon at t = 19.66125. A separate degree-22 fit first resolves it " +
       "at t = 19.2325. The fit and sampling affect when the surface is detected.");
     const show = element("button", "compare", "View N80 + N96 at t = 19.2325 →");
-    show.onclick = () => {
-      time = 19232500;
-      choose.selectedIndex = fine;
-      choose.onchange();
-      range.focus({preventScroll: true});
-      controls.scrollIntoView({block: "center"});
-    };
+    show.onclick = () => jump(fine);
     note.append(show);
     box.append(note);
   }
-  let time = 19600000;
+  const high = groups.findIndex(({runs}) => runs === refined);
+  if (high >= 0 && groups[high].ticks.includes(1923250000)) {
+    const note = element("p", "", "The finer runs share " + groups[high].ticks.length + " snapshots. Open each movie to see " +
+      "its extra frames near merger. A missing outline means the search was unresolved.");
+    const show = element("button", "compare", "Compare the finer grids at t = 19.2325 →");
+    show.onclick = () => jump(high);
+    note.append(show);
+    box.append(note);
+  }
+  if (refined.some(r => r.name === "N112" && r.stamps.has(1918000000))) {
+    box.append(element("p", "", "At t = 19.18 in N112, the degree-22 and degree-26 searches first " +
+      "resolve a common surface. The preceding sample at t = 19.17125 was inconclusive. " +
+      "The movie shows the degree-12 outlines, which appear later."));
+  }
+  function jump(index) {
+    time = 1923250000;
+    choose.selectedIndex = index;
+    choose.onchange();
+    range.focus({preventScroll: true});
+    controls.scrollIntoView({block: "center"});
+  }
+  let time = 1960000000;
   let views = [];
   function draw() {
     // Chrome can complete a seek before the last frame replaces the old one.
@@ -126,7 +148,7 @@ function orbitComparison(entry) {
   }
   range.oninput = () => {
     time = groups[choose.selectedIndex].ticks[Number(range.value)];
-    const label = (time/1e6).toFixed(6).replace(/(\.\d\d\d*?)0+$/, "$1");
+    const label = (time/orbitScale).toFixed(8).replace(/(\.\d\d\d*?)0+$/, "$1");
     range.setAttribute("aria-valuetext", "t = " + label);
     back.disabled = range.value === "0";
     next.disabled = range.value === range.max;
@@ -155,6 +177,7 @@ function orbitComparison(entry) {
     range.max = ticks.length - 1;
     range.value = ticks.reduce((i, t, j) => Math.abs(t-time) < Math.abs(ticks[i]-time) ? j : i, 0);
     panels.classList.toggle("multi", runs.length > 2);
+    panels.classList.toggle("wide", runs.length > 4);
     views = runs.map(openView);
     range.oninput();
   };

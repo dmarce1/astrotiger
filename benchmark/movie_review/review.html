@@ -193,6 +193,12 @@ dialog .flex { flex-wrap: wrap }
 .orbit-pair strong { display:block; font-size:14px; color:#92f1db; margin-bottom:6px }
 .orbits { scroll-margin-top:155px }
 .orbit-pair.multi { max-width: min(100% - 24px, max(380px, 100vh - 440px)); margin-inline:auto }
+@media (min-width:600px) {
+  .orbit-pair.wide {
+    grid-template-columns:repeat(3,minmax(0,1fr));
+    max-width:min(100% - 24px, max(510px, 150vh - 660px));
+  }
+}
 .orbit-controls { padding:0 12px 10px; gap:6px }
 .orbit-controls button { padding:7px 12px; font-size:18px }
 .orbit-runs { min-width:0; flex:1; color:var(--ink); background:var(--bg); padding-inline:8px }

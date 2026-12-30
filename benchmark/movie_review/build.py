@@ -46,6 +46,9 @@ def assemble(output, directories, revisions=None, selections=None, mesh=None, wo
                     or any(m["id"] == info["id"] for m in catalog["movies"])):
                 raise ValueError(f"Invalid solver movie descriptor {extra}")
             (premieres if info.get("premiere") else catalog["movies"]).append(info)
+        # Keep the original adjacent to its production series in grid order.
+        premieres.sort(key=lambda m: (m.get("compareOrbit", m["id"]),
+                                      int(m["orbitLabel"][1:]) if "orbitLabel" in m else 0))
         catalog["movies"][:0] = premieres
     for movie in catalog["movies"]:
         name = movie["id"]

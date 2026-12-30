@@ -272,3 +272,44 @@ degree-22 searches were unresolved at t = 19.17125 and passed at 19.2325.
 Both degree-12 searches first passed at 19.66125. The comparison links to
 the earlier pair of snapshots with the **degree-12** contours still displayed.
 Both searches use the same simulated data.
+
+### N112 and N128 production cuts
+
+Use the verified, closed outputs of each high-resolution run. Run from the
+repository root with a separate output directory for each resolution.
+
+```sh
+for n in 112 128; do
+    python3 benchmark/movie_review/mergers/production.py \
+        "$root/fine$n" "$out/n$n" --n "$n"
+done
+```
+
+Each run supplies `steps.csv` with every puncture position, `surfaces.csv`
+with the angular study, a full initial `snap/s.0`, and central
+`snap/c.<step>` recordings. Their header adds one binary64 value m to the
+seven-value full header. It gives the saved half-width in cells, 71 and 80
+respectively. The payload has shape (m, m, 2m, 15) in C order. The
+display uses the full stretched coordinate map indexed over the saved
+region. The renderer checks every component of the initial crop against
+the full data, uses the latter for the ADM estimate and rejects out-of-range
+interpolation stencils.
+
+The 53 epochs used for N80 and N96 are retained. In addition, each movie
+uses every native step satisfying 19.035 ≤ 0.98 step / N ≤ 19.42.
+After removing duplicates, N112 has 90 frames and N128 has 96. Each
+frame lasts 0.32 seconds. The first cut jumps to 15.68 and the time
+label gives the actual step to the next frame. No dynamical states are
+interpolated across gaps.
+
+The movie fits the degree-12 common surfaces from the fields. It checks
+time, area and scaled expansion against accepted dense samples at the
+shared cadence, and checks two common surfaces again at degree 14 with
+a different seed. An absent outline denotes an unresolved search.
+A finer angular fit can find a surface earlier on the same data.
+
+The viewer uses integer ticks of 10⁻⁸ in code time. With all six movies
+installed, all runs share four epochs, the five production runs share 18,
+and the four finer production runs share 53. The original four-way choice
+and all 15 pairs remain available. The original and N128 also match at
+19.140625. The viewer never substitutes a nearby sample.

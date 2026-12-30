@@ -1,7 +1,12 @@
 """Analytic limits and format checks for the two moving puncture movies."""
+from pathlib import Path
+import tempfile
+
 import numpy as np
 
+from diagnostics import horizon_note
 from horizon import controls
+from measure import Snapshot
 from weyl import psi4
 
 
@@ -42,7 +47,56 @@ def check_surfaces():
     assert out["common_2.0"] is None and out["common_1.535"] is None
 
 
+def check_crop():
+    """A central recording must reproduce the full dump on the shared stencils."""
+    n, m = 16, 11
+    header = [n, -n, 2.8/n, 38., 0., 1., 0.]
+    rng = np.random.default_rng(76)
+    fields = rng.normal(0., .001, (n, n, 2*n, 15)).astype("=f4")
+    fields[..., [0, 2, 5, 7, 14]] += 1.
+    with tempfile.TemporaryDirectory() as folder:
+        native, central = Path(folder)/"s.0", Path(folder)/"c.0"
+        with native.open("wb") as f:
+            np.array(header, "=f8").tofile(f)
+            fields.tofile(f)
+        with central.open("wb") as f:
+            np.array(header+[m], "=f8").tofile(f)
+            fields[:m, :m, n-m:n+m].tofile(f)
+        a, b = Snapshot(native), Snapshot(central)
+        np.testing.assert_array_equal(b.x, a.x[n-m:n+m])
+        np.testing.assert_array_equal(b.plane(), a.plane()[n-m:n+m, n-m:n+m])
+        points = rng.uniform(-1., 1., (32, 3))
+        for full, crop in zip(a.fields(points, 6), b.fields(points, 6), strict=True):
+            np.testing.assert_array_equal(full, crop)
+        np.testing.assert_array_equal(b.observe(1.), a.observe(1.))
+        with np.testing.assert_raises(FloatingPointError):
+            b.weights(np.array([b.x[-1]]), 6)
+        with np.testing.assert_raises(ValueError):
+            b.observe(b.x[-1])
+        with np.testing.assert_raises(ValueError):
+            b.mass()
+
+
+def check_study():
+    """A native-only time can be present without a second dense reference."""
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder)/"surfaces.csv"
+        path.write_text("n,t,step,degree,mode,accepted,area,scaled_expansion\n"
+                        "112,19.11,2184,12,dense,0,0,0\n"
+                        "112,19.17125,2191,12,dense,1,38,.01\n"
+                        "112,19.17125,2191,14,continued,1,37,.01\n"
+                        "112,23.52,2688,12,dense,1,41,.002\n")
+        rows = [(19.1625, 37., .015), (19.17125, 38., .01), (23.52, 41., .002)]
+        assert "19.16250000" in horizon_note(path, 112, rows)
+        with np.testing.assert_raises(ValueError):
+            horizon_note(path, 112, rows[:-1])
+        with np.testing.assert_raises(ValueError):
+            horizon_note(path, 112, rows[:2]+[(23.52, 40., .002)])
+
+
 if __name__ == "__main__":
+    check_crop()
+    check_study()
     check_psi4()
     check_surfaces()
-    print("Flat, linear waves, Schwarzschild and Brill-Lindquist controls passed.")
+    print("Central crop, flat, linear waves, Schwarzschild and Brill-Lindquist controls passed.")
