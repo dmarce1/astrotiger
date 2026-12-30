@@ -836,8 +836,7 @@ def check_volume_moments(records):
             check_volume_moment(records, prefix, degree)
     check_volume_moment(records, "emitting_sphere", 4)
     check_volume_moment(records, "point_source", 4)
-    for name in ("crossing_beams_3d_m1", "single_shadow_3d_m3", "double_shadow_3d_m4"):
-        check(not records[name]["distributed_amr"], f"Unexpected AMR route for {name}")
+    amr_catalog_optics.check_volume(records, invoke, check)
 
 
 def main():

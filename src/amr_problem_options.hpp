@@ -115,7 +115,14 @@ inline bool literatureFV(std::string_view name) {
     return name == "su_olson_m1" || name == "su_olson_m2" || name == "su_olson_m3";
 }
 
+inline bool volumeScreenFV(std::string_view name) {
+    auto const profile = momentProfile(name);
+    return profile == "double_shadow_3d" || (profile == "single_shadow_3d" && !name.ends_with("_m4"));
+}
+
 inline bool volumeMomentFV(std::string_view name) {
+    if (momentProfile(name) == "crossing_beams_3d" || volumeScreenFV(name))
+        return true;
     if (name == "ensman_heating_3d_m1" || name == "ensman_heating_3d_m2" || name == "ensman_heating_3d_m3" ||
         name == "ensman_cooling_3d_m1" || name == "ensman_cooling_3d_m2" || name == "ensman_cooling_3d_m3")
         return true;
@@ -161,6 +168,11 @@ inline void checkFVMesh(std::string const &name, Options const &options, int wid
         throw std::invalid_argument(
             name + " AMR requires a valid hierarchy and an even block size dividing the width");
     }
+    // The one-level 2:1 volume limit above bounds W by 64 before any
+    // products. Crossings tile 4W automatically. Screens tile the rounded
+    // transverse extent on the base grid, then double it on the fine grid.
+    if (volumeScreenFV(name) && ((3 * width + 2) / 5) % a.blockSize)
+        throw std::invalid_argument(name + " AMR requires amr.blockSize to divide the transverse screen width");
 }
 
 inline constexpr std::string_view fldModes[]{"periodic", "reflecting"};
