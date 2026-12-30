@@ -93,8 +93,20 @@ inline bool radiativeAcousticFV(std::string_view name) {
     return name == "radiative_acoustic_m1" || name == "radiative_acoustic_m2" || name == "radiative_acoustic_m3";
 }
 
+inline std::string_view momentProfile(std::string_view name) {
+    if (name.ends_with("_m1") || name.ends_with("_m2") || name.ends_with("_m3") || name.ends_with("_m4"))
+        return name.substr(0, name.size() - 3);
+    return {};
+}
+
+inline bool planarOpticsFV(std::string_view name) {
+    auto const profile = momentProfile(name);
+    return profile == "line_source" || profile == "crossing_beams" ||
+        profile == "single_shadow" || profile == "double_shadow";
+}
+
 inline bool literatureFV(std::string_view name) {
-    if (ensmanFV(name) || advectedPulseFV(name) || radiativeAcousticFV(name))
+    if (planarOpticsFV(name) || ensmanFV(name) || advectedPulseFV(name) || radiativeAcousticFV(name))
         return true;
     if (name == "pressure_tube_m1" || name == "pressure_tube_m2" || name == "pressure_tube_m3")
         return true;
@@ -131,8 +143,12 @@ inline bool volumeMomentFV(std::string_view name) {
 inline void checkFVMesh(std::string const &name, Options const &options, int width, bool corner) {
     auto const &a = options.amr;
     bool const cube = stationaryCube(name) || volumeMomentFV(name) || name == "gaussian_pulse_3d_p1";
+    bool const plane = planarOpticsFV(name);
+    // Bound W before forming the 4W crossing axis. At most 512 x 2048 fine cells.
+    if (plane && width > 256)
+        throw std::invalid_argument(name + " AMR requires grid.cellsPerAxis <= 256");
     bool const fits = cube ? amr::fitsHierarchy<3>(width, a.levels, 128) :
-        corner ? amr::fitsHierarchy<2>(width, a.levels) : amr::fitsHierarchy<1>(width, a.levels);
+        (corner || plane) ? amr::fitsHierarchy<2>(width, a.levels) : amr::fitsHierarchy<1>(width, a.levels);
     // The moving slab uses the thin face flux. At opacity 40, every
     // cell, including an unrefined cell, must have optical depth <= 1.
     if (exchangeSlab(name) && width < 40)
@@ -165,7 +181,8 @@ inline void checkRadiationMode(Options const &options, bool residentFld, std::st
     bool const boundary = fld && (options.run.mode == "periodic" || options.run.mode == "reflecting");
     // checkMode validates pulse and wave modes against the native catalog.
     bool const slabMode = advectedPulseFV(name) || radiativeAcousticFV(name);
-    bool const invalidMode = !options.run.mode.empty() && !opaque && !boundary && !slabMode;
+    bool const beam = name.starts_with("crossing_beams_") && options.run.mode == "one_beam";
+    bool const invalidMode = !options.run.mode.empty() && !opaque && !boundary && !slabMode && !beam;
     if (options.hydro.integrator == "ader" || invalidMode ||
         (!residentFld && !options.checkpoint.restart.empty())) {
         if (groups) throw std::invalid_argument("Multigroup FLD AMR requires FV and a supported boundary");
@@ -191,7 +208,7 @@ inline void checkRadiationFV(std::string const &name, Options const &options, bo
             throw std::invalid_argument(name + " AMR does not support periodic checkpoints");
         if (exchangeSlab(name) && options.radiation.grouped())
             throw std::invalid_argument(name + " AMR requires gray exchange with default opacities");
-        if (volumeMomentFV(name) && (a.levels != 1 || a.ratio != 2))
+        if ((volumeMomentFV(name) || planarOpticsFV(name)) && (a.levels != 1 || a.ratio != 2))
             throw std::invalid_argument(name + " AMR requires amr.levels=1 and amr.ratio=2");
         if (options.hydro.eos != "ideal" || options.hydro.gamma != 5.0 / 3.0 || options.reacting())
             throw std::invalid_argument(name + " AMR requires default ideal gas settings");
