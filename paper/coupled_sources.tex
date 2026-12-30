@@ -108,7 +108,7 @@ This calculation prescribes the speed. Neither planar test demonstrates ignition
 The \coupledcode{SUPERNOVA.md}{OctoII workflow} separates the hydrodynamic history, nuclear yields and radiation calculation. Its tests use prescribed profiles and short reactive flows.
 
 \runin{Recording the trajectories}
-The CPU driver places a tracer of fixed mass $\rho\Delta x^3$ at the center of each selected leaf cell on a stationary, unpartitioned three-dimensional Helmholtz mesh with reactions and isolated gravity.
+The serial CPU recorder (see Section~\ref{sec:ejectagrowth} for the distributed version) places a tracer of fixed mass $\rho\Delta x^3$ at the center of each selected leaf cell on a stationary, unpartitioned three-dimensional Helmholtz mesh with reactions and isolated gravity.
 At a synchronized step of length $\Delta t$ let $\vect{v}^n$ denote the velocity at the current position. The predictor and corrector are
 \begin{equation}\label{eq:tracerstep}
  \vect{x}^*=\vect{x}^n+\Delta t\,\vect{v}^n,\qquad

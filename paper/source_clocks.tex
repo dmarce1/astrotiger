@@ -1,0 +1,247 @@
+\newcommand{\cyclecode}[2]{\href{https://github.com/dmarce1/octoII/blob/f98d04cc7e05d8691433ee349858400b1ea6643a/#1}{#2}}
+\subsection{Polar-cap Feedback and the Energy Budget}\label{sec:gaplink}
+A current mismatch can sustain a voltage above a polar cap.
+\citet{soudaisgap} combine kinetic and force-free currents across magnetic flux surfaces.
+In OctoII the \cyclecode{docs/gap_feedback.md}{coupling} acts along a narrow column.
+The background charge follows from the divergence of the corotation electric field \citep{belyaevcap}.
+The column keeps that density and the geometry fixed during a step.
+It neglects transverse particle motion between columns and assumes negligible longitudinal shift.
+
+Let $\vect s$ follow the magnetic field line outward at either pole, so $\vect B\cdot\vect s$ can have either sign.
+Write $D_s=\vect D\cdot\vect s$ and $\vect D_\perp=\vect D-D_s\vect s$.
+Denote the electric and magnetic curls in Equation~\eqref{eq:stationaryffe} by $\vect C_E$ and $\vect C_H$, including the metric factors.
+Because $\partial_t\vect B=-\vect C_E$, the changing direction of $\vect s$ contributes to $\partial_tD_s$.
+The longitudinal current that would hold $D_s$ fixed is
+\begin{equation}\label{eq:gapbasis}
+ J_{\rm req}=\vect s\cdot\vect C_H-
+      \frac{\vect D_\perp\cdot\vect C_E}{\vect B\cdot\vect s}.
+\end{equation}
+For length and field units $L$ and $F$ in Gaussian cgs units, a tube of proper area $A$ advances the mean field $E_s=FD_s$ according to
+\begin{equation}\label{eq:gapdrive}
+ I_{\rm req}=\frac{AcF}{4\pi L}J_{\rm req},\qquad
+ \Delta E_s=\frac{4\pi\Delta t}{A}(I_{\rm req}-I_{\rm kin}).
+\end{equation}
+Here $I_{\rm kin}$ is the signed transported charge averaged over interior links and divided by the coordinate duration $\Delta t$ in seconds.
+Both currents already account for the lapse.
+
+The particles traverse the exterior step once, with optional substeps.
+At the three SSPRK outputs the field retains its perpendicular part and takes the terminal, midpoint and terminal parallel values along the new magnetic direction.
+Freezing the drive at the start makes this coupling first order.
+Ideal projection would erase the voltage at an active site.
+The tube charge balance alone cannot enforce the Gauss constraint over the exterior.
+In a cold pair test the relative error in the final field fell from $\pow{1.46}{-4}$ to $\pow{2.28}{-6}$ as the number of kinetic substeps increased from 4 to 32 against a 4096-step RK4 reference.
+A separate perpendicular photon pulse of energy $2.05m_ec^2$ at $B/B_Q=0.165$ gave a current of $-\pow{4.24}{10}$ statC~s$^{-1}$ and a voltage of $+1.325$ statV after eight substeps.
+Reversing polarity reversed both signs. At $B/B_Q=0.02$ both vanished.
+This conversion test starts in a frame with zero electric field. The magnetic conversion rate does not apply to an arbitrary unscreened gap.
+
+\runin{Energy accounting}
+The exterior field energy already includes the resolved parallel field.
+For a column of proper length $\ell$ and lapse $\alpha$, the \cyclecode{include/pulsar_evolution.hpp}{budget} retains only the additional storage,
+\begin{equation}\label{eq:gapstorage}
+ \Delta U_{\rm add}=\Delta(U_{\rm part}+U_\gamma+U_{\rm tube})
+            -\Delta\left(\frac{\alpha A\ell E_s^2}{8\pi}\right),
+\end{equation}
+where the first three terms include the particles, photons and full tube field.
+Let $C$ sum this remaining storage change, the energy returning to the star and the energy escaping the columns, less the energy supplied to them.
+Count each photon crossing once. Return heating is part of the returning flux.
+In common energy units the residual is
+\begin{equation}\label{eq:pulsarbudget}
+ \mathcal R=\Delta U_{\rm EM}+E_{\rm EM,out}+E_{\rm repair}+C-E_{\rm in}.
+\end{equation}
+Here $E_{\rm repair}$ is the signed loss of Killing energy from field corrections.
+For prescribed rotation, the inner boundary supplies $E_{\rm in}$ and angular impulse $E_{\rm in}/\Omega$ at fixed nonzero $\Omega$.
+A responding surface instead supplies its measured rotational energy loss.
+Internal work cancels between the two reservoirs.
+
+\begin{table}[htb]
+\centering
+\caption{Startup of a Rotating Dipole at $t=4$}\label{tab:dipolestart}
+\begin{tabular}{rrrrrr}
+\toprule
+Tilt & $N$ & Steps & Mean torque & $\mathcal R/U_{\rm EM,0}$ & $\mathcal R/E_{\rm in}$\\
+(deg) & & & ($10^{-4}$) & (\%) & (\%)\\
+\midrule
+ 0 &  8 & 13 & 1.648 & $+0.05766$ & $+39.10$\\
+ 0 & 12 & 23 & 2.150 & $+0.04565$ & $+22.31$\\
+ 0 & 16 & 37 & 2.482 & $+0.03505$ & $+14.51$\\
+60 &  8 & 13 & 2.966 & $+0.02668$ & $+9.54$\\
+60 & 12 & 23 & 3.805 & $-0.01358$ & $-3.57$\\
+60 & 16 & 37 & 4.312 & $-0.02830$ & $-6.43$\\
+\bottomrule
+\end{tabular}
+\par\raggedright\tablecomments{The \cyclecode{docs/pulsar_evolution.md}{prescribed dipole test} on baseline \texttt{2ae93f6f} uses $(N+1)\times N\times N$ points, unit dipole moment and $\Omega=0.01509$ in units with $G=c=M_\odot=1$. Mean torque is the integrated outward impulse divided by four. Both residuals use the same accumulated energy error.}
+\end{table}
+
+Table~\ref{tab:dipolestart} shows why the initial energy alone is a poor normalization during startup.
+The aligned residual at $N=16$ amounts to 0.035\% of the initial field energy but 14.5\% of the injected energy.
+The torques increase by 15\% and 13\% between the two finest grids.
+The elapsed time is less than 1\% of a rotation and the outer boundary lies inside the light cylinder.
+These data cannot determine a steady spin-down law.
+
+A separate return test thermalized 2.757721 erg, increasing the gas and $\M{1}$ energies by 2.756189 and 0.001532 erg, respectively.
+In a homogeneous test of FO-CCZ4, GRMHD and $\M{1}$ sources, increasing the number of steps from 16 to 64 reduced the Hamiltonian constraint error from $\pow{2.05}{-7}$ to $\pow{5.11}{-8}$.
+Each test isolates a different part of the interaction. They leave the response of a global wind to the evolving star unmeasured.
+\FloatBarrier
+
+\section{Source Terms on Different Clocks}\label{sec:intervals}
+\subsection{Primordial Chemistry with Self-gravity}\label{sec:abelgravity}
+Both networks of Section~\ref{sec:chemistry} can evolve on a three-dimensional periodic mesh with gas self-gravity.
+The expansion law describes the homogeneous background. The Poisson source is the gas density contrast.
+For density, velocity and time units $\rho_u,v_u,t_u$, the length unit is $v_ut_u$ and the code value of $G$ is $G_{\rm cgs}\rho_u t_u^2$.
+The \cyclecode{ABEL.md}{expanding gas solver} uses three intervals over a step $[t_0,t_1]$ in code time,
+\begin{equation}\label{eq:abeltime}
+ D=\int_{t_0}^{t_1}\frac{\dif t}{a^2},\qquad
+ K=\int_{t_0}^{t_1}\frac{\dif t}{a},\qquad
+ \delta t_{\rm chem}=\tfrac12(t_1-t_0)t_u .
+\end{equation}
+Here $D$ advances the gas in supercomoving time, $K$ weights the gravitational impulse and $\delta t_{\rm chem}$ is the duration in seconds of each chemical half-step.
+The first source evaluation uses $a_0=a(t_0)$ and the second uses $a_1=a(t_1)$.
+Before converting to cgs units, each call divides stored partial densities by $a^3$ and thermal energy density by $a^5$.
+The inverse factors return the increments to the mesh. The microwave background follows $z=1/a-1$.
+The solver keeps the specified spectrum and shielding length in physical units. The gas variables already account for adiabatic cooling.
+
+For stored density $\widetilde\rho$ and potential $\phi_0=a\phi_{\rm phys}$, let $W=\langle\widetilde\rho\phi_0\rangle/2$ and let $E_s$ denote the mean stored gas energy density.
+The gravitational work uses $w=K/D$, the mean of $a$ over a drift.
+The corresponding energy budget for signed chemical heating $Q_s$ is
+\begin{equation}\label{eq:abelwork}
+ \Delta(E_s+aW)=Q_s+(w-a_0)W_0+(a_1-w)W_1 .
+\end{equation}
+Subtracting the change of $aW$ leaves $Q_s-w\Delta W$.
+At constant scale the expansion work vanishes.
+The \cyclecode{tests/check_abel_gravity.py}{fixed-scale test} compares $a=1/2$ with a stationary physical box of half the width. Other checks compare ownership across localities and restart during expansion.
+A failed trial rolls back the clocks, energy and species together. Checkpoint format 14 records the combined gas gravity and scale metadata.
+Mixed gas and dark matter still evolve at a fixed epoch. In that calculation the scale factor sets the microwave background and the initial physical state.
+
+\subsection{Stage and Endpoint Consistency}\label{sec:stagetimes}
+\runin{Magnetic traces}
+In a subcycled constrained transport step the interior of a waiting cell can belong to a different time from its predicted boundary values.
+The \cyclecode{src/amr_mhd/admissibility.ipp}{WENO limiter} still operates on stencil extensions.
+On an adjacent inactive level only cells supplying the current flux can force a retry.
+For limited two-dimensional traces the solver imposes the parent corners before reconstructing a bilinear potential on predicted donor cells. Restoration returns the original traces.
+In the \cyclecode{tests/test_amr_mhd.cpp}{three-dimensional wave test} with two refined levels the step used the full Courant interval at pressure 0.03. At pressure 0.01 an inadmissible donor still required two halvings.
+
+\runin{Moving gas and frequency groups}
+The \cyclecode{src/multigroup.cpp}{low-speed exchange iteration} through $\M{3}$ checks the internal energy implied by the rounded radiation moments.
+Normalize gas energy densities by $\rho c^2$ and radiation moments by $\rho c^2/R$ with the light-speed ratio of Equation~\eqref{eq:groupinvariants}.
+Let $\Delta E$ and $\Delta\vect H$ be the sums of the changes in radiation energy and dipole, and $\vect b_0$ the initial gas velocity divided by $c$.
+Energy and momentum conservation give the final heat density $h_f$ in terms of the initial value $h_0$,
+\begin{equation}\label{eq:grouprecoil}
+ h_f=h_0+\vect b_0\cdot\Delta\vect H
+       -\tfrac12|\Delta\vect H|^2-\Delta E .
+\end{equation}
+The iteration requires positive initial heat.
+With absorption and motion but no Compton exchange, a nonpositive provisional thermal budget on the first iteration can result from lagging the recoil.
+A zero-emission prediction updates the momentum alone and cannot terminate the solve.
+For a moving candidate with thermal root $h$, the check requires $h_f>0$ and $|h_f-h|\le10^{-10}h+2\times10^{-14}\sum_g E_g$ in addition to angular convergence, where $E_g$ here denotes the candidate radiation energy in active group $g$.
+A separate first-iteration test can retain the initial moments if the nominal change is unresolved but rounding would spuriously change the heat.
+
+\runin{Packet clocks}
+For a fixed MCFLD step $\delta t$, the \cyclecode{include/mcfld/run_time.hpp}{clock} evaluates the next boundary as $t_*+(n-n_*+1)\delta t$ after $n$ completed steps.
+The anchor $(t_*,n_*)$ is the origin or a fractional restart.
+Within eight machine epsilons times the end time, a nominal full step retains its duration and ends exactly at the requested time.
+A genuinely shorter last step uses the remaining interval. Hydro steps use the current time and their individual limits.
+A 200-step restart test checks that roundoff cannot trigger one more emission and transport cycle.
+
+\section{White Dwarf Binaries, Burning Fronts and Ejecta}\label{sec:binarytests}
+\subsection{Layered Binary Initial Data}\label{sec:layeredwd}
+The \cyclecode{DWD_MERGER.md}{binary driver} reconstructs the component masses and composition of the Double\_Det model of \citet{mehtabinary}.
+Each star contains $0.01\,M_\odot$ of helium over a core with equal masses of carbon and oxygen.
+The total masses are $1.0$ and $0.6\,M_\odot$.
+We adopt initial temperatures of $10^7$ and $\pow{8}{6}$ K and a seed separation of 28,800 km.
+These choices specify new radial profiles. The original calculation used a moving mesh.
+
+The radial solver assigns 120 mass zones to the core and 24 to the shell.
+At an interior face of radius $r_i$ enclosing mass $m_i$, define $\Delta m_{i+1/2}$ as half the sum of the adjacent zone masses. The inner and outer pressures satisfy
+\begin{equation}\label{eq:dwdface}
+ 4\pi r_i^2(P_i-P_{i+1})=\frac{Gm_i}{r_i^2}\Delta m_{i+1/2}.
+\end{equation}
+The surface has zero exterior pressure.
+Each model relaxes for five dynamical times $(R^3/GM)^{1/2}$ with radial velocity damping for the first four.
+The final peak Mach numbers were $\pow{1.52}{-5}$ and $\pow{2.24}{-6}$.
+A three-dimensional self-consistent field iteration then solves for corotation with a separate thermal barotrope for each star.
+On the $64^3$ grid the defect reached $\pow{4.92}{-4}$ at iteration 23 under a relaxed tolerance. A stricter run still had a defect of $\pow{1.55}{-4}$ after 400 iterations.
+On the $128^3$ grid the defect fell to $\pow{9.94}{-5}$ in 138 iterations.
+The finer calculation ended at equilibrium.
+
+The single-locality evolution uses inertial velocities, subcycled RK DG, the Helmholtz equation of state, \code{aprox13} burning and isolated James gravity.
+The first pre-impulse sample with an inner Lagrange point density of at least $10^4$ g~cm$^{-3}$ permanently disables the orbital driving of Equation~\eqref{eq:drivenstep}.
+At the outer boundary an inward trace exerts normal pressure but carries no mass into the box.
+For mass $\Delta m$ crossing an internal face from left to right, the diode calculation assigns each side $i$ a share of the gravitational work,
+\begin{equation}\label{eq:dwdsharing}
+ \Delta U_i=\frac{\rho_i}{\rho_L+\rho_R}
+              \Delta m(\bar\Phi_L-\bar\Phi_R),
+ \qquad i\in\{L,R\},
+\end{equation}
+where bars denote time centering. Dividing by the receiving cell volume gives the change in energy density.
+In a coarse surface test, equal shares exhausted the thermal energy of the dilute atmosphere.
+The revised transfer can draw up to half the mean internal energy less a roundoff allowance before requesting help from neighbors. The Helmholtz check on the resulting mean remains necessary.
+
+The \cyclecode{tools/supernova/double_det.py}{ignition diagnostic} requires an initial fuel mass fraction of at least 0.01 and consumption of more than 20\% of that fuel within five sampling intervals.
+The search includes tracers closer to the primary when both centers are present. The helium temperature threshold is $\pow{3}{8}$ K. Carbon candidates require $\pow{1.5}{9}$ K, density at least $10^6$ g~cm$^{-3}$ and helium mass fraction below 0.01.
+A candidate alone establishes neither a propagating front nor a second ignition.
+
+\subsection{Tests of Propagation and Focusing}\label{sec:fronttests}
+The planar test separates burning at different ages behind the shock.
+In a domain of length $12R$ with seed width $R$, the diagnostic locates the mass column $m(x,t)=\int_0^x\rho(x',t)\,\dif x'$ at shock passage through $9.5R$.
+It samples that material again when the shock reaches $10R$.
+The comparison uses both a constant-density burn and a steady shock-frame integration on the subsonic branch. Losing that branch prevents a comparison and cannot establish quenching.
+
+The \cyclecode{docs/helium_shell_detonation.md}{curved front tests} use first-order HLLC transport followed by constant-volume burning.
+A heated patch launches a wave along an initially isothermal helium layer of basal radius $b$.
+For outward radial spacing $\Delta r$ the reference state satisfies
+\begin{equation}\label{eq:annulus}
+ g_j=g_b(b/r_j)^2,\quad
+ P_j+\tfrac12\rho_jg_j\Delta r=P_{j-1/2},\quad
+ P_{j+1/2}=P_{j-1/2}-\rho_jg_j\Delta r .
+\end{equation}
+Subtracting the equilibrium face impulse leaves the radial source $(\delta P+\rho v_\phi^2)/r-\delta\rho\,g$.
+The base and the symmetry edge reflect. The other faces allow outflow.
+Over a sampling interval the diagnostic subtracts the displacement of upstream gas from the displacement of the front,
+\begin{equation}\label{eq:frontmotion}
+ \Delta\ell=\Delta x-\tfrac12(u_a+u_b)\Delta t ,
+\end{equation}
+where $u_a$ and $u_b$ are upstream velocities at the endpoints.
+A control turns off burning after the first probe. Heat released per unit swept mass can include delayed burning far behind the shock.
+
+For a 200 km seed in pure helium the measured speeds on uniform meshes with 2, 4 and 8 cells per seed width were 4433, 5885 and 7780 km~s$^{-1}$.
+With burning switched off after the probe the speeds were 2337, 3202 and 3783 km~s$^{-1}$.
+Halving the time step on the finest mesh changed the reacting speed by 0.11\%, whereas doubling the spatial resolution from 4 to 8 cells changed it by 32\%.
+The final interval speed ratio of 1.185 exceeded the acceptance limit of 1.15.
+The separation from the control therefore does not establish a converged detonation.
+
+A separate spherical test compresses a uniform carbon--oxygen core with an initially stationary dense shell between $20R$ and $22R$.
+For $R=100$ m and a density contrast of three, the outgoing speed was 8506 km~s$^{-1}$ at 25 m spacing.
+At 12.5 m spacing the tracker lost the shock at $2.375R$.
+Depletion at a fixed station can also result from advected ash.
+At a contrast of four even the inert shock crossed all probes.
+Neither test follows a helium wave into a carbon core in the binary.
+
+\subsection{Tracer Histories and Domain Growth}\label{sec:ejectagrowth}
+The \cyclecode{docs/distributed_tracers.md}{distributed CPU recorder} routes the stages of Equation~\eqref{eq:tracerstep} to the HPX owners of the predicted and corrected positions.
+The two transfers use 56 and 32 bytes per migrating tracer, respectively.
+Owners write disjoint runs of global identifiers and check the recorded prefix before appending after restart.
+A four-tracer history occupied 3552 bytes and matched byte for byte in serial, on two localities and across a restart from one to two localities.
+Sampling only alternate frames missed a peak of $\pow{5.5}{9}$ K and recorded $10^8$ K instead.
+In a separate 8192-tracer test, 2048 transfers used four application buffers totaling 114,688 bytes, excluding control traffic and transport overhead.
+Both localities ran on one host.
+
+The \cyclecode{docs/expanding_ejecta.md}{local enlargement test} uses a separate stationary cube of side $L$.
+Before the next interval $\Delta t$, the caller supplies bounds on the extent $R_\infty$ of material and shocks and on their normal speeds, including both tracer stages.
+With a physical buffer $d$ the cube doubles when
+\begin{equation}\label{eq:growthbound}
+ R_\infty+v_{\max}\Delta t+d\ \ge\ L/2 .
+\end{equation}
+The transfer preserves the interior gas modes, fills volume $7L^3$ with stationary gas and halves the numerical time coordinate at fixed physical time.
+A fresh isolated solve gives the binding energy $W'$. The transfer requires $|W'-W|\le\epsilon |W|$ and records the jump separately from heat.
+In a test with two $100\,\mu$s steps and enlargement between them the binding energy changed by 0.2624\%. The final sum of absolute differences in overlapping cell means was $\pow{2.254}{-8}$ of the fixed-box absolute sum. A zero allowance rejected the transfer.
+A prescribed homologous flow passed all seven expansion diagnostics over two successive intervals at both 5\% and 2.5\% tolerance.
+These controls leave distributed enlargement and the approach of actual merger ejecta to homology untested.
+
+For a uniform-density shell of mass $M$ in homologous expansion between speeds $a$ and $b$, the transport analysis integrates the kinetic energy over velocity space.
+Factoring the difference of powers gives
+\begin{equation}\label{eq:shellenergy}
+ E_k=\frac{3M}{10}\frac{b^5-a^5}{b^3-a^3}
+    =\frac{3M}{10}\left[b^2+a^2-\frac{(ab)^2}{b^2+ab+a^2}\right].
+\end{equation}
+The second form retains the thin-shell limit $Ma^2/2$.
+The export check also reconstructs the mass using the receiving code's difference of cubes. It rejects relative discrepancies above $10^{-9}$.
