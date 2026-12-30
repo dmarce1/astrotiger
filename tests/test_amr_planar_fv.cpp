@@ -13,6 +13,7 @@
 #include <hpx/hpx.hpp>
 #include <hpx/hpx_init.hpp>
 
+#include "amr_console.hpp"
 #include "amr_planar_layout.hpp"
 #include "amr_planar_report.hpp"
 
@@ -137,6 +138,23 @@ void failure() {
             for (auto const& u : mesh.cells[p]) ok &= u == initial;
     require(ok, "partial state or budget published on rejection");
     checkVote();
+    // An empty participant must still enter every generation after a failed
+    // phase. Reuse the halo communicator for checkpoint rows and metadata.
+    using Row = std::vector<double>;
+    auto const row = [target](std::size_t owner) {
+        return owner == target ? Row{double(owner), 3.5} : Row{};
+    };
+    auto rows = dist::gatherRows(row(dist::rank()));
+    ok = rows.size() == (dist::rank() ? 0 : dist::sites());
+    for (std::size_t i = 0; i < rows.size(); ++i) ok &= rows[i] == row(i);
+    require(ok, "misordered console gather");
+    std::reverse(rows.begin(), rows.end());
+    auto const local = dist::scatterRows(std::move(rows));
+    require(local == row(target - dist::rank()), "misdirected checkpoint row");
+    using Words = std::vector<std::uint32_t>;
+    Words const words{0, UINT32_MAX};
+    require(dist::broadcastRows(dist::rank() ? Words{} : Words{0, UINT32_MAX}) == words, "checkpoint words");
+    require(dist::broadcastRows(Row{}).empty(), "empty broadcast");
     require(step.advance(0, 1.e-5) == 1.e-5, "retry failed");
     for (auto const& b : step.boundaries) ok &= b.total[b.axis] > 0 && !b.total[2] && !b.total[3];
     require(ok, "retry lost boundary flux");

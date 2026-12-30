@@ -20,6 +20,7 @@
 
 #include <silo.h>
 
+#include "amr_apex.hpp"
 #include "options.hpp"
 #include "pending_output.hpp"
 #include "util.hpp"
@@ -304,6 +305,7 @@ void writeSiloGrid(std::span<T, extent> first, std::string const &base, int cycl
     T h, auto const &fields,
     std::vector<std::string> const& names, bool restart = false,
     std::span<double const> species = {}, std::array<int, dimensions> const& origin = {}) {
+    OCTOII_APEX_SCOPE(siloTime, "io.grid.silo");
     static_assert(dimensions >= 1 && dimensions <= 3);
     static_assert(std::is_same_v<T, float> || std::is_same_v<T, double>);
     using Value = std::iter_value_t<decltype(std::begin(fields[0][0]))>;

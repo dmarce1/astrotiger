@@ -15,6 +15,7 @@
 #include <valarray>
 #include <vector>
 
+#include "amr_apex.hpp"
 #include "amr_collectives.hpp"
 #include "amr_exchange.hpp"
 #include "amr_partition.hpp"
@@ -427,6 +428,7 @@ public:
     }
 
     void step(double dt, double ratio = getOptions().radiation.clightRsla) {
+        OCTOII_APEX_PHASE(diffusionTime, "radiation.diffusion");
         auto const next = time_ + dt;
         bool const ok = ratio == 1 && refinementRatio() == 2 && next > time_ && dt <= maxStep() && std::isfinite(next) &&
             cycle_ < std::numeric_limits<int>::max() - 1;

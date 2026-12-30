@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <stdexcept>
 
+#include "amr_apex.hpp"
 #include "amr_radiation_hydro.hpp"
 #include "amr_ratio.hpp"
 #include "amr_transfer.hpp"
@@ -208,6 +209,7 @@ void RadiationHydro<Gas>::exchange(double dt) {
     if (!dt || (!opacity_.kappa && !opacity_.chi)) {
         return;
     }
+    OCTOII_APEX_PHASE(exchangeTime, "radiation.exchange");
     for (size_t p = 0; p < light_.size(); ++p) {
         light_.pending_[p].resize(light_.state(p).size());
     }
@@ -234,6 +236,7 @@ void RadiationHydro<Gas>::exchange(double dt) {
 
 template <class Gas>
 double RadiationHydro<Gas>::advance(double time, double finalTime, TimeStepping method) {
+    OCTOII_APEX_PHASE(coupledTime, "radiation.coupled");
     if (!(finalTime > time)) {
         throw std::invalid_argument("Expected an increasing radiation hydro interval");
     }

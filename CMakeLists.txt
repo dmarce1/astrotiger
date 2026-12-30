@@ -66,7 +66,7 @@ if(NOT DEFINED CMAKE_CUDA_STANDARD)
   set(CMAKE_CUDA_STANDARD 20)
 endif()
 find_package(HPX CONFIG REQUIRED PATHS "$ENV{HOME}/local/hpx/${CMAKE_BUILD_TYPE}")
-option(OCTOII_WITH_APEX "Instrument AMR phases using the HPX APEX backend" OFF)
+option(OCTOII_WITH_APEX "Instrument solver and I/O phases using the HPX APEX backend" OFF)
 if(OCTOII_WITH_APEX AND NOT HPX_WITH_APEX)
   message(FATAL_ERROR "OCTOII_WITH_APEX requires an HPX installation built with HPX_WITH_APEX=ON")
 endif()
@@ -335,8 +335,14 @@ target_compile_options(dg_constants_benchmark PRIVATE -ffunction-sections -fdata
 add_library(amr_parallel STATIC src/amr_parallel.cpp src/amr_collectives.cpp src/amr_poisson.cpp)
 target_link_libraries(amr_parallel PUBLIC dg_transforms HPX::hpx)
 if(OCTOII_WITH_APEX)
-  target_sources(amr_parallel PRIVATE src/amr_apex.cpp)
-  target_compile_definitions(amr_parallel PUBLIC OCTOII_WITH_APEX)
+  add_library(octoII_apex STATIC src/amr_apex.cpp)
+  target_link_libraries(octoII_apex PRIVATE HPX::hpx)
+  target_compile_definitions(octoII_apex PUBLIC OCTOII_WITH_APEX)
+  target_compile_options(octoII_apex PRIVATE ${CXX_FLAGS}
+    $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+  target_link_options(octoII_apex INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
+  target_link_libraries(amr_parallel PUBLIC octoII_apex)
+  target_link_libraries(grid_io INTERFACE octoII_apex)
 endif()
 target_compile_options(amr_parallel PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
@@ -417,10 +423,14 @@ if(BUILD_TESTING)
   add_executable(compare_patch_fields benchmark/compare_patch_fields.cpp)
   target_link_libraries(compare_patch_fields PRIVATE HDF5::HDF5)
   set(OCTOII_AMR_LAUNCHER "" CACHE STRING "Optional two-locality HPX launcher, e.g. mpiexec -n 2")
-  if(OCTOII_WITH_APEX)
+  # Keep the same numerical workload available for an uninstrumented comparison.
+  add_executable(check_amr_apex tests/check_amr_apex.cpp tests/check_apex_physics.cpp
+    src/amr_radiation_hydro.cpp src/radiation.cpp src/constants.cpp src/random.cpp)
+  target_link_libraries(check_amr_apex PRIVATE amr_hydro dark_matter ${OCTOII_STACKTRACE_LIBRARY})
+  if(NOT OCTOII_WITH_APEX)
+    set_target_properties(check_amr_apex PROPERTIES EXCLUDE_FROM_ALL TRUE)
+  else()
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
-    add_executable(check_amr_apex tests/check_amr_apex.cpp)
-    target_link_libraries(check_amr_apex PRIVATE amr_hydro dark_matter ${OCTOII_STACKTRACE_LIBRARY})
     add_test(NAME Amr.Apex COMMAND ${Python3_EXECUTABLE} -B
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_amr_apex.py $<TARGET_FILE:check_amr_apex>)
     set_tests_properties(Amr.Apex PROPERTIES TIMEOUT 120)
@@ -681,6 +691,9 @@ endif()
 add_library(dark_matter STATIC src/dark_matter.cpp src/dark_matter_io.cpp
   src/lightcone.cpp src/lightcone_map.cpp)
 target_link_libraries(dark_matter PUBLIC gravity cosmology PRIVATE HDF5::HDF5)
+if(OCTOII_WITH_APEX)
+  target_link_libraries(dark_matter PUBLIC octoII_apex)
+endif()
 target_compile_options(dark_matter PRIVATE ${CXX_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
 target_link_options(dark_matter INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
@@ -2082,6 +2095,7 @@ if(BUILD_TESTING)
     tests/test_multigroup.cpp
     tests/test_grrad_spectrum_exchange.cpp
     tests/test_pairs.cpp
+    tests/test_magnetic_pair_production.cpp
     tests/test_planck.cpp
     src/multigroup.cpp
     src/planck.cpp

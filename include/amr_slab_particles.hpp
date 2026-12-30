@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "amr_apex.hpp"
 #include "amr_field_work.hpp"
 #include "amr_particles.hpp"
 #include "amr_poisson.hpp"
@@ -176,6 +177,7 @@ public:
     }
 
     void pack(ParticleBatch const &batch, GravityBuffers &out) const {
+        OCTOII_APEX_PHASE(packTime, "particles.pack");
         size_t index = 0;
         for (auto const &[id, body] : batch.bodies()) {
             pack(id, body, out);
@@ -191,6 +193,7 @@ public:
     }
 
     double deposit(Views const &queries, std::span<double> rho) const {
+        OCTOII_APEX_PHASE(depositTime, "particles.deposit");
         struct Source { Vector position; double mass; };
         // Standalone blocks never migrate. Peer and row order already
         // provide the serial ID order, even when a cloud straddles slabs.
@@ -234,6 +237,7 @@ public:
 
     void sample(Views const &queries, gravity_work::FieldWork const &work, bool step,
         GravityBuffers &out, Result &traffic) const {
+        OCTOII_APEX_PHASE(sampleTime, "particles.sample");
 #ifdef OCTOII_CUDA
         if (field_.device()) {
             sampleDevice(queries, work, step, out, traffic);
@@ -308,6 +312,7 @@ public:
     void sampleMixed(Views const &queries, gravity_work::FieldWork const &work, bool step,
         GravityBuffers &out, Result &traffic, MixedField &field,
         std::vector<double> &previous) const {
+        OCTOII_APEX_PHASE(sampleTime, "particles.sample");
         auto const &correction = field.replies;
         struct Cursor { size_t reply = 0, delta = 0; };
         std::vector<Cursor> offsets(out.size());
@@ -486,6 +491,7 @@ private:
 public:
     void unpack(ParticleBatch &batch, Views &replies, std::span<double> force, auto const &mesh,
         Result &traffic, auto const &add) const {
+        OCTOII_APEX_PHASE(unpackTime, "particles.unpack");
         auto const read = [&](Vector const &x, size_t count) {
             auto &in = replies[field_.owner(left(x) + 1)];
             if (in.size() < count) {
