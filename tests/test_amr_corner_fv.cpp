@@ -117,6 +117,76 @@ TEST_F(CornerFV, RejectedStagesDiscardTrialBudgets) {
     }
 }
 
+TEST_F(CornerFV, TransverseFluxDefersToResolvedNormalCompression) {
+    for (int axis : {0, 1}) {
+        auto const gas = [axis](double rho, double v, double p) {
+            return ref::gas<State>(rho, axis ? 0. : v, axis ? v : 0., p);
+        };
+        auto const a = gas(1., 0., 1.);
+        // The light side sets the acoustic scale. With density two on the
+        // other side the imposed velocity drop is exactly representable.
+        double const cut = double(0.06f) * a.acoustics().sound;
+        for (double drop : {-2 * cut, 0., std::nextafter(cut, 0.), cut, std::nextafter(cut, 1.)}) {
+            for (bool reverse : {false, true}) {
+                auto const l = reverse ? gas(2., drop, 1.) : a;
+                auto const r = reverse ? a : gas(2., -drop, 1.);
+                auto const normal = solveRiemannProblem(l, r, axis);
+                auto const damped = solveRiemannProblem(l, r, axis, true);
+                ASSERT_NE(normal.getDensity(), damped.getDensity());
+                EXPECT_EQ(solveFVRiemannProblem(l, r, axis, false), normal);
+                EXPECT_EQ(solveFVRiemannProblem(l, r, axis, true), drop > cut ? normal : damped);
+            }
+        }
+        for (double p : {1.7, 2., 2.5}) {
+            auto const b = gas(2., -.5, p);
+            EXPECT_EQ(solveFVRiemannProblem(a, b, axis, true), solveRiemannProblem(a, b, axis));
+        }
+    }
+}
+
+TEST_F(CornerFV, TransverseDampingOnRotatedMixedFaces) {
+    globalOptions.amr.levels = 1;
+    globalOptions.amr.ratio = 2;
+    for (int axis : {0, 1}) {
+        amr::Point lo{}, hi{16, 16};
+        lo[axis] = 16;
+        hi[axis] = 8;
+        Mesh mesh(16, {{0, {{0, 0}, hi}}, {1, {lo, {32, 32}}}});
+        for (double speed : {0., .125, .25}) {
+            // A shock across the rows touches a coarse/fine contact.
+            // Tilt the velocity jump into the face, up to 45 degrees.
+            for (int p : {0, 1}) {
+                for (int i = 0; i < int(mesh.cells[p].size()); ++i) {
+                    bool const low = mesh.point({p, i})[1 - axis] < (8 << p);
+                    double const u = p ? -speed : speed;
+                    double const v = low ? .25 : -.25;
+                    mesh.cells[p][i] = ref::gas<State>(p ? 2. : 1., axis ? v : u, axis ? u : v,
+                        low ? 1. : 1.7);
+                }
+            }
+            amr::FieldShocks<2> shocks;
+            shocks.detect(mesh, mesh.cells);
+            auto const read = [&](amr::Cell c, int, int) { return mesh.cells[c.patch][c.index]; };
+            int checked = 0;
+            interfaceFlux(mesh, axis, read, [&](amr::Cell c, int sign, int half, State const &f, double) {
+                if (sign < 0 || mesh.point(c)[1 - axis] != 7) return;
+                amr::Point x = lo;
+                x[1 - axis] = 14 + half;
+                amr::Cell const other{1, int(mesh.layout[1].box.flatten(x))};
+                auto const l = read(c, 1, half);
+                auto const r = read(other, -1, half);
+                ASSERT_TRUE(shocks.face(c, other, axis));
+                EXPECT_EQ(f, solveRiemannProblem(l, r, axis, speed == 0.));
+                if (speed == 0.) {
+                    EXPECT_LT(f.getDensity(), 0.);
+                }
+                ++checked;
+            }, shocks, true);
+            EXPECT_EQ(checked, 2);
+        }
+    }
+}
+
 TEST_F(CornerFV, TransverseContactAcrossMixedFaces) {
     // A stationary density variation transverse to the velocity reaches
     // each fine face at its own value. A shared coarse-center trace would

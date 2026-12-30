@@ -250,9 +250,9 @@ class Stepper {
             auto const& right = mesh.cells[b.patch][b.index];
             bool const transverse = shocks.face(a, b, axis);
             auto const flux = gravity && axis == 1 ?
-                solveRiemannProblem(shifted(left, heat(left, mesh.layout[a.patch].level)),
+                solveFVRiemannProblem(shifted(left, heat(left, mesh.layout[a.patch].level)),
                     shifted(right, -heat(right, mesh.layout[b.patch].level)), axis, transverse) :
-                solveRiemannProblem(left, right, axis, transverse);
+                solveFVRiemannProblem(left, right, axis, transverse);
             add(a, b, 1, flux);
             add(b, a, 0, flux);
         }
@@ -296,10 +296,10 @@ class Stepper {
                     State const right = [&] {
                         if (k + 1 == n) return edges[offset + area + line];
                         bool const transverse = shocks.face({p, i}, {p, i + step}, axis);
-                        if (!vertical) return solveRiemannProblem(from[i], from[i + step], axis, transverse);
+                        if (!vertical) return solveFVRiemannProblem(from[i], from[i + step], axis, transverse);
                         auto const hi = shifted(from[i], dh);
                         dh = heat(from[i + step], level);
-                        return solveRiemannProblem(hi, shifted(from[i + step], -dh), axis, transverse);
+                        return solveFVRiemannProblem(hi, shifted(from[i + step], -dh), axis, transverse);
                     }();
                     for (int f = 0; f < State::fieldCount(); ++f)
                         to[i][f] = std::fma(delta, left[f] - right[f], axis ? to[i][f] : from[i][f]);
