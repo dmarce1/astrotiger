@@ -202,11 +202,10 @@ inline void addPairs(std::size_t count, int n, double length, double constant,
     }
 #endif
     std::vector<std::size_t> head(binCount, count), next(count);
-    struct Neighbor { int bin; double origin; };
+    struct Neighbor { int bin; double origin, shift; };
     for (std::size_t i = 0; i < count; ++i) {
         auto const a = point(i);
-        // Limit the search to bins intersecting the cutoff cube. Shifting
-        // the target once per bin keeps periodic arithmetic out of the pair loop.
+        // Limit the search to bins intersecting the cutoff cube.
         std::array<int, 3> cell, lo, hi;
         for (int d = 0; d < 3; ++d) {
             double const u = a.position[d] * scale;
@@ -215,9 +214,13 @@ inline void addPairs(std::size_t count, int n, double length, double constant,
             hi[d] = int(std::floor(u + reach));
         }
         auto const neighbor = [&](int d, int j) -> Neighbor {
-            if (j >= 0 && j < bins) return {j, a.position[d]};
+            if (j >= 0 && j < bins) return {j, a.position[d], 0.};
             int const image = j < 0 ? (j + 1) / bins - 1 : j / bins;
-            return {j - image * bins, a.position[d] - image * length};
+            // Shift the high coordinate down as in TreePM. Adding a box to
+            // the low coordinate can round an interior pair onto the cutoff.
+            double const offset = image * length;
+            return {j - image * bins, image > 0 ? a.position[d] - offset : a.position[d],
+                image < 0 ? offset : 0.};
         };
         for (int u = lo[0]; u <= hi[0]; ++u) {
             auto const x = neighbor(0, u);
@@ -225,11 +228,18 @@ inline void addPairs(std::size_t count, int n, double length, double constant,
                 auto const y = neighbor(1, v);
                 for (int w = lo[2]; w <= hi[2]; ++w) {
                     auto const z = neighbor(2, w);
+                    bool const shiftSource = u < 0 || v < 0 || w < 0;
                     for (auto j = head[index(x.bin, y.bin, z.bin)]; j != count; j = next[j]) {
                         auto const b = point(j);
                         if (!a.force && !b.force) continue;
-                        Vector const dx{(b.position[0] - x.origin) * inverse,
-                            (b.position[1] - y.origin) * inverse, (b.position[2] - z.origin) * inverse};
+                        Vector source = b.position;
+                        if (shiftSource) {
+                            source[0] += x.shift;
+                            source[1] += y.shift;
+                            source[2] += z.shift;
+                        }
+                        Vector const dx{(source[0] - x.origin) * inverse,
+                            (source[1] - y.origin) * inverse, (source[2] - z.origin) * inverse};
                         double const r2 = dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2];
                         if (r2 >= radius * radius) continue;
                         auto const [phi, force] = pairKernel(r2);

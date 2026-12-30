@@ -72,6 +72,35 @@ TEST(ParticleP3m, DirectComplementMatchesAllPeriodicImages) {
     }
 }
 
+TEST(ParticleP3m, PeriodicCutoffIsIndependentOfPairOrder) {
+    // The high coordinate is 1/16 from the seam. Adding a box to the
+    // low coordinate would round all three trial gaps to exactly 5/16.
+    constexpr double cutoff = 5. / 16;
+    for (int axis = 0; axis < 3; ++axis) {
+        for (double gap : {std::nextafter(cutoff, 0.), cutoff, std::nextafter(cutoff, 1.)}) {
+            auto const evaluate = [&](bool reverse, Method method) {
+                std::array<Vector, 2> g{};
+                detail::addPairs(2, 16, 1., 1., [&](std::size_t i) {
+                    std::size_t const id = reverse ? 1 - i : i;
+                    Vector x{};
+                    x[axis] = id ? 15. / 16 : gap - 1. / 16;
+                    return detail::PairPoint{x, 1., g[id].data()};
+                }, [](detail::PairPoint const &, double) {}, method);
+                return g;
+            };
+            auto const force = evaluate(false, Method::p3m);
+            EXPECT_EQ(force, evaluate(true, Method::p3m));
+            EXPECT_EQ(force, evaluate(false, Method::treepm));
+            if (gap < cutoff) {
+                EXPECT_LT(force[0][axis], 0.);
+            } else {
+                EXPECT_EQ(force[0], Vector{});
+            }
+            EXPECT_EQ(force[1][axis], -force[0][axis]);
+        }
+    }
+}
+
 TEST(ParticleP3m, TinyTransverseForceSurvivesMassWeighting) {
     auto const evaluate = [](double G, double mass) {
         std::array<Vector, 2> g{};
