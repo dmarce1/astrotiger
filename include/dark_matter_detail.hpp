@@ -89,17 +89,39 @@ inline long double inverseCellVolume(int width, double length) {
     return factor;
 }
 
+// Prepare the density conversion once per mesh. A subnormal inverse volume
+// can lose significant bits before multiplication by a large particle mass.
+class CloudDensity {
+    long double factor;
+    double inverseVolume;
+    double massLimit;
+
+public:
+    CloudDensity(int width, double length)
+      : factor(inverseCellVolume(width, length))
+      , inverseVolume(factor < std::numeric_limits<double>::min() ? 0. : double(factor))
+      , massLimit(inverseVolume == 0 ? 0. :
+            std::numeric_limits<double>::max() / std::max(1., inverseVolume)) {}
+
+    void apply(double mass, auto const &add) const {
+        if (mass < massLimit)
+            add(mass * inverseVolume);
+        else
+            // The unweighted density can exceed double range even when
+            // every corner contribution fits. Keep it wide through weighting.
+            add(mass * factor);
+    }
+};
+
 // The same ordered CIC arithmetic applies on a full grid and on a slab.
 // A slab skips the other owner's corners of a straddling cloud.
 double depositPlanes(auto const &sources, std::span<double> density, int width, double length,
     int first, int planes) {
-    auto const factor = inverseCellVolume(width, length);
+    CloudDensity const scale(width, length);
     Cloud const cloud(width, length);
-    double const inverseVolume = double(factor);
-    double const massLimit = std::numeric_limits<double>::max() / std::max(1., inverseVolume);
     double peak = 0;
     for (auto const &particle : sources) {
-        auto const add = [&](auto rho) {
+        scale.apply(particle.mass, [&](auto rho) {
             cloud.visit(particle.position, [&](int i, int j, int k, double w) {
                 if (i < first || i >= first + planes) {
                     return;
@@ -108,14 +130,7 @@ double depositPlanes(auto const &sources, std::span<double> density, int width, 
                 cell += w * rho;
                 peak = std::max(peak, cell);
             });
-        };
-        if (particle.mass < massLimit) {
-            add(particle.mass * inverseVolume);
-        } else {
-            // Only a fraction of the density goes to each corner. Keep the
-            // unweighted product wide until the cloud weight has been applied.
-            add(particle.mass * factor);
-        }
+        });
     }
     return peak;
 }

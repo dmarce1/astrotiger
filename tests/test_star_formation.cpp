@@ -1,5 +1,7 @@
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <filesystem>
 #include <limits>
 #include <numbers>
@@ -54,6 +56,26 @@ TEST(CenOstriker, ThresholdsJeansAndCooling) {
     model.minimumMass = .25 * mass;
     EXPECT_EQ(model.convert(rho, 5., mass, 100., infinity, ff).fraction, .25);
     EXPECT_EQ(model.convert(rho, 5., mass, 100., infinity, .99 * ff).fraction, 0.);
+}
+
+TEST(CenOstriker, CloudDensityKeepsFiniteCornerContributions) {
+    struct SinglePatch {
+        amr::PatchBox<3> patch{0, amr::Region<3>(4)};
+        std::size_t size() const { return 1; }
+        bool owns(std::size_t) const { return true; }
+        auto const &region(std::size_t) const { return patch; }
+        auto locateCell(int, amr::PointD<3> x) const { return std::pair{0u, patch.box.flatten(x)}; }
+    };
+    auto const check = [](double length, double mass, double corner) {
+        std::array bodies{Particle{{}, {}, mass}};
+        auto const rho = star_formation::detail::deposit(SinglePatch{}, 0, 4, length, bodies);
+        ASSERT_EQ(rho.size(), 1u);
+        ASSERT_EQ(rho[0].size(), 64u);
+        EXPECT_EQ(std::count(rho[0].begin(), rho[0].end(), corner), 8);
+        EXPECT_EQ(std::count(rho[0].begin(), rho[0].end(), 0.), 56);
+    };
+    check(1., 0x1p1020, 0x1p1023);
+    check(0x1.8p359, 27 * 0x1p995, 0x1p-76);
 }
 
 TEST(CenOstriker, DefaultsUnitsAndValidation) {

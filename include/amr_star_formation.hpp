@@ -95,18 +95,19 @@ namespace detail {
     // patch. Never allocate a uniform mesh at the finest AMR resolution.
     inline auto depositClouds(auto const &mesh, int level, int n, double length, auto visit) {
         std::vector<std::vector<double>> density(mesh.size());
+        dark_matter::detail::CloudDensity const scale(n, length);
         dark_matter::detail::Cloud const cloud(n, length);
-        double const inverseVolume = double(dark_matter::detail::inverseCellVolume(n, length));
         visit([&](auto const &particle) {
-            double const rho = particle.mass * inverseVolume;
-            cloud.visit(particle.position, [&](int i, int j, int k, double weight) {
-                if (!weight) return;
-                auto const [patch, cell] = mesh.locateCell(level, {i, j, k});
-                auto const &region = mesh.region(patch);
-                if (region.level != level || !mesh.owns(patch)) return;
-                auto &values = density[patch];
-                if (values.empty()) values.resize(region.box.volume());
-                values[cell] += weight * rho;
+            scale.apply(particle.mass, [&](auto rho) {
+                cloud.visit(particle.position, [&](int i, int j, int k, double weight) {
+                    if (!weight) return;
+                    auto const [patch, cell] = mesh.locateCell(level, {i, j, k});
+                    auto const &region = mesh.region(patch);
+                    if (region.level != level || !mesh.owns(patch)) return;
+                    auto &values = density[patch];
+                    if (values.empty()) values.resize(region.box.volume());
+                    values[cell] += weight * rho;
+                });
             });
         });
         return density;
