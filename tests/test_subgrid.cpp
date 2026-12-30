@@ -132,7 +132,7 @@ TEST(Subgrid, CellCentersSpanTheDomain) {
 
 // Stationary normal shock adapted from Simon & Mandal (2018), section 5.
 // An even number of rows supports the undiluted odd-even mode.
-template <typename ShockControl>
+template <typename ShockControl, typename Method = Rk1Stage1<double>>
 void checkHllcShock() {
     constexpr int width = 12;
     using Gas = EulerStateHLLC<double, 2>;
@@ -142,7 +142,7 @@ void checkHllcShock() {
         double const downstreamSpeed = (gamma - 1 + 2 / (mach * mach)) / (gamma + 1);
         for (int axis : {0, 1}) {
             SCOPED_TRACE(testing::Message() << "Mach " << mach << ", axis " << axis);
-            HyperSubgrid<double, 2, width, 1, Rk1Stage1<double>, EulerStateHLLC,
+            HyperSubgrid<double, 2, width, 1, Method, EulerStateHLLC,
                 Degree::total, void, ShockControl> grid;
             grid.initialize([&](auto const& x) {
                 int const i = int(width * x[axis]);
@@ -161,17 +161,31 @@ void checkHllcShock() {
             auto const index = [axis](int i, int j) {
                 return axis == 0 ? i * width + j : j * width + i;
             };
+            // Hold the two end columns fixed. RK returns increments,
+            // while ADER returns the updated states themselves.
+            std::array<Gas, 2> boundary;
+            if constexpr (std::is_same_v<Method, Ader>) {
+                for (int side : {0, 1})
+                    for (int f = 0; f < Gas::fieldCount(); ++f)
+                        boundary[side][f] = grid.state()[f][0][index(side * (width - 1), 0)];
+            }
             for (int step = 0; step < 1200; ++step) {
                 grid.beginStep();
-                auto& delta = grid.subStep(0.2 / width, 0);
-                // Freeze the end columns as inflow/outflow ghost states.
-                // The transverse direction retains the production periodic seam.
-                for (auto& field : delta) {
-                    for (int j = 0; j < width; ++j) {
-                        field[0][index(0, j)] = field[0][index(width - 1, j)] = 0;
+                if constexpr (std::is_same_v<Method, Ader>) {
+                    auto &state = grid.template aderStep<false>(0.2 / width);
+                    for (int side : {0, 1})
+                        for (int f = 0; f < Gas::fieldCount(); ++f)
+                            for (int j = 0; j < width; ++j)
+                                state[f][0][index(side * (width - 1), j)] = boundary[side][f];
+                } else {
+                    auto& delta = grid.subStep(0.2 / width, 0);
+                    for (auto& field : delta) {
+                        for (int j = 0; j < width; ++j) {
+                            field[0][index(0, j)] = field[0][index(width - 1, j)] = 0;
+                        }
                     }
+                    grid.endStep();
                 }
-                grid.endStep();
             }
             auto const& rho = grid.state().getDensity()[0];
             EXPECT_LT(rho[index(2, 0)], 1.1);
@@ -187,6 +201,10 @@ void checkHllcShock() {
 
 TEST(Subgrid, HllcDampsPerturbationsAlongStrongShocks) {
     checkHllcShock<TransverseShocks<2>>();
+}
+
+TEST(Subgrid, AderHllcDampsPerturbationsAlongStrongShocks) {
+    checkHllcShock<TransverseShocks<2>, Ader>();
 }
 
 TEST(Subgrid, HllcAdcWideDampsPerturbationsAlongStrongShocks) {

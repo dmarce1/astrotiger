@@ -802,6 +802,7 @@ include(cmake/amr_mhd_tube.cmake)
 include(cmake/amr_coupling.cmake)
 include(cmake/amr_coupled_checks.cmake)
 include(cmake/amr_coupled_options.cmake)
+include(cmake/amr_radiation_cli.cmake)
 
 if(OCTOII_BUILD_MMS)
   set_source_files_properties(src/problems.cpp PROPERTIES COMPILE_DEFINITIONS OCTOII_BUILD_MMS)
@@ -1357,6 +1358,10 @@ if(BUILD_TESTING)
   problem_test(SrhdPatchesAder --run.mode=srhd --amr.levels=1 --hydro.integrator=ader)
   problem_test(SrhdPatchesBlast --run.mode=srhd --amr.levels=1 --run.problem=sedov --grid.cellsPerAxis=16 --run.finalTime=0.0001)
   set_tests_properties(Problems.SrhdPatchesAder PROPERTIES WILL_FAIL TRUE)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME Problems.EnsmanPaper COMMAND ${Python3_EXECUTABLE} -B
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_ensman_paper.py $<TARGET_FILE:octoII>)
+  endif()
   add_test(NAME Problems.RadiationCampaign COMMAND ${CMAKE_COMMAND}
     -Ddriver=$<TARGET_FILE:octoII> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_radiation_campaign.cmake)
   set_tests_properties(Problems.RadiationCampaign PROPERTIES ENVIRONMENT "APEX_DISABLE=1")

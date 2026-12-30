@@ -31,6 +31,60 @@ class Coverage(unittest.TestCase):
     def check(self):
         return coverage.check_catalog(self.catalog, self.cases, self.pilots)
 
+    def test_p1_exchange(self):
+        name = coverage.EXCHANGE_P1
+        self.assertEqual(self.cases[name], ["rad", 48, .1])
+        self.assertIn("--run.finalTime=.047", coverage.options(name, *self.cases[name]))
+        entry = next(row for row in self.catalog["problems"] if row["name"] == "radiation_pN")
+        for degrees in ([True], [2], [1, 2], []):
+            entry["distributed_amr_degrees"] = degrees
+            with self.assertRaisesRegex(ValueError, "only degree 1"):
+                self.check()
+
+    def test_p1_exchange_work(self):
+        name = coverage.EXCHANGE_P1
+        log = ("problem=radiation_p1 final_time=.047 width=48 order=1 integrator=rk\n"
+               "angular_degree=1\n"
+               "amr dimensions=1 layout=octree patches=18 cells=72 finest_level=1 "
+               "layout_changes=0 stepping=synchronized fine_steps=8 cell_updates=576\n"
+               "steps=8 radiation.clightRsla=1 initial_energy=.01015 energy=.01015 "
+               "initial_momentum=.01 momentum=.01 energy_residual=0 momentum_residual=0\n")
+        counts = dict(localities=2, halo_bytes=512, halo_buffers=16, transfer_bytes=1315,
+                      transfer_buffers=2, remote_cells=36, mixed_faces=2, remote_mixed_faces=1,
+                      remote_active_mixed_faces=1, validation_reductions=9)
+        coverage.inspect(name, "rad", 48, log, counts)
+        for key in ("remote_active_mixed_faces", "transfer_bytes", "halo_bytes", "validation_reductions"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                coverage.inspect(name, "rad", 48, log, {**counts, key: counts[key] - 1})
+        with self.assertRaisesRegex(ValueError, "momentum budget"):
+            coverage.inspect(name, "rad", 48, log.replace("momentum_residual=0", "momentum_residual=1"), counts)
+
+    def test_diffusion(self):
+        name = "radiation_diffusion"
+        flags = coverage.options(name, *self.cases[name])
+        for flag in ("--grid.order=3", "--grid.cellsPerAxis=16", "--amr.layout=patch",
+                     "--amr.partition=morton", "--run.finalTime=.003"):
+            self.assertIn(flag, flags)
+        self.assertFalse(any(flag.startswith("--amr.blockSize=") for flag in flags))
+
+    def test_dust_shell(self):
+        for name in coverage.DUST_SLAB:
+            self.assertEqual(self.cases[name], ["rad", 24, .35])
+            flags = coverage.options(name, *self.cases[name])
+            for option in ("--grid.order=1", "--amr.blockSize=4", "--run.finalTime=3.4e-7", "--radiation.clightRsla=1"):
+                self.assertIn(option, flags)
+        with self.assertRaisesRegex(ValueError, "dusty shell fields"):
+            coverage.check_dust_profile(csv.DictReader(["E,rho"]), "dusty_shell_m1", {})
+
+    def test_cartesian_shell(self):
+        for name in coverage.SHELL_VOLUME:
+            self.assertEqual(self.cases[name], ["rad", 10, .5])
+            flags = coverage.options(name, *self.cases[name])
+            for option in ("--grid.order=1", "--amr.blockSize=2", "--output.interval=1", "--radiation.clightRsla=1"):
+                self.assertIn(option, flags)
+            stop = "4e-6" if name.startswith("dusty") else "100"
+            self.assertIn("--run.finalTime=" + stop, flags)
+
     def test_assignment(self):
         self.assertEqual(self.check(), set())
         self.assertEqual(list(self.cases)[:4],
@@ -374,6 +428,8 @@ class Coverage(unittest.TestCase):
     def test_volume_moments(self):
         for name in coverage.VOLUME_MOMENTS:
             expected = ["rad", 24, .0515] if name in coverage.GRAY_VOLUME else ["rad", 24]
+            if name in coverage.SHELL_VOLUME:
+                expected = ["rad", 10, .5]
             if name in coverage.HYDRO_VOLUME:
                 expected = ["rad", 12, .98]
                 flags = coverage.options(name, *self.cases[name])

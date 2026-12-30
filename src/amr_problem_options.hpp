@@ -50,6 +50,8 @@ inline bool fixedPn(std::string_view name, std::string_view requested) {
         return requested.empty() || requested == "gaussian_pulse_3d_p1";
     if (name == "gaussian_pulse_pN")
         return requested.empty() || requested == "gaussian_pulse_p1";
+    if (name == "radiation_pN")
+        return requested.empty() || requested == "radiation_p1";
     return name == "gaussian_pulse_p0" || name == "gaussian_pulse_m0" ||
         name == "radiation_p0" || name == "radiation_m0" || stationaryCube(name);
 }
@@ -105,7 +107,13 @@ inline bool planarOpticsFV(std::string_view name) {
         profile == "single_shadow" || profile == "double_shadow";
 }
 
+inline bool dustyShellFV(std::string_view name) {
+    return name == "dusty_shell_m1" || name == "dusty_shell_m2" || name == "dusty_shell_m3";
+}
+
 inline bool literatureFV(std::string_view name) {
+    if (dustyShellFV(name))
+        return true;
     if (planarOpticsFV(name) || ensmanFV(name) || advectedPulseFV(name) || radiativeAcousticFV(name))
         return true;
     if (name == "pressure_tube_m1" || name == "pressure_tube_m2" || name == "pressure_tube_m3")
@@ -121,7 +129,10 @@ inline bool volumeScreenFV(std::string_view name) {
 }
 
 inline bool volumeMomentFV(std::string_view name) {
-    if (momentProfile(name) == "crossing_beams_3d" || volumeScreenFV(name))
+    auto const profile = momentProfile(name);
+    if (profile == "dusty_shell_3d" || profile == "radiating_blast_3d")
+        return !name.ends_with("_m4");
+    if (profile == "crossing_beams_3d" || volumeScreenFV(name))
         return true;
     if (name == "ensman_heating_3d_m1" || name == "ensman_heating_3d_m2" || name == "ensman_heating_3d_m3" ||
         name == "ensman_cooling_3d_m1" || name == "ensman_cooling_3d_m2" || name == "ensman_cooling_3d_m3")
@@ -203,6 +214,34 @@ inline void checkRadiationMode(Options const &options, bool residentFld, std::st
     }
 }
 
+// The diffusion cube uses the full modal state on fixed Morton patches.
+inline void checkDiffusionDG(std::string const &name, Options const &options) {
+    auto const &a = options.amr;
+    auto const &g = options.grid;
+    auto const &h = options.hydro;
+    requireCpu(name);
+    if (!a.distributed && amr::distributed::sites() > 1)
+        throw std::invalid_argument(name + " requires amr.distributed on multiple localities");
+    if (a.layout != "patch" || a.blockSize != 4)
+        throw std::invalid_argument(name + " AMR requires patch layout");
+    if (a.partition != AmrPartition::morton)
+        throw std::invalid_argument(name + " AMR requires amr.partition=morton");
+    if (a.levels != 1 || a.ratio != 2)
+        throw std::invalid_argument(name + " AMR requires amr.levels=1 and amr.ratio=2");
+    if (a.subcycle || a.regridByFineStep || a.regridInterval || a.batchCycles)
+        throw std::invalid_argument(name + " AMR requires synchronized steps without regridding or batching");
+    if ((g.cellsPerAxis && g.cellsPerAxis != kDiffusion.width) || (g.order && g.order != kDiffusion.order))
+        throw std::invalid_argument(name + " AMR requires grid.cellsPerAxis=16 and grid.order=3");
+    if (g.boxLength != 1 || options.radiation.clightRsla != 1 || options.radiation.grouped())
+        throw std::invalid_argument(name + " AMR requires grid.boxLength=1 and gray radiation.clightRsla=1");
+    if (!options.run.mode.empty() || h.integrator != "rk" || h.reconstruction != "modal" ||
+        h.eos != "ideal" || h.gamma != 5.0 / 3.0 || options.reacting())
+        throw std::invalid_argument(name + " AMR requires the default mode, modal RK and default ideal gas");
+    auto const &checkpoint = options.checkpoint;
+    if (!checkpoint.restart.empty() || (checkpoint.interval && checkpoint.interval != Options::Checkpoint{}.interval))
+        throw std::invalid_argument(name + " AMR does not support checkpoints");
+}
+
 inline void checkRadiationFV(std::string const &name, Options const &options, bool pn) {
     auto const &a = options.amr;
     if (a.partition != AmrPartition::level) {
@@ -214,7 +253,8 @@ inline void checkRadiationFV(std::string const &name, Options const &options, bo
     if (name == "gaussian_pulse_3d_p1") {
         if (a.levels > 1 || a.ratio != 2)
             throw std::invalid_argument(name + " AMR requires amr.levels<=1 and amr.ratio=2");
-    } else if (volumeMomentFV(name) || exchangeSlab(name) || marshakSlab(name) || literatureFV(name)) {
+    } else if (name == "radiation_p1" || volumeMomentFV(name) || exchangeSlab(name) ||
+               marshakSlab(name) || literatureFV(name)) {
 #ifdef OCTOII_CUDA
         if (name != "radiation_m1") requireCpu(name);
 #else
@@ -224,7 +264,9 @@ inline void checkRadiationFV(std::string const &name, Options const &options, bo
             throw std::invalid_argument(name + " AMR does not support periodic checkpoints");
         if (exchangeSlab(name) && options.radiation.grouped())
             throw std::invalid_argument(name + " AMR requires gray exchange with default opacities");
-        if ((volumeMomentFV(name) || planarOpticsFV(name)) && (a.levels != 1 || a.ratio != 2))
+        if (name == "radiation_p1" && (a.levels > 1 || a.ratio != 2))
+            throw std::invalid_argument(name + " AMR requires amr.levels<=1 and amr.ratio=2");
+        if ((volumeMomentFV(name) || planarOpticsFV(name) || dustyShellFV(name)) && (a.levels != 1 || a.ratio != 2))
             throw std::invalid_argument(name + " AMR requires amr.levels=1 and amr.ratio=2");
         if (options.hydro.eos != "ideal" || options.hydro.gamma != 5.0 / 3.0 || options.reacting())
             throw std::invalid_argument(name + " AMR requires default ideal gas settings");

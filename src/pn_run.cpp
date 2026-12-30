@@ -17,6 +17,7 @@
 
 #include "amr_pn_cartesian_run.hpp"
 #include "amr_pn_cube.hpp"
+#include "amr_pn_exchange.hpp"
 #include "amr_pn_pulse.hpp"
 #include "amr_pn_zero.hpp"
 #include "constants.hpp"
@@ -402,7 +403,11 @@ void runPn(Run const& run) {
         return;
     }
     if (degree && (getOptions().amr.levels || getOptions().amr.layout == "octree")) {
-        pn_pulse::adaptive(run, profile);
+        if (run.name == "radiation_p1") {
+            pn_exchange::adaptive(run, profile);
+        } else {
+            pn_pulse::adaptive(run, profile);
+        }
         return;
     }
     if (!degree && (getOptions().amr.levels || getOptions().amr.layout == "octree")) {
