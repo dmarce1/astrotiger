@@ -271,6 +271,8 @@ void materialRun(Run const& run, Setup const& p) {
             std::equal(gas.begin() + n, gas.end(), gas.begin()) &&
             std::equal(u.begin() + n, u.end(), u.begin());
         double const duration = std::clamp(p.sourceEnd - t, 0., dt);
+        std::optional<GrayStage> stage;
+        if (moving) stage.emplace(p.mu, p.gamma, dt, ratio);
         for (int i = 0; i < box.size(); ++i) {
             if (repeat && i >= n) {
                 u[i] = u[i - n];
@@ -297,7 +299,7 @@ void materialRun(Run const& run, Setup const& p) {
             auto const opacity = p.opacity(g[3]);
             chi[i] = opacity.chi;
             if (moving) {
-                exchange(u[i], g, p, opacity, dt, ratio);
+                exchange(u[i], g, p, opacity, *stage);
             } else {
                 net += stationary(u[i], g, p, opacity, dt, ratio);
             }

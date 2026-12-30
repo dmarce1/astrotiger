@@ -29,6 +29,7 @@ namespace {
 }    // namespace
 
 Rates rates(double kelvin, PhotoRates const& photo) {
+    detail::checkPhoto(photo);
     return detail::baseRates(detail::RateTemperature(kelvin), photo, true);
 }
 
@@ -41,10 +42,13 @@ detail::RateTemperature::RateTemperature(double temperature)
     root = std::sqrt(kelvin);
 }
 
-Rates detail::baseRates(
-    RateTemperature const& temperature, PhotoRates const& photo, bool original) {
+void detail::checkPhoto(PhotoRates const& photo) {
     if (!std::ranges::all_of(photo, valid))
         throw std::invalid_argument("Abel rates require finite nonnegative photorates");
+}
+
+Rates detail::baseRates(
+    RateTemperature const& temperature, PhotoRates const& photo, bool original) {
     auto const& [kelvin, t, u, root] = temperature;
     double const x = std::log(t);
     double const u2 = u * u;
@@ -636,11 +640,20 @@ namespace {
     }
 
     Rates coefficients(Densities const&, double t, Environment const& field) {
-        return rates(t, field.photo);
+#ifndef NDEBUG
+        detail::checkPhoto(field.photo);
+#endif
+        return detail::baseRates(detail::RateTemperature(t), field.photo, true);
     }
 
     modern::Rates coefficients(modern::Densities const& n, double t, Environment const& field) {
+#ifndef NDEBUG
         return modern::shieldedRates(t, n, field);
+#else
+        auto k = modern::ratesForStage(t, n, field.photo);
+        modern::applyShield(k, t, n, field);
+        return k;
+#endif
     }
 
     double temperature(auto const& n, double internal, double gamma) {
@@ -667,14 +680,18 @@ namespace {
         return f;
     }
 
+    void checkInterval(double seconds, double tolerance) {
+        if (!valid(seconds) || !(tolerance > 0. && tolerance < 1.))
+            throw std::invalid_argument("Invalid Abel time interval or tolerance");
+    }
+
     template <bool coupled, typename Densities>
     void integrate(Densities& n, typename Kinetics<Densities>::Rates const& initial,
         double& internal, double gamma, double seconds, Environment const& field,
         double tolerance) {
         using Rates = typename Kinetics<Densities>::Rates;
-        if (!valid(seconds) || !(tolerance > 0. && tolerance < 1.)) {
-            throw std::invalid_argument("Invalid Abel time interval or tolerance");
-        }
+        if constexpr (!coupled)
+            checkInterval(seconds, tolerance);
         double const scale = std::ranges::max(n);
         if (seconds == 0. || scale == 0.) {
             return;
@@ -771,21 +788,39 @@ ThermalRates thermalRates(Densities const& n, double kelvin, Environment const& 
 modern::ThermalRates modern::thermalRates(
     Densities const& n, double kelvin, Environment const& field) {
     checkField(field);
-    auto const k = coefficients(n, kelvin, field);
+    auto const k = shieldedRates(kelvin, n, field);
     checkInputs(n, k);
     return thermal(n, kelvin, k, field);
 }
 
+detail::ThermalStep::ThermalStep(double g, double dt, Environment const& radiation, double tol)
+  : gamma(g), seconds(dt), tolerance(tol), field(radiation) {
+    checkField(field);
+    checkInterval(seconds, tolerance);
+    if (!(gamma > 1. && std::isfinite(gamma)))
+        throw std::invalid_argument("Invalid Abel thermal state");
+}
+
+template <class State>
+void detail::ThermalStep::advance(State& n, double& internal) const {
+#ifndef NDEBUG
+    checkInputs(n, {});
+    checkField(field);
+#endif
+    if (!(internal > 0. && std::isfinite(internal) && std::ranges::max(n) > 0.))
+        throw std::invalid_argument("Invalid Abel thermal state");
+    integrate<true>(n, {}, internal, gamma, seconds, field, tolerance);
+}
+
+template void detail::ThermalStep::advance(modern::Densities&, double&) const;
+
 static void advanceCoupled(auto& n, double& internal, double gamma, double seconds,
     Environment const& field, double tolerance) {
     checkInputs(n, {});
-    checkField(field);
-    if (!(internal > 0. && std::isfinite(internal) && gamma > 1. && std::isfinite(gamma) &&
-            std::ranges::max(n) > 0.))
-        throw std::invalid_argument("Invalid Abel thermal state");
+    detail::ThermalStep const step(gamma, seconds, field, tolerance);
     auto next = n;
     double energy = internal;
-    integrate<true>(next, {}, energy, gamma, seconds, field, tolerance);
+    step.advance(next, energy);
     n = next;
     internal = energy;
 }
@@ -854,10 +889,15 @@ void Network::advance(std::span<double> species, std::size_t cell, Rates const& 
 
 double Network::react(std::span<double, electron> partial, double internal, double gamma,
     double seconds, Environment const& field, double tolerance) const {
+    return react(partial, internal, detail::ThermalStep(gamma, seconds, field, tolerance));
+}
+
+double Network::react(std::span<double, electron> partial, double internal,
+    detail::ThermalStep const& step) const {
     auto const initial = densities(partial, 0);
     auto n = initial;
     double energy = internal;
-    advanceThermal(n, energy, gamma, seconds, field, tolerance);
+    step.advance(n, energy);
     for (std::size_t s = 0; s < electron; ++s) {
         if (n[s] != initial[s])
             partial[index_[s]] = n[s] * mass_[s];

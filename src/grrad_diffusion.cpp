@@ -195,14 +195,11 @@ Packet move(Packet const &start, PacketRates const &rates, double dt) {
 
 } // namespace
 
-PacketStep advancePacket(Packet &packet, PacketMetric const &metric, double time, double dt,
+static PacketStep advanceSegment(Packet &packet, PacketMetric const &metric, double time, double dt,
     Vec const &velocity, double absorption, double scattering, double scatterDepth,
     double radial, double azimuth) {
+    // The face-crossing search computes a fresh segment length at each probe.
     nonnegative(dt);
-    nonnegative(absorption);
-    nonnegative(scattering);
-    nonnegative(scatterDepth);
-    checkSamples(radial, azimuth);
     PacketStep step{};
     if (dt == 0) {
         return step;
@@ -262,16 +259,35 @@ PacketStep advancePacket(Packet &packet, PacketMetric const &metric, double time
     return step;
 }
 
-HybridFace::HybridFace(Frame const &geometry, int axis, int side, Vec const &v, double opacity,
+PacketStep advancePacket(Packet &packet, PacketMetric const &metric, double time, double dt,
+    Vec const &velocity, double absorption, double scattering, double scatterDepth,
+    double radial, double azimuth) {
+    nonnegative(absorption);
+    nonnegative(scattering);
+    nonnegative(scatterDepth);
+    checkSamples(radial, azimuth);
+    return advanceSegment(packet, metric, time, dt, velocity, absorption, scattering, scatterDepth,
+        radial, azimuth);
+}
+
+HybridFace::Parameters::Parameters(int axis, int side, Vec const &v, double opacity,
     double width, double area)
-  : frame(geometry)
-  , velocity(v) {
+  : axis(axis), side(side), velocity(v), opacity(opacity), width(width), area(area), w(lorentz(v)) {
     if (axis < 0 || axis >= 3 || (side != 1 && side != -1) ||
         !(width > 0 && area > 0 && opacity > 0 && std::isfinite(width) &&
             std::isfinite(area) && std::isfinite(opacity))) {
         throw std::domain_error("invalid GR diffusion interface");
     }
-    double const W = lorentz(v);
+}
+
+HybridFace::HybridFace(Frame const &geometry, int axis, int side, Vec const &v, double opacity,
+    double width, double area)
+  : HybridFace(geometry, Parameters(axis, side, v, opacity, width, area)) {}
+
+HybridFace::HybridFace(Frame const &geometry, Parameters const &parameters)
+  : frame(geometry)
+  , velocity(parameters.velocity) {
+    auto const &[axis, side, v, opacity, width, area, W] = parameters;
     // Transform the face covector (−s,n) from the Eulerian to the fluid triad.
     // Its contraction with a unit-energy comoving ray is b + a * mu.
     double const scale = std::sqrt(frame.inverse[axis][axis]);
@@ -453,10 +469,8 @@ HybridStep advanceHybrid(std::span<Packet const> census, double J, HybridLayer c
     nonnegative(layer.emittingWidth);
     layer.stream.validate();
     int const axis = layer.axis;
-    auto interface = [&](Frame const &frame) {
-        return HybridFace(frame, axis, layer.side, layer.velocity, layer.opacity,
-            layer.width, layer.area);
-    };
+    HybridFace::Parameters const parameters(axis, layer.side, layer.velocity, layer.opacity,
+        layer.width, layer.area);
     auto uniform = [&]() {
         // Exactly representable interior samples independent of STL distributions.
         return (static_cast<double>(rng() >> 12) + .5) * 0x1p-52;
@@ -471,7 +485,7 @@ HybridStep advanceHybrid(std::span<Packet const> census, double J, HybridLayer c
     result.J = J;
     double const birth = dt * uniform();
     Frame const faceFrame = metric(time + birth, layer.face);
-    HybridFace const face = interface(faceFrame);
+    HybridFace const face(faceFrame, parameters);
     Packet emitted{layer.face, {}};
     double const radial = uniform(), azimuth = uniform();
     Force const recoil = face.release(result.J, emitted, dt, radial, azimuth);
@@ -498,7 +512,12 @@ HybridStep advanceHybrid(std::span<Packet const> census, double J, HybridLayer c
             Packet const initial = p;
             auto advance = [&](double h, double scattering) {
                 p = initial;
+                // stream was validated once above and uniform() draws strictly inside (0,1).
+#ifndef NDEBUG
                 return advancePacket(p, metric, now, h, layer.stream.velocity,
+#else
+                return advanceSegment(p, metric, now, h, layer.stream.velocity,
+#endif
                     layer.stream.absorption, scattering, depth, u, w);
             };
             PacketStep step = advance(remaining, layer.stream.scattering);
@@ -536,7 +555,7 @@ HybridStep advanceHybrid(std::span<Packet const> census, double J, HybridLayer c
             if (enters) {
                 Frame const frame = metric(time + elapsed, p.position);
                 double const r = uniform(), phi = uniform();
-                Force const gain = interface(frame).admit(result.J, p, r, phi);
+                Force const gain = HybridFace(frame, parameters).admit(result.J, p, r, phi);
                 ++result.admissions;
                 if (deposit) {
                     deposit(time + elapsed, p.position, gain);

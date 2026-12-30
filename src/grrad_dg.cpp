@@ -5,6 +5,7 @@
 
 #include "grrad_dg.hpp"
 #include "grrad_spectrum.hpp"
+#include "grrad_validated.hpp"
 
 namespace grrad {
 
@@ -126,9 +127,7 @@ double Nodal::rhs(std::span<fo_ccz4::State const> geometry, std::span<double con
             inverseStep += orders[d] * orders[d] * speed[d] / width[d];
         }
     }
-    for (std::size_t i = 0; i < points; ++i) {
-        Frame const frame(geometry[geometry.size() == 1 ? 0 : i]);
-        Material const mat = matter.empty() ? Material{} : matter[matter.size() == 1 ? 0 : i];
+    detail::forEachPoint(points, geometry, matter, [&](std::size_t i, Frame const &frame, Material const &mat) {
         if (!groups.empty() && (mat.absorption != 0 || mat.scattering != 0)) {
             throw std::invalid_argument("Use spectrumRate at each multigroup DG node");
         }
@@ -138,7 +137,7 @@ double Nodal::rhs(std::span<fo_ccz4::State const> geometry, std::span<double con
                 return spectral ? std::span<double>(buffer).subspan(b * nf, nf) : std::span<double>{};
             };
             State recoil{};
-            auto const m = tr.evaluate(frame, u.subspan(offset, nf), local, flux, mat, &recoil,
+            auto const m = tr.evaluateValidated(frame, u.subspan(offset, nf), local, flux, mat, &recoil,
                 part(blue), part(red));
             if (!gasGain.empty()) {
                 for (int k = 0; k < 4; ++k) {
@@ -201,7 +200,7 @@ double Nodal::rhs(std::span<fo_ccz4::State const> geometry, std::span<double con
         }
         if (spectral) {
             std::ranges::fill(transfer, 0);
-            redshift(groups, blue, red, transfer);
+            detail::redshiftValidated(groups, blue, red, transfer);
             for (std::size_t b = 0; b < bands; ++b) {
                 tr.pack(frame, std::span<double const>(transfer).subspan(b * nf, nf), local);
                 for (std::size_t k = 0; k < nf; ++k) {
@@ -209,7 +208,7 @@ double Nodal::rhs(std::span<fo_ccz4::State const> geometry, std::span<double con
                 }
             }
         }
-    }
+    });
     return inverseStep == 0 ? std::numeric_limits<double>::infinity() : 1 / inverseStep;
 }
 

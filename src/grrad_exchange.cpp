@@ -4,6 +4,7 @@
 #include <stdexcept>
 
 #include "grrad.hpp"
+#include "grrad_validated.hpp"
 
 namespace grrad {
 namespace {
@@ -44,19 +45,25 @@ State solve(Matrix a, State b) {
     return b;
 }
 
+void validateExchange(Opacity const &opacity, double dt) {
+    if (!(dt >= 0 && std::isfinite(dt))) {
+        throw std::invalid_argument("Invalid GR radiation exchange timestep");
+    }
+    detail::validateOpacity(opacity.absorption, opacity.scattering);
+}
+
 // Eliminate the gas unknowns by conservation. Solve in an orthonormal
 // frame so all four rows have the same units, including on skew grids.
 template <class Point, class Gas>
 int exchangeStep(fo_ccz4::State const &g, State &u, Gas &gas, Opacity const &opacity, double dt) {
     Frame const frame(g);
     auto const initial = frame.m1(u);
-    if (!(dt >= 0 && std::isfinite(dt))) {
-        throw std::invalid_argument("Invalid GR radiation exchange timestep");
-    }
     auto const material = [&](Gas const &trial) {
         Point const point(g, trial, opacity.gamma);
         auto const &v = point.primitive;
-        return opacity.at(frame, {v.rho, v.velocity, v.pressure});
+        auto const m = detail::thermalMaterial(opacity, frame, {v.rho, v.velocity, v.pressure});
+        detail::validateThermal(m);
+        return m;
     };
     auto const matter = material(gas);
     double const h = dt * frame.adm.lapse;
@@ -78,7 +85,7 @@ int exchangeStep(fo_ccz4::State const &g, State &u, Gas &gas, Opacity const &opa
     auto const residual = [&](State const &x, State &r) {
         try {
             auto const m = m1(x[0], {x[1], x[2], x[3]});
-            Force const f = interaction(m, material(remaining(packed(x))));
+            Force const f = detail::interactionValidated(m, material(remaining(packed(x))));
             r[0] = x[0] - old[0] - h * f.energy;
             for (int i = 0; i < 3; ++i) {
                 r[i + 1] = x[i + 1] - old[i + 1] - h * f.momentum[i];
@@ -155,23 +162,36 @@ int exchangeStep(fo_ccz4::State const &g, State &u, Gas &gas, Opacity const &opa
 
 } // namespace
 
-Material Opacity::at(Frame const &frame, valencia::Primitive const &gas) const {
-    if (!(gas.rho > 0 && gas.pressure > 0 && gamma > 1 && gamma <= 2)) {
+Material detail::thermalMaterial(Opacity const &opacity, Frame const &frame,
+    valencia::Primitive const &gas) {
+    if (!(gas.rho > 0 && gas.pressure > 0 && opacity.gamma > 1 && opacity.gamma <= 2)) {
         throw std::domain_error("GR thermal exchange requires a physical gamma-law gas");
     }
     double const t = gas.pressure / gas.rho;
-    Material m{frame.toLocal(gas.velocity), absorption, scattering, radiationConstant * t * t * t * t};
+    return {frame.toLocal(gas.velocity), opacity.absorption, opacity.scattering,
+        opacity.radiationConstant * t * t * t * t};
+}
+
+Material Opacity::at(Frame const &frame, valencia::Primitive const &gas) const {
+    auto const m = detail::thermalMaterial(*this, frame, gas);
     m.validate();
     return m;
 }
 
 int exchange(fo_ccz4::State const &g, State &u, valencia::Conserved &gas,
     Opacity const &opacity, double dt) {
+    validateExchange(opacity, dt);
+    return detail::exchangeValidated(g, u, gas, opacity, dt);
+}
+
+int detail::exchangeValidated(fo_ccz4::State const &g, State &u, valencia::Conserved &gas,
+    Opacity const &opacity, double dt) {
     return exchangeStep<valencia::Point>(g, u, gas, opacity, dt);
 }
 
 int exchange(fo_ccz4::State const &g, State &u, grmhd::Conserved &gas,
     Opacity const &opacity, double dt) {
+    validateExchange(opacity, dt);
     return exchangeStep<grmhd::Point>(g, u, gas, opacity, dt);
 }
 

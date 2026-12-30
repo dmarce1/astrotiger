@@ -131,7 +131,7 @@ void occupiedSlot() {
         problems::runFldOwners(request);
     } catch (std::exception const &e) {
         std::string const why = e.what();
-        refused = why == "Another gray FLD run is active" || why == "Another owner rejected gray FLD setup";
+        refused = why == "Another FLD run is active" || why == "Another owner rejected FLD setup";
     }
     hold(false);
     require(refused, "failed to reject occupied gray owner");

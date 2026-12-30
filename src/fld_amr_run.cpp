@@ -98,12 +98,13 @@ namespace {
         }
 
         void couple(std::span<double> values, double dt) {
+            radiation::MultigroupStep const step(rho, mu, gammaGas, dt, ratio);
             for (std::size_t i = 0; i < values.size(); i += groups + 1) {
                 for (std::size_t g = 0; g < groups; ++g) {
                     state[g] = {values[i + g], 0, 0, 0};
                 }
                 Exchange::Gas material{0, 0, 0, values[i + groups]};
-                exchange->solve(state, material, rho, mu, gammaGas, dt, ratio);
+                exchange->solve(state, material, step);
                 values[i + groups] = material[3];
                 for (std::size_t g = 0; g < groups; ++g) {
                     values[i + g] = state[g][0];

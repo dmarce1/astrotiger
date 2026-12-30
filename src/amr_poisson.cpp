@@ -25,7 +25,7 @@
 
 #include <hpx/collectives/channel_communicator.hpp>
 #include <hpx/collectives/create_communicator.hpp>
-#include <hpx/serialization/vector.hpp>
+#include <hpx/serialization/serialize_buffer.hpp>
 
 #include "amr_apex.hpp"
 #include "amr_collectives.hpp"
@@ -411,8 +411,9 @@ struct PeriodicPoisson::Impl {
         };
         Faces faces;
         if (active > 1) {
-            auto const pack = [&](int i, Packet &packet) {
-                rows(i, [&](int, int, double v) { packet.push_back(v); });
+            auto const pack = [&](int i, Write packet) {
+                size_t p = 0;
+                rows(i, [&](int, int, double v) { packet[p++] = v; });
             };
             faces = exchangeFaces<false>(fine, face, pack, [] {});
         }
@@ -702,7 +703,7 @@ struct PeriodicPoisson::Impl {
     }
 
     // Choose routes once on the console, reusing the cutoff vote. Every
-    // locality, including empty owners, must use the same channel sequence.
+    // locality, including empty owners, must agree on the schedule.
     template <bool isolated>
     void configure() {
         std::array<double, 4> control{};
