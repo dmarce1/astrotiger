@@ -2,7 +2,6 @@
 #include <array>
 #include <cstddef>
 #include <exception>
-#include <memory>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -20,6 +19,7 @@
 #include <hpx/serialization/vector.hpp>
 
 #include "amr_apex.hpp"
+#include "amr_collective_sequence.hpp"
 #include "amr_collectives.hpp"
 #include "amr_console.hpp"
 #include "amr_profile.hpp"
@@ -52,19 +52,7 @@ struct Collectives {
 };
 
 Collectives &collectives() {
-    // The driver reuses the communicators and positive sequence numbers
-    // across simulations. Release both while the HPX runtime is still alive.
-    static Collectives *active = nullptr;
-    if (!active) {
-        auto state = std::make_unique<Collectives>();
-        auto *const ptr = state.get();
-        hpx::register_pre_shutdown_function([owner = std::move(state)]() mutable {
-            active = nullptr;
-            owner.reset();
-        });
-        active = ptr;
-    }
-    return *active;
+    return driverCollective<Collectives>();
 }
 
 }    // namespace
@@ -76,9 +64,6 @@ struct ComponentMaximum {
         }
         return a;
     }
-
-    template <typename Archive>
-    void serialize(Archive &, unsigned) {}
 };
 
 template <class T, class Work>
