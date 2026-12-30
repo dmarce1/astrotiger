@@ -15,6 +15,7 @@
 
 #include "amr_volume_m1_run.hpp"
 #include "amr_volume_optical_run.hpp"
+#include "amr_volume_shell_run.hpp"
 #include "amr_volume_sphere_run.hpp"
 #include "euler_state.hpp"
 #include "m2_transport.hpp"
@@ -520,6 +521,69 @@ void runP2(Run const &run, std::string_view name, int rank) {
 }
 
 template <class U>
+void adaptiveShell(Run const &run, std::string_view name) {
+    auto const &options = getOptions();
+    auto const &a = options.amr;
+    if (run.order != 1 || run.integrator != "rk" || !run.restart.empty() || !options.run.mode.empty() ||
+        (a.layout != "patch" && a.layout != "octree") || a.levels != 1 || a.ratio != 2 ||
+        a.regridInterval || a.batchCycles || a.subcycle || a.regridByFineStep ||
+        a.partition != AmrPartition::level || (!a.distributed && amr::distributed::sites() > 1))
+        throw std::invalid_argument("Expected fixed Cartesian shell FV1 AMR with one 2:1 level");
+
+    double const ratio = options.radiation.clightRsla;
+    shell::Job const job{run.width, a.blockSize, a.layout == "octree", name == "dusty_shell",
+        a.threshold, ratio, run.finalTime, run.output ? run.outputEvery : 0,
+        run.output && run.movieSlice, run.output && !run.movieSlice};
+    long long steps = 0;
+    auto const summary = shell::launch<U>(job, [&](shell::Rows<U> const &rows, Setup const &p,
+                                               long long step, double time, bool final) {
+        int const n = run.width;
+        Box const box({n, n, n}, {p.length, p.length, p.length});
+        snapshot(run, box, rows, step, time, p.energyUnit, final);
+        if (!final) return;
+
+        auto const &b = rows.budget;
+        auto const initial = b[shell::initialEnergy];
+        long double net = b[shell::emission] + b[shell::floorHeat];
+        long double change = b[shell::floorMass];
+        for (int side = 0; side < 6; ++side) {
+            int const at = shell::boundary + 3 * side;
+            net += b[at] + b[at + 1];
+            change += b[at + 2];
+        }
+        typename shell::Rows<U>::GasRows const gas{rows};
+        long double mass = 0, material = 0;
+        for (int i = 0; i < box.size(); ++i) {
+            auto const g = gas[i];
+            mass += g[3];
+            material += g[4];
+        }
+        auto const initialMass = b[shell::initialMass];
+        if (!(std::abs(mass - initialMass - change) < 1.e-10L * std::max(mass, initialMass)))
+            throw std::runtime_error("Cartesian shell mass budget failed");
+        finish(run, box, rows, step, initial, net, ratio, {p.origin, p.origin, p.origin}, &p, gas);
+
+        long double const dx = box.h[0] / p.lengthUnit;
+        long double const volume = dx * dx * dx;
+        auto const energy = [&](long double x) { return double(x * volume / p.energyUnit); };
+        auto const matter = [&](long double x) { return double(x * volume / p.densityUnit); };
+        std::printf("initial_integral=%.17g material_integral=%.17g initial_mass=%.17g mass_integral=%.17g "
+                    "source_integral=%.17g floor_mass=%.17g floor_energy=%.17g",
+            energy(initial), energy(material), matter(initialMass), matter(mass), energy(b[shell::emission]),
+            matter(b[shell::floorMass]), energy(b[shell::floorHeat]));
+        constexpr char const *sides[] = {"xlo", "xhi", "ylo", "yhi", "zlo", "zhi"};
+        for (int side = 0; side < 6; ++side) {
+            int const at = shell::boundary + 3 * side;
+            std::printf(" gas_%s=%.17g radiation_%s=%.17g mass_%s=%.17g", sides[side], energy(b[at]),
+                sides[side], energy(b[at + 1]), sides[side], matter(b[at + 2]));
+        }
+        std::putchar('\n');
+        steps = step;
+    });
+    summary.print(steps, adaptive_m1::momentOrder<U>);
+}
+
+template <class U>
 void adaptiveOptical(Run const& run, std::string_view name) {
     auto const& options = getOptions();
     auto const& a = options.amr;
@@ -709,6 +773,12 @@ void adaptiveMoments(Run const& run, std::string_view name) {
 void runVolumeRadiation(Run const& run) {
     auto const name = run.name.substr(0, run.name.size() - 6);
     if (getOptions().amr.levels > 0 || getOptions().amr.layout == "octree") {
+        if (name == "dusty_shell" || name == "radiating_blast") {
+            if (run.name.ends_with("_m1")) return volume::adaptiveShell<volume::M1>(run, name);
+            if (run.name.ends_with("_m2")) return volume::adaptiveShell<volume::M2>(run, name);
+            if (run.name.ends_with("_m3")) return volume::adaptiveShell<volume::M3>(run, name);
+            throw std::invalid_argument("Unsupported adaptive Cartesian shell order");
+        }
         if (name == "crossing_beams" || name == "single_shadow" || name == "double_shadow") {
             if (run.name.ends_with("_m1")) return volume::adaptiveOptical<volume::M1>(run, name);
             if (run.name.ends_with("_m2")) return volume::adaptiveOptical<volume::M2>(run, name);
