@@ -235,6 +235,37 @@ class Coverage(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     coverage.check_hydro_budget({**state, "gas_left": 1, "gas_right": 1}, 6, 7, 2, boundary=name)
 
+    def test_volume_optics(self):
+        self.assertEqual(len(coverage.VOLUME_OPTICS), 11)
+        self.assertNotIn("single_shadow_3d_m4", self.cases)
+        for name in coverage.VOLUME_OPTICS:
+            self.assertEqual(self.cases[name], ["rad", 10, .5])
+            flags = coverage.options(name, *self.cases[name])
+            for option in ("grid.order=1", "amr.blockSize=2", "radiation.clightRsla=1", "output.interval=1"):
+                self.assertIn("--" + option, flags)
+        state = dict(initial_integral=0., radiation_integral=.5, c_over_chat=2, energy_residual=0,
+                     boundary_xlo=1.5, boundary_xhi=-.1, boundary_ylo=0., boundary_yhi=0.,
+                     absorbed_integral=.4, underflow_integral=0.)
+        coverage.check_light_budget(state, .5, False)
+        for field in state:
+            with self.assertRaises(ValueError):
+                coverage.check_light_budget({**state, field: math.nan}, .5, False)
+        for change in (dict(c_over_chat=1), dict(initial_integral=1.), dict(boundary_xhi=.1),
+                       dict(boundary_xlo=1., absorbed_integral=-.1)):
+            with self.assertRaises(ValueError):
+                coverage.check_light_budget({**state, **change}, .5, False)
+        with self.assertRaises(ValueError):
+            coverage.check_light_budget(state, .5, True)
+        crossing = dict(state, boundary_xlo=0., boundary_xhi=0., boundary_ylo=1., absorbed_integral=0.)
+        coverage.check_light_budget(crossing, .5, True)
+        pair = dict(state, boundary_xlo=1., boundary_ylo=.25, boundary_yhi=.25)
+        coverage.check_light_budget(pair, .5, False, pair=True)
+        with self.assertRaises(ValueError):
+            coverage.check_light_budget(pair, .5, False)
+        for side in ("boundary_ylo", "boundary_yhi"):
+            with self.assertRaises(ValueError):
+                coverage.check_light_budget({**pair, side: 0., "boundary_xlo": 1.25}, .5, False, pair=True)
+
     def test_plane_optics(self):
         self.assertEqual(len(coverage.PLANE_OPTICS), 16)
         for name in coverage.PLANE_OPTICS:

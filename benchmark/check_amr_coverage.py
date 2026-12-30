@@ -73,6 +73,9 @@ EQUILIBRIUM_VOLUME = tuple(f"equilibrium_sphere_3d_m{n}" for n in (1, 2, 3))
 LINE_VOLUME = tuple(f"line_source_3d_m{n}" for n in (1, 2, 3))
 POINT_VOLUME = tuple(f"point_source_3d_m{n}" for n in (1, 2, 3, 4))
 OPTICAL_VOLUME = POINT_VOLUME + LINE_VOLUME
+VOLUME_OPTICS = tuple(f"{name}_3d_m{degree}" for name, limit in
+                      (("crossing_beams", 4), ("single_shadow", 3), ("double_shadow", 4))
+                      for degree in range(1, limit + 1))
 PLANE_OPTICS = tuple(f"{name}_m{degree}" for name in
                      ("line_source", "crossing_beams", "single_shadow", "double_shadow") for degree in range(1, 5))
 BOUNDARY_GAS = ("pressure_tube", "subcritical_shock", "supercritical_shock")
@@ -120,6 +123,8 @@ def options(problem, family, width, threshold=0.08):
         stop = ".055"
     if problem in ENSMAN:
         stop = "200"
+    if problem in VOLUME_OPTICS:
+        stop = ".04"
     if problem in PLANE_OPTICS:
         # For W20 shadows the B2 Morton cut lies entirely on same-level
         # faces with two owners. B4 puts illuminated coarse/fine faces on it.
@@ -162,6 +167,8 @@ def options(problem, family, width, threshold=0.08):
               "--amr.layout=octree", f"--amr.blockSize={block}", f"--amr.threshold={threshold}"]
     if problem in BOUNDARY_SLAB or problem in BOUNDARY_VOLUME or problem in BLAST_SLAB or problem in THERMAL_VOLUME:
         result.append("--radiation.clightRsla=1")
+    if problem in VOLUME_OPTICS:
+        result += ["--grid.order=1", "--radiation.clightRsla=1", "--output.interval=1"]
     if problem in PLANE_OPTICS:
         result += ["--grid.order=1", "--radiation.clightRsla=1"]
     if problem in SLAB_MOMENTS and problem != SLAB_P1:
@@ -210,7 +217,7 @@ def read_manifest():
     dedicated = manifest["dedicated"]
     if (manifest["schema"] != 1 or len(cases) != 40 + len(BLAST_SLAB) + len(BOUNDARY_SLAB) + len(WAVE_SLAB) + len(PULSE_SLAB) + len(WALL_SLAB) + len(GRAY_SLAB) + len(PULSES) + len(MONOPOLES) +
             len(DG_VOLUMES) + len(ADVECTED) + len(VOLUME_TUBES) + len(VOLUME_MOMENTS) + len(PHYSICAL) +
-            len(MHD_TUBES) + len(PLANE_OPTICS) or
+            len(MHD_TUBES) + len(PLANE_OPTICS) + len(VOLUME_OPTICS) or
             set(cases) & dedicated.keys() or
             (cases.keys() | dedicated.keys()) & pilots.keys()):
         raise ValueError("expected distinct baseline controls, dedicated suites and pilots")
@@ -1847,6 +1854,107 @@ def compare_plane_optics(args, root, name, width, threshold):
                 diagnostics=state, serial=serial)
 
 
+def check_light_budget(state, energy, crossing, pair=False):
+    xl, xh, yl, yh, absorbed, lost = (float(state[k]) for k in
+        ("boundary_xlo", "boundary_xhi", "boundary_ylo", "boundary_yhi",
+         "absorbed_integral", "underflow_integral"))
+    # The four signed boundary fluxes already include the reduced-light factor.
+    expected = math.fsum((xl, xh, yl, yh, -absorbed, -lost))
+    ratio = float(state["c_over_chat"])
+    if (not all(math.isfinite(float(x)) for x in state.values()) or ratio < 1 or
+            float(state["initial_integral"]) != 0 or energy <= 0 or
+            min(absorbed, lost) < 0 or xh > 0 or
+            (crossing and (xl or xh or absorbed or yl <= 0 or yh > 0)) or
+            (not crossing and xl <= 0) or
+            # At this early time the paired beams enter at both y faces.
+            (pair and min(yl, yh) <= 0) or
+            (not (pair or crossing) and (yl or yh)) or
+            not math.isclose(energy, float(state["radiation_integral"]), rel_tol=1.e-9) or
+            not math.isclose(energy * ratio, expected, rel_tol=1.e-10) or
+            abs(float(state["energy_residual"])) >= 1.e-8):
+        raise ValueError("invalid Cartesian beam or shadow energy budget")
+
+
+def light_profile(rows, shape, crossing, degree):
+    columns = ["x", "y", "z", "E", "Hx", "Hy", "Hz"]
+    if degree >= 2:
+        columns += "Pxx Pxy Pxz Pyy Pyz".split()
+    if degree >= 3:
+        columns += "Qxxx Qxxy Qxxz Qxyy Qxyz Qyyy Qyyz".split()
+    if degree == 4:
+        columns += "Rxxxx Rxxxy Rxxxz Rxxyy Rxxyz Rxyyy Rxyyz Ryyyy Ryyyz".split()
+    if rows.fieldnames != columns:
+        raise ValueError("wrong Cartesian optical columns")
+    nx, ny, nz = shape
+    length = (1., 4., 1.) if crossing else (1., .6, .6)
+    spacing = tuple(a / n for a, n in zip(length, shape))
+    origin = (0., 0., 0.) if crossing else (-.5, -.3, -.3)
+    count = energy = 0
+    for row in rows:
+        if None in row or not all(v is not None and math.isfinite(float(v)) for v in row.values()):
+            raise ValueError("invalid Cartesian optical cell")
+        indices = count % nx, count // nx % ny, count // (nx * ny)
+        for axis, i, x0, h in zip("xyz", indices, origin, spacing):
+            if float(row[axis]) != x0 + (i + .5) * h:
+                raise ValueError("misaligned Cartesian optical profile")
+        e = float(row["E"])
+        if e < 0 or math.hypot(*(float(row["H" + k]) for k in "xyz")) > (1 + 1.e-10) * e:
+            raise ValueError("invalid Cartesian optical flux")
+        energy += e
+        count += 1
+    if count != nx * ny * nz:
+        raise ValueError("incomplete Cartesian optical output")
+    return energy * math.prod(spacing)
+
+
+def compare_volume_optics(args, root, name, width, threshold):
+    crossing = name.startswith("crossing_beams")
+    m = (3 * width + 2) // 5
+    shape = (width, 4 * width, width) if crossing else (width, m, m)
+    # Two illuminated 2x2x2 tiles in crossing beams, or one axial
+    # strip through the centre of the cloud in the shadow controls.
+    tagged = 16 if crossing else width * 4
+    degree = int(name[-1])
+    flags = options(name, "rad", width, threshold)
+    for distributed in (False, True):
+        folder = root / ("two" if distributed else "one")
+        folder.mkdir()
+        output = patches.run([*patches.command(args, distributed), *flags], folder)
+        setup, state = fields(output, "problem="), fields(output, "nx=")
+        state.update(fields(output, "initial_integral="))
+        report = fields(output, f"volume_m{degree} ")
+        steps = int(state["steps"])
+        if (setup["problem"] != name or setup["order"] != "1" or float(setup["final_time"]) != .04 or
+                report["backend"] != "cpu" or int(report["sites"]) != distributed + 1 or
+                steps != 3 or int(report["steps"]) != steps or float(state["c_over_chat"]) != 1 or
+                tuple(int(state["n" + k]) for k in "xyz") != shape or
+                int(report["cells"]) != math.prod(shape) + 7 * tagged or int(report["fine_cells"]) != 8 * tagged):
+            raise ValueError("wrong Cartesian optical geometry or controls")
+        counters = ("remote_faces", "remote_mixed", "active_mixed",
+                    "halo_bytes", "halo_packets", "report_bytes", "report_packets")
+        if not distributed:
+            if any(int(report[k]) for k in counters):
+                raise ValueError("expected one Cartesian optical owner")
+            serial = state
+        elif (min(int(report[k]) for k in counters) <= 0 or int(report["remote_mixed"]) > int(report["remote_faces"])
+              or int(report["active_mixed"]) > steps * int(report["remote_mixed"]) or
+              int(report["halo_packets"]) != 2 * steps or
+              int(report["halo_bytes"]) % (8 * (4, 6, 10, 15)[degree - 1])):
+            raise ValueError("missing Cartesian optical flux exchange")
+    expected = {name + ".csv"} | {f"{name}.{s}.slices.csv" for s in range(steps + 1)}
+    if (any({p.name for p in (root / site).iterdir()} != expected for site in ("one", "two")) or
+            any(not filecmp.cmp(root / "one" / f, root / "two" / f, shallow=False) for f in expected)):
+        raise ValueError("different Cartesian optical fields or slices")
+    with (folder / (name + ".csv")).open(newline="") as stream:
+        energy = light_profile(csv.DictReader(stream), shape, crossing, degree)
+    for ledger in (serial, state):
+        check_light_budget(ledger, energy, crossing, name.startswith("double_shadow"))
+    for key in ("radiation_integral", "max_abs_Hz", "max_z_energy_jump"):
+        if serial[key] != state[key]:
+            raise ValueError("Cartesian optical field diagnostic changed with placement")
+    return dict(comparison="exact optical volume and slices", traffic=report, diagnostics=state, serial=serial)
+
+
 def compare_volume_moments(args, root, name, width, *threshold):
     flags = options(name, "rad", width, *threshold)
     hydro = name in HYDRO_VOLUME
@@ -2266,8 +2374,8 @@ def rejection(args, root, name, distributed, reason=""):
     if not distributed:
         command.append("--amr.distributed=true")
     width = 64 if (name in PULSES and name != CUBE_P1) or name in (*STATIONARY, *GRAY_SLAB, "leblanc") else 8
-    if name in PLANE_OPTICS:
-        width = 20
+    if name in PLANE_OPTICS or name in VOLUME_OPTICS:
+        width = 20 if name in PLANE_OPTICS else 10
     command.extend([f"--run.problem={name}", "--amr.levels=1", "--output.enabled=false",
                     f"--grid.cellsPerAxis={width}", "--run.finalTime=.00001"])
     message = "Distributed AMR requires a patch problem and at least two HPX localities"
@@ -2280,8 +2388,8 @@ def rejection(args, root, name, distributed, reason=""):
         if name in TUBES:
             command.append("--hydro.gamma=1.4")
         message = f"{name} AMR requires --amr.subcycle=false"
-    elif name in PULSES or name in SLAB_MOMENTS or name in MONOPOLES or name in VOLUME_MOMENTS or name in PLANE_OPTICS:
-        if name in MONOPOLES or name in SLAB_MOMENTS or name == CUBE_P1 or name in VOLUME_MOMENTS or name in PLANE_OPTICS:
+    elif name in PULSES or name in SLAB_MOMENTS or name in MONOPOLES or name in VOLUME_MOMENTS or name in PLANE_OPTICS or name in VOLUME_OPTICS:
+        if name in MONOPOLES or name in SLAB_MOMENTS or name == CUBE_P1 or name in VOLUME_MOMENTS or name in PLANE_OPTICS or name in VOLUME_OPTICS:
             command.extend(["--amr.subcycle=false", "--amr.regridInterval=0"])
         command.extend(["--amr.layout=octree", "--amr.blockSize=2", "--grid.order=3"])
         message = f"{name} AMR requires grid.order=1"
@@ -2369,8 +2477,8 @@ def main():
             rejection(args, root, "sod", False)
             for reason, names in (("subcycled", ("noh_wall", "noh_corner", "leblanc", *TUBES, *ACOUSTIC, ROTOR, *VOLUME_TUBES, *PHYSICAL)),
                                   ("hlld", (ROTOR,)),
-                                  ("order-3", (*PLANE_OPTICS, *PULSES, *BLAST_SLAB, *BOUNDARY_SLAB, *WAVE_SLAB, *PULSE_SLAB, *GRAY_SLAB, *WALL_SLAB, *MONOPOLES, *VOLUME_MOMENTS)), ("order-1", (*DG_VOLUMES, *ADVECTED)),
-                                  ("checkpoint", (*PLANE_OPTICS, *BLAST_SLAB, *BOUNDARY_SLAB, *WAVE_SLAB, *PULSE_SLAB, *ENSMAN, *THERMAL_VOLUME, *EQUILIBRIUM_VOLUME, *OPTICAL_VOLUME, *HYDRO_VOLUME)), ("missing-gamma", ADVECTED),
+                                  ("order-3", (*VOLUME_OPTICS, *PLANE_OPTICS, *PULSES, *BLAST_SLAB, *BOUNDARY_SLAB, *WAVE_SLAB, *PULSE_SLAB, *GRAY_SLAB, *WALL_SLAB, *MONOPOLES, *VOLUME_MOMENTS)), ("order-1", (*DG_VOLUMES, *ADVECTED)),
+                                  ("checkpoint", (*VOLUME_OPTICS, *PLANE_OPTICS, *BLAST_SLAB, *BOUNDARY_SLAB, *WAVE_SLAB, *PULSE_SLAB, *ENSMAN, *THERMAL_VOLUME, *EQUILIBRIUM_VOLUME, *OPTICAL_VOLUME, *HYDRO_VOLUME)), ("missing-gamma", ADVECTED),
                                   ("order-2", ("radiation_hydro_3d", *VOLUME_TUBES, *PHYSICAL, *MHD_TUBES)), ("", pilots)):
                 for name in names:
                     rejection(args, root, name, True, reason)
@@ -2404,6 +2512,8 @@ def main():
                     report = compare_pn(args, Path(root), name, *params)
                 elif name in PLANE_OPTICS:
                     report = compare_plane_optics(args, Path(root), name, *params)
+                elif name in VOLUME_OPTICS:
+                    report = compare_volume_optics(args, Path(root), name, *params)
                 elif name in VOLUME_MOMENTS:
                     report = compare_volume_moments(args, Path(root), name, *params)
                 elif family == "mhd_tube":
