@@ -21,6 +21,7 @@
 #include <hpx/serialization/array.hpp>
 
 #include "amr_collectives.hpp"
+#include "amr_console.hpp"
 #include "packet_owners_checkpoint.hpp"
 #include "packet_owners_thermal.hpp"
 #include "pending_output.hpp"
@@ -90,16 +91,11 @@ void account(Buffer const &data, std::size_t &bytes, std::size_t &buffers) {
 // Only metadata is replicated. Keep HPX transfers and packet indices
 // lossless on the project's double-valued AMR exchange channel.
 Buffer share(Buffer data, Traffic &stats) {
-    if (d::sites() == 1) return data;
-    Buffers send(d::sites());
-    if (!d::rank()) {
-        for (std::size_t p = 1; p < send.size(); ++p) {
-            send[p] = data;
-            account(data, stats.metadataBytes, stats.metadataBuffers);
-        }
+    if (!d::rank() && !data.empty()) {
+        stats.metadataBytes += (d::sites() - 1) * data.size() * sizeof(double);
+        stats.metadataBuffers += d::sites() - 1;
     }
-    auto incoming = d::exchange(std::move(send));
-    return d::rank() ? std::move(incoming[0]) : std::move(data);
+    return d::broadcastRows(std::move(data));
 }
 
 std::uint64_t integer(double x, std::uint64_t max = UINT32_MAX) {
@@ -168,12 +164,11 @@ PacketPatch::Injection injection(double const *row) {
 Header totals(Config const &config, PacketClock clock, std::size_t cells,
     PacketPatch::Result const &state, Traffic &stats,
     std::size_t residentLimit = std::numeric_limits<std::size_t>::max()) {
-    Buffers send(d::sites());
-    send[0] = {double(state.census.size()), hi(state.tally.crossings), lo(state.tally.crossings),
+    Buffer send{double(state.census.size()), hi(state.tally.crossings), lo(state.tally.crossings),
         state.tally.escaped.value()};
     // Piggyback nonzero owner totals on the existing acceptance vote.
-    if (state.injected != PacketPatch::Injection{}) appendInjection(send[0], state.injected);
-    auto parts = d::exchange(std::move(send));
+    if (state.injected != PacketPatch::Injection{}) appendInjection(send, state.injected);
+    auto parts = d::gatherRows(std::move(send));
     Header h{clock, cells};
     // Combine owner admission with the existing global ledger vote.
     together([&] {
@@ -383,17 +378,20 @@ void note(Traffic &stats, std::size_t count) {
 template <bool saving>
 void cells(Stream &file, std::span<unsigned const> owners, auto &data, Traffic &stats,
     Config const &config, std::span<Conserved> gas = {}) {
+    auto const me = d::rank();
     std::size_t local = 0;
     for (std::size_t start = 0; start < owners.size(); start += block) {
         auto const range = owners.subspan(start, std::min(block, owners.size() - start));
         bool const remote = std::ranges::any_of(range, [](auto p) { return p != 0; });
-        Buffers buffers(d::sites());
+        Buffers buffers;
+        Buffer row;
         note(stats, range.size());
         if constexpr (saving) {
             for (auto p : range)
-                if (p == d::rank()) packCell(buffers[0], data, local++);
-            if (remote) buffers = d::exchange(std::move(buffers));
+                if (p == me) packCell(row, data, local++);
+            if (remote) buffers = d::gatherRows(std::move(row));
             console([&] {
+                if (!remote) buffers.emplace_back(std::move(row));
                 std::vector<std::size_t> offset(buffers.size());
                 for (auto p : range) {
                     auto const &part = buffers[p];
@@ -406,6 +404,7 @@ void cells(Stream &file, std::span<unsigned const> owners, auto &data, Traffic &
             });
         } else {
             console([&] {
+                buffers.resize(remote ? d::sites() : 1);
                 for (auto p : range) {
                     auto &part = buffers[p];
                     part.resize(part.size() + fields);
@@ -414,13 +413,13 @@ void cells(Stream &file, std::span<unsigned const> owners, auto &data, Traffic &
                 for (std::size_t p = 1; p < buffers.size(); ++p)
                     account(buffers[p], stats.fieldBytes, stats.fieldBuffers);
             });
-            if (remote) buffers = d::exchange(std::move(buffers));
+            if (remote) row = d::scatterRows(std::move(buffers));
+            else if (!me) row = std::move(buffers.front());
             together([&] {
-                auto const &part = buffers.front();
-                require(part.size() == std::size_t(std::ranges::count(range, d::rank())) * fields,
+                require(row.size() == std::size_t(std::ranges::count(range, me)) * fields,
                     "incomplete owner block");
-                for (std::size_t i = 0; i < part.size(); i += fields)
-                    unpackCell(part.data() + i, data, local++, config, gas);
+                for (std::size_t i = 0; i < row.size(); i += fields)
+                    unpackCell(row.data() + i, data, local++, config, gas);
             });
         }
     }
@@ -456,7 +455,6 @@ struct Merge {
         }
         return out;
     }
-    void serialize(auto &, unsigned) {}
 };
 
 void streamCensus(Stream *file, Data const &data, std::size_t count, Traffic &stats) {
@@ -491,12 +489,12 @@ void streamCensus(Stream *file, Data const &data, std::size_t count, Traffic &st
             while (at < local.size() && local[at].index <= prefix[n - 1]) ++at;
             continue;
         }
-        Buffers outgoing(d::sites());
+        Buffer outgoing;
         while (at < local.size() && local[at].index <= prefix[n - 1]) {
             auto const row = pack(local[at++]);
-            outgoing[0].insert(outgoing[0].end(), row.begin(), row.end());
+            outgoing.insert(outgoing.end(), row.begin(), row.end());
         }
-        auto incoming = d::exchange(std::move(outgoing));
+        auto incoming = d::gatherRows(std::move(outgoing));
         console([&] {
             std::array<double const *, block> rows{};
             for (std::size_t p = 0; p < incoming.size(); ++p) {
@@ -524,8 +522,9 @@ void readRays(Stream &file, PacketRestart &next, Header const &h) {
     double last = -1.;
     for (std::size_t start = 0; start < h.packets; start += block) {
         auto const count = std::min(block, h.packets - start);
-        Buffers outgoing(d::sites());
+        Buffers outgoing;
         console([&] {
+            outgoing.resize(d::sites());
             for (std::size_t i = 0; i < count; ++i) {
                 Row row;
                 file.read(row);
@@ -538,9 +537,8 @@ void readRays(Stream &file, PacketRestart &next, Header const &h) {
                 account(outgoing[p], stats.packetBytes, stats.packetBuffers);
             note(stats, count);
         });
-        auto incoming = d::exchange(std::move(outgoing));
+        auto const part = d::scatterRows(std::move(outgoing));
         together([&] {
-            auto const &part = incoming[0];
             require(part.size() % words == 0, "truncated history");
             for (std::size_t i = 0; i < part.size(); i += words)
                 next.data.state.census.push_back(unpack(part.data() + i));

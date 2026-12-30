@@ -32,12 +32,19 @@ public:
 
 // Defer even the first string allocation to the guarded sample submission.
 #define OCTOII_APEX_LABEL(name) []() -> std::string const & { \
-    static std::string const label{"octoII.amr." name ".us"}; \
+    static std::string const label{name}; \
     return label; \
 }
-#define OCTOII_APEX_PHASE(timer, name) ::amr::profiling::Phase timer{OCTOII_APEX_LABEL(name)}
-#define OCTOII_APEX_NEXT(timer, name) timer.next(OCTOII_APEX_LABEL(name))
+#define OCTOII_APEX_SCOPE(timer, name) \
+    ::amr::profiling::Phase timer{OCTOII_APEX_LABEL("octoII." name ".us")}
+#define OCTOII_APEX_PHASE(timer, name) OCTOII_APEX_SCOPE(timer, "amr." name)
+#define OCTOII_APEX_NEXT(timer, name) timer.next(OCTOII_APEX_LABEL("octoII.amr." name ".us"))
+#define OCTOII_APEX_IO(timer, writing, name) \
+    ::amr::profiling::Phase timer{OCTOII_APEX_LABEL( \
+        (writing) ? "octoII.io." name ".write.us" : "octoII.io." name ".read.us")}
 #else
+#define OCTOII_APEX_SCOPE(timer, name)
+#define OCTOII_APEX_IO(timer, writing, name)
 #define OCTOII_APEX_PHASE(timer, name)
 #define OCTOII_APEX_NEXT(timer, name)
 #endif

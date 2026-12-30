@@ -10,10 +10,9 @@
         bool const refresh = level.refresh;
         bool const sideSamples = isolated && !level.sides.empty();
         auto const extra = refresh ? plane / 2 + (sideSamples ? 4 * m : 0) : 0;
-        auto const pack = [&](int i, Packet &out) {
+        auto const pack = [&](int i, Write out) {
             // The second plane has opposite parity. Keep both half-planes
             // contiguous and preserve the color order on the wire.
-            out.resize(plane + extra);
             auto const fill = [&](int, int begin, int end) {
                 auto const *face = v.data() + level.at(i, begin, 0);
                 auto const *next = i ? face - plane : face + plane;
@@ -52,14 +51,14 @@
             return;
         if (refresh)
             for (int d = 0; d < 2; ++d)
-                if (!packets[d].empty())
-                    level.black[d].assign(packets[d].begin() + plane, packets[d].end());
+                if (packets[d].size())
+                    level.black[d].assign(packets[d].data() + plane, packets[d].data() + plane + extra);
 
         // Reconstruct black directly from packed red neighbors while
         // restoring each red value once. No row reads another row's
         // ghost writes. An isolated reflection uses the old black center.
         auto const reconstruct = [&](int d, int begin, int end) {
-            if (packets[d].empty())
+            if (!packets[d].size())
                 return;
             int const i = d ? size : -1;
             auto const *in = packets[d].data();

@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "amr_apex.hpp"
 #include "amr_collectives.hpp"
 #include "amr_launch.hpp"
 #include "amr_particle_ids.hpp"
@@ -228,6 +229,7 @@ public:
     // field work. The momentum already includes the old-field half-kick.
     void route(auto const &mesh, size_t me, double dt, std::span<double const> forces,
         Buffers &outgoing, Result &report) {
+        OCTOII_APEX_PHASE(routeTime, "particles.route");
         drifted_ = dt > 0;
         if (!drifted_) {
             for (size_t i = 0; i < local_.size(); ++i) {
@@ -284,6 +286,7 @@ public:
     }
 
     void receive(Buffers const &incoming) {
+        OCTOII_APEX_PHASE(receiveTime, "particles.receive");
         struct Arrival {
             Body body;
             Vector before;
@@ -321,6 +324,7 @@ public:
     // work to the old patch owner in the same exchange.
     void reduce(auto const &mesh, std::span<double const> g, std::span<double const> phi,
         std::span<double const> drift, Result &traffic, auto const &add) {
+        OCTOII_APEX_PHASE(reduceTime, "particles.reduce");
         auto const me = rank();
         Buffers out(sites());
         if (store_) {
@@ -531,6 +535,7 @@ public:
     // Retain corrected accelerations for the first kick of the next step.
     void finishKick(std::span<double> forces, gravity::KickCorrection const &correction,
         double kick, std::array<double, 4> &bounds) {
+        OCTOII_APEX_PHASE(kickTime, "particles.kick");
         if (forces.size() != 3 * local_.size()) {
             throw std::runtime_error("Incorrect distributed particle force count");
         }

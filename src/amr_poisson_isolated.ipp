@@ -42,11 +42,13 @@
             chain(wire, append);
         }
         if (count > 1) {
-            c::tag_arg const tag(++sequence);
+            // All participants receive before the subsequent residual vote.
+            c::tag_arg const tag(boundaryTag);
             if (me == last) {
+                Packet const moments(wire.data(), wire.size());
                 for (int peer = 0; peer < count; ++peer)
                     if (peer != me)
-                        outgoing.push_back(send(peer, wire, tag));
+                        outgoing.push_back(send(peer, moments, tag));
                 for (auto &sent : outgoing)
                     sent.get();
                 outgoing.clear();
@@ -54,7 +56,7 @@
                 auto data = receive(last, tag).get();
                 if (data.size() != wire.size())
                     throw std::runtime_error("Incorrect Poisson multipole size");
-                wire = std::move(data);
+                std::copy_n(data.data(), data.size(), wire.data());
             }
         }
         outside = Expansion::fillSlab(n, fine.x.first, fine.x.size(), degree, wire,

@@ -12,6 +12,7 @@
 #include <valarray>
 #include <vector>
 
+#include "amr_apex.hpp"
 #include "compton_gas.hpp"
 #include "constants.hpp"
 #include "dg/dg_transforms.hpp"
@@ -180,6 +181,7 @@ struct MultigroupDG {
 
     void advance(
         auto& grids, double dt, double rho, double mu, double gamma, double ratio, double dx) {
+        OCTOII_APEX_SCOPE(multigroupTime, "radiation.multigroup");
         using Grid = std::remove_cvref_t<decltype(grids[0])>;
         using State = std::remove_cvref_t<decltype(grids[0].state())>;
         if constexpr (rank == 1) {
