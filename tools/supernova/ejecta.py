@@ -9,7 +9,7 @@ from struct import Struct
 import numpy as np
 
 from .network import network, postprocess
-from .transport import C, shell_densities
+from .transport import C, shell_densities, shell_velocity_moment
 
 HEADER = Struct("<8sQQddd")
 
@@ -114,11 +114,16 @@ def remap(times, traces, edges, *, explosion_s=0., origin=(0., 0., 0.), bulk=(0.
     if (times.ndim != 1 or len(times) < 2 or not np.isfinite(times).all()
             or np.any(np.diff(times) <= 0)):
         raise ValueError("Require a strictly increasing tracer clock")
-    age = float(times[-1]) - explosion_s
-    # Demand a resolved late expansion interval, not two coincident outputs.
-    j = int(np.searchsorted(times, explosion_s + 0.9*age, side="right")) - 1
-    prior = float(times[j]) - explosion_s
-    if age <= 0 or j < 0 or prior <= 0:
+    last = float(times[-1])
+    age = last - explosion_s
+    # Exclude the final sample and recheck the actual gap. The absolute
+    # threshold can round up to a later sample on a large-offset clock.
+    gap = age / 10.
+    j = int(np.searchsorted(times[:-1], last - gap, side="right")) - 1
+    if j >= 0 and last - float(times[j]) < gap:
+        j -= 1
+    prior = float(times[j]) - explosion_s if j >= 0 else 0.
+    if not isfinite(age) or age <= 0 or prior <= 0:
         raise ValueError("Need positive expansion ages separated by at least 10% of the final age")
 
     masses = [0.] * (len(edges) - 1)
@@ -184,8 +189,7 @@ def remap(times, traces, edges, *, explosion_s=0., origin=(0., 0., 0.), bulk=(0.
             raise ArithmeticError(f"Remap lost {isotope}")
     shell_densities(edges, masses, shells)
     # The velocity-bin average preserves mass, but changes the second moment.
-    binned = 0.3*fsum(m*(b**5 - a**5)/(b**3 - a**3)
-                      for m, a, b in zip(masses, edges, edges[1:]))
+    binned = 0.3 * shell_velocity_moment(edges, masses)
     checks.update(prior_age_s=prior, freeze_cold=freeze_cold, mass_g=total, unbound_g=mass, bound_g=remnant,
                   kinetic_erg=kinetic, binned_kinetic_erg=binned, vmax_cm_s=vmax,
                   rms_speed_cm_s=sqrt(2*kinetic/mass))
