@@ -27,7 +27,7 @@ void MHD<D, N>::visitFluxNodes(int active, Visit const &visit, bool tracesOnly) 
 }
 
 template <int D, int N>
-void MHD<D, N>::checkNodes(int active, int tick) {
+void MHD<D, N>::checkNodes(int active, int tick, int donorBit) {
     if (weno_) {
         // Finish the positivity check before any finer reconstruction
         // samples a child average from that coarse polynomial.
@@ -38,7 +38,15 @@ void MHD<D, N>::checkNodes(int active, int tick) {
         }
         reconstruct(active, tick);
     }
-    auto const checkPhysical = []<size_t count>(Cell, Values<count> const &values) {
+    // Temporary CT traces also touch neighbors whose interiors are on a
+    // different clock. Keep limiting their WENO polynomials, but only a
+    // cell supplying this stage's flux may veto the step.
+    auto const required = [&](Cell c) {
+        return !donorBit || (local_.mask[c.patch][c.index] & donorBit);
+    };
+    auto const checkPhysical = [&]<size_t count>(Cell c, Values<count> const &values) {
+        if (!required(c))
+            return;
         cell_simd::forEachPack<double, count>([&]<typename V>(size_t q) {
             if (!simd_detail::loadNode<Node<V>>(values, q).sanityCheck())
                 throw BadState{};
@@ -50,8 +58,11 @@ void MHD<D, N>::checkNodes(int active, int tick) {
         State mean;
         for (int f = 0; f < F; ++f)
             mean[f] = fields[f][0][cell.index];
-        if (!mean.sanityCheck())
-            throw BadState{};
+        if (!mean.sanityCheck()) {
+            if (required(cell))
+                throw BadState{};
+            return;
+        }
         double theta = 1;
         bool safe = true;
         auto const check = [&]<typename V>(size_t q) {
@@ -216,6 +227,18 @@ auto MHD<D, N>::neighborMean(int level, Point x, int tick) const -> State {
 }
 
 template <int D, int N>
+void MHD<D, N>::bilinearPotential(Potential &a) {
+    for (int i : {0, N}) {
+        a[Basis::index(0, 1, i, 1)] =
+            0.5 * (a[Basis::index(0, 1, i, 0)] + a[Basis::index(0, 1, i, N)]);
+        a[Basis::index(0, 1, 1, i)] =
+            0.5 * (a[Basis::index(0, 1, 0, i)] + a[Basis::index(0, 1, N, i)]);
+    }
+    a[Basis::index(0, 1, 1, 1)] =
+        0.5 * (a[Basis::index(0, 1, 0, 1)] + a[Basis::index(0, 1, N, 1)]);
+}
+
+template <int D, int N>
 void MHD<D, N>::limit(int active, int tick) {
     // P1 vortex runs. Bound the fluid slopes by neighboring averages.
     // CWENO replaces the fluid limiter but keeps the limited CT potential.
@@ -256,14 +279,7 @@ void MHD<D, N>::limit(int active, int tick) {
         forPatches(size(), [&](int p) {
             if (active < 0 || region(p).level == active) {
                 for (auto &a : a_[p]) {
-                    for (int i : {0, N}) {
-                        a[Basis::index(0, 1, i, 1)] =
-                            0.5 * (a[Basis::index(0, 1, i, 0)] + a[Basis::index(0, 1, i, N)]);
-                        a[Basis::index(0, 1, 1, i)] =
-                            0.5 * (a[Basis::index(0, 1, 0, i)] + a[Basis::index(0, 1, N, i)]);
-                    }
-                    a[Basis::index(0, 1, 1, 1)] =
-                        0.5 * (a[Basis::index(0, 1, 0, 1)] + a[Basis::index(0, 1, N, 1)]);
+                    bilinearPotential(a);
                 }
             }
         });
