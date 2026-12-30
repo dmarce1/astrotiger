@@ -9,6 +9,7 @@
 
 #include "grrad_cg.hpp"
 #include "grrad_parallel.hpp"
+#include "grrad_validated.hpp"
 
 namespace grrad {
 namespace {
@@ -97,8 +98,7 @@ int Parallel::implicitDiffusion(Vec const &dx, double dt,
                     throw std::invalid_argument("Invalid GR diffusion spacing");
                 }
             }
-            for (std::size_t i = 0; i < count; ++i) {
-                Frame const f(geometryAt(i));
+            detail::forEachFrame(count, geometry, [&](std::size_t i, Frame const &f) {
                 auto const &m = matter[matter.size() == 1 ? 0 : i];
                 m.validate();
                 if (!(energy[i] >= 0 && std::isfinite(energy[i])) || m.velocity != Vec{} ||
@@ -122,7 +122,7 @@ int Parallel::implicitDiffusion(Vec const &dx, double dt,
                 rows[i].diagonal = rows[i].mass = mass * (1 + source);
                 r[i] = mass * source * (a4 * m.equilibrium - x[i]);
                 initial[1] = std::max(initial[1], std::abs(rows[i].mass * x[i] + r[i]));
-            }
+            });
         }, initial);
         if (grid.split) {
             std::vector<double> traces(6 * ghosts);
@@ -146,7 +146,10 @@ int Parallel::implicitDiffusion(Vec const &dx, double dt,
                 for (int side = 0; side < 2; ++side) {
                     if (closedX && first + i == (side ? global[0] - 1 : 0)) continue;
                     auto const j = grid.adjacent(i, d, side);
-                    double const c = conductance(grid, global, dx, dt, data,
+                    // Compact ghost indices follow the local rows. A smaller
+                    // index always denotes an assembled row, including periodic wraps.
+                    double const c = j < i ? rows[j].c[2 * d + (1 - side)] :
+                        conductance(grid, global, dx, dt, data,
                         side ? i : j, side ? j : i, d, limited, closedX);
                     rows[i].c[2 * d + side] = c;
                     rows[i].diagonal += c;
@@ -259,8 +262,13 @@ int Parallel::implicitDiffusion(Vec const &dx, double dt,
 #ifdef GRRAD_CUDA
             if (gpu) gpu->finish(x.data());
 #endif
+            auto const fourthLapse = [&](std::size_t i) {
+                return fourth(std::exp(geometryAt(i)[fo_ccz4::logAlpha]));
+            };
+            bool const shared = geometry.size() == 1;
+            double const sharedA4 = shared ? fourthLapse(0) : 0;
             for (std::size_t i = 0; i < count; ++i) {
-                x[i] /= fourth(Frame(geometryAt(i)).adm.lapse);
+                x[i] /= shared ? sharedA4 : fourthLapse(i);
                 if (!(x[i] >= 0 && std::isfinite(x[i]))) throw std::domain_error("Invalid diffusion result");
             }
         });

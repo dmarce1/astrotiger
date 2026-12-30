@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 
+#include "abel_frame.hpp"
 #include "amr_benchmark_options.hpp"
 #include "amr_collectives.hpp"
 #include "amr_corner_fv.hpp"
@@ -18,6 +19,7 @@
 #include "amr_ratio.hpp"
 #include "amr_volume_physical_run.hpp"
 #include "amr_volume_tube_run.hpp"
+#include "dwd.hpp"
 #include "fo_ccz4_wave.hpp"
 #include "grrad_case.hpp"
 #include "grrad_run.hpp"
@@ -44,7 +46,14 @@ namespace {
         bool supportsSRHD = false;
     };
 
+#ifdef OCTOII_DWD
+    void runDwd(Run const &run) { dwd::evolve(dwd::input, run.finalTime); }
+#endif
+
     constexpr Problem catalog[] = {
+#ifdef OCTOII_DWD
+        {"dwd_merger", 120., kHydro, runDwd, "Mehta Double_Det, 3D reacting binary (dwd.* inputs, seconds)"},
+#endif
 #ifdef OCTOII_NUCLEAR
         {"nuclear_burn", 1.e-8, {1, 1}, runNuclearBurn, "constant-density, self-heating nuclear burn"},
 #endif
@@ -404,6 +413,9 @@ namespace {
 #define LOCAL_DRIVER(fn) if (p.solve == fn) return {#fn}
         if (p.solve == runEnsman)
             return {"runEnsman", {}, detail::ensmanFV(name) ? Route::radiationFV : Route::none};
+#ifdef OCTOII_DWD
+        LOCAL_DRIVER(runDwd);
+#endif
         LOCAL_DRIVER(runFoCcz4);
         LOCAL_DRIVER(runGrhdPoisson);
         LOCAL_DRIVER(runKerrSchild);
@@ -586,6 +598,18 @@ void list() {
 
 void run(Options const& options) {
     std::string name = detail::normalize(options.run.problem);
+#ifdef OCTOII_DWD
+    if (name == "dwd_merger") {
+        if (!options.run.mode.empty() || options.amr.distributed || options.amr.levels ||
+            options.grid.omega.rotating() || options.grid.scale.enabled() ||
+            options.hydro.integrator != "rk" || options.hydro.reconstruction != "modal" ||
+            options.reacting() || options.gravity.darkMatter || !options.checkpoint.restart.empty())
+            throw std::invalid_argument("Use dwd.* settings for the local Double_Det driver");
+        auto const &p = *findProblem(name);
+        return p.solve({name, options.run.finalTime ? options.run.finalTime : p.finalTime,
+            dwd::input.width, kHydro.order, true, 0, options.checkpoint.restart, dwd::input.checkpoint});
+    }
+#endif
     bool const useNodal = options.hydro.nodal();
     if (useNodal) checkNodalHydro(options, name);
     bool const mmsAlias = name == "mms";
@@ -623,12 +647,7 @@ void run(Options const& options) {
     if (options.gravity.solver == gravity::Method::treepm && !options.gravity.darkMatter)
         throw std::invalid_argument("TreePM requires dark matter particles");
     bool const selfGravity = options.gravity.selfGravity || options.gravity.darkMatter;
-    if (options.grid.scale.enabled() &&
-        (!volume || options.grid.boxLength != 1 || selfGravity ||
-            options.run.mode == "srhd" || options.hydro.eos != "ideal")) {
-        throw std::invalid_argument(
-            "grid.scale requires ideal-gas Euler AMR on the unit cube without self-gravity");
-    }
+    abel_frame::checkExpansion(options, volume, selfGravity);
     auto const *problem = findProblem(name);
     auto const cap = problem ? describe(*problem, name) : name == "gravity" ? staticGravity : Capability{};
     bool const fixedMhdCase = cap.route == Route::fixedMHD;
@@ -665,13 +684,7 @@ void run(Options const& options) {
         name.starts_with("streaming_front") || name.starts_with("streaming_wave") ||
         name.starts_with("gaussian_diffusion");
     bool const planar = detail::planarHydro(name);
-    if (options.abel.hydro && ((!planar && !volume) || gravity ||
-            options.grid.scale.enabled() || options.grid.omega.rotating() ||
-            options.hydro.eos != "ideal" ||
-            (!options.run.mode.empty() && options.run.mode != "newtonian"))) {
-        throw std::invalid_argument(
-            "Abel chemistry requires Newtonian ideal-gas hydro on a fixed, non-gravitating domain");
-    }
+    abel_frame::checkSource(options, planar, volume, cosmology);
     // Zero levels retain the uniform reference, which has no octree or restart.
     bool const noh = cap.noh() && options.amr.levels > 0;
     bool const corner = noh && cap.route == Route::nohCorner;
@@ -703,8 +716,9 @@ void run(Options const& options) {
         bool const helmholtz = options.hydro.eos == "helmholtz" && volume && !cosmology;
         if ((!volume && !(adaptive && gravityProblem)) || (!helmholtz && options.hydro.eos != "ideal") ||
             options.grid.omega.rotating() || (cosmology ? options.run.mode != "2lpt" :
-                !options.run.mode.empty() && !(helmholtz && options.run.mode == "newtonian")))
-            throw std::invalid_argument("AMR gravity requires stationary 3D Newtonian hydro");
+                !options.run.mode.empty() && !((helmholtz || options.abel.hydro) &&
+                    options.run.mode == "newtonian")))
+            throw std::invalid_argument("AMR gravity requires nonrotating 3D Newtonian hydro");
     } else if (boundaryFV || fixedHydro) {
         detail::checkBoundaryFV(name, options);
     } else if (periodicDG) {

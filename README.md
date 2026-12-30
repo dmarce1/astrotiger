@@ -43,6 +43,7 @@ For gray implicit Monte Carlo coupled to deterministic diffusion, see
 [MCFLD](MCFLD.md) or run `./build/octoII --run.problem=mcfld`.
 
 For constant-density burns, see [Nuclear networks](NUCLEAR.md).
+For the helium-triggered white dwarf binary, see [Mehta Double_Det](DWD_MERGER.md).
 
 OctoII includes the [block floating point library](bfp/README.md) for CPUs and CUDA.
 The [DG benchmark](benchmark/dg_bfp/README.md) uses its header-only `bfp` CMake target.
@@ -362,7 +363,8 @@ Enable [primordial chemistry and heating and cooling](ABEL.md) with
 transports eleven H, He and D species including HD and infers free electrons.
 Select `--abel.model=abel97` for the original nine-species network.
 The driver reports signed `abel_heat` and includes it in the energy
-balance. The external photon flux defaults to zero. The C++ library
+balance. Both models support [3D self-gravity and expansion](ABEL.md#self-gravity-and-expansion)
+on a periodic gas mesh. The external photon flux defaults to zero. The C++ library
 also supports standalone parcels and fixed-temperature chemistry.
 
 ### Additional literature benchmarks

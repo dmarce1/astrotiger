@@ -665,7 +665,8 @@ namespace {
     }
 
     void checkField(Environment const& field) {
-        if (!valid(field.redshift) || !valid(field.shieldingLength) ||
+        // An expanding frame can pass a=1. Its CMB still has 1+z=1/a>0.
+        if (!(field.redshift > -1. && std::isfinite(field.redshift)) || !valid(field.shieldingLength) ||
             !std::ranges::all_of(field.heating, valid) || !std::ranges::all_of(field.photo, valid))
             throw std::invalid_argument("Invalid Abel radiation field");
     }

@@ -334,6 +334,17 @@ struct Tube {
         }
     }
 
+    // The LeBlanc fan can have larger face jumps than the contact.
+    // Use the two star densities from Guermond et al. (2018), Table 4,
+    // as in the adaptive line diagnostic, without assuming a density index.
+    auto contactJump() const {
+        double const mid = 0.5 * (sample(uStar).getDensity() + rhoShock);
+        return [mid](State const& left, State const& right) {
+            double const l = left.getDensity(), r = right.getDensity();
+            return l >= mid && r < mid ? l - r : 0.;
+        };
+    }
+
     State sample(double xi) const {
         if (symmetric && xi > 0) {
             auto mirrored = sample(-xi);
