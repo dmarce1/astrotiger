@@ -77,8 +77,7 @@ class Exchange {
                     result[d] = std::fma(weight, u[d], result[d]);
             } else {
                 auto const m = pressure_.moments(dust_.cell(p, i));
-                for (std::size_t d = 0; d < m.size(); ++d)
-                    result[d] = std::fma(weight, m[d], result[d]);
+                RadiationPressure::accumulate(result, m, weight);
             }
         });
         return result;
@@ -214,7 +213,11 @@ public:
                     respond(t, fine, solve(t, part, dt));
                     return;
                 }
-                for (std::size_t d = 0; d < request(t); ++d) sum[d] += part[d];
+                if (t.gasCoarse) {
+                    for (int d = 0; d < 3; ++d) sum[d] += part[d];
+                } else {
+                    RadiationPressure::accumulate(sum, part);
+                }
                 pieces.push_back(t);
             });
             finish();
