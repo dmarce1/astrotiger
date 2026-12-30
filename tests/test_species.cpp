@@ -9,6 +9,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <H5Cpp.h>
@@ -57,6 +58,169 @@ TEST(Species, SplitFluxReadsOnlyRequiredDonors) {
             for (size_t m = 0; m < modal.size(); ++m)
                 EXPECT_DOUBLE_EQ(result[s][m], modal[m]);
         }
+    }
+}
+
+TEST(Species, ThirteenComponentFaceMatchesUncachedProjection) {
+    using Modes = std::array<double, 6>;
+    for (auto const &mass : {Modes{1.}, Modes{-1.}, Modes{0., 1., -0.5}}) {
+        int calls = 0;
+        auto const mean = [](int s, bool left) {
+            return s == 13 ? 0. : (left ? 1. + s : 13. - s) / 91.;
+        };
+        auto const trace = [&](int s, bool left) {
+            ++calls;
+            double const x = mean(s, left);
+            return Modes{x, x * (s == 2 ? 1.25 : 0.1), -0.125 * x};
+        };
+        auto project = [&](int n) {
+            std::array<Modes, 14> result{};
+            species::splitFlux<2, 3, Degree::total>(n, mass, trace, mean,
+                [&](int s, Modes const &mode) { result[s] = mode; });
+            return result;
+        };
+        auto const cached = project(13);
+        EXPECT_EQ(calls, mass[0] ? 13 : 26);
+        // An extra identically absent species selects the general path.
+        EXPECT_EQ(cached, project(14));
+    }
+}
+
+TEST(Species, ReactiveScratchMatchesFullRkAndRestoresForRetry) {
+    using Scratch = species::Block::Scratch;
+    using RK = Rk3Stage3<double>;
+    constexpr int cells = 7;
+    species::Field saved;
+    saved.resize(13, cells, 10);
+    std::ranges::fill(saved.density, 1. / 13);
+    for (size_t i = 0; i < saved.higher.size(); ++i)
+        saved.higher[i] = (int(i % 19) - 9) / 137.;
+    for (auto plan : {Scratch::leaf, Scratch::parent}) {
+        species::Block full, compact;
+        for (int cycle = 0; cycle < 3; ++cycle) {
+            for (auto *b : {&full, &compact}) {
+                b->count = 13;
+                b->begin(3, 0, cells, b == &full ? Scratch::full : plan);
+                if (cycle)
+                    EXPECT_EQ(b->higher.size(), saved.higher.size());
+                static_cast<species::Field &>(*b) = saved;
+            }
+            for (int sub = 0; sub < 4; ++sub) {
+                for (int stage = 0; stage < 3; ++stage) {
+                    for (auto *b : {&full, &compact}) {
+                        b->prepare<3, 3, Degree::total, RK>(stage);
+                        auto &k = b->increments[stage];
+                        ASSERT_EQ(k.higher.size(), saved.higher.size());
+                        for (auto *v : {&k.density, &k.higher})
+                            for (size_t i = 0; i < v->size(); ++i) {
+                                EXPECT_EQ((*v)[i], 0.);
+                                (*v)[i] = (int(i % 7) - 3) * (stage + sub + 1) / 4321.;
+                            }
+                    }
+                    EXPECT_EQ(compact.trial.density, full.trial.density);
+                    EXPECT_EQ(compact.trial.higher, full.trial.higher);
+                    EXPECT_EQ(compact.initial().higher, full.initial().higher);
+                    EXPECT_EQ(compact.density, saved.density);
+                    if (sub)
+                        EXPECT_EQ(compact.higher.capacity(), 0u);
+                    if (plan == Scratch::leaf) {
+                        auto const &unused = compact.increments[stage == 2 ? 1 : 2];
+                        EXPECT_EQ(unused.higher.capacity() + unused.density.capacity(), 0u);
+                    } else {
+                        EXPECT_EQ(compact.increments[0].higher, full.increments[0].higher);
+                        EXPECT_EQ(compact.increments[1].higher, full.increments[1].higher);
+                    }
+                }
+                for (auto *b : {&full, &compact}) {
+                    // The limiter may change the stage polynomial independently.
+                    b->trial.higher[0] = 0.;
+                    b->combine(3, RK::b);
+                }
+                EXPECT_EQ(compact.trial.density, full.trial.density);
+                EXPECT_EQ(compact.trial.higher, full.trial.higher);
+            }
+            if (!cycle)
+                continue; // Reject after transport, before committing either field.
+            for (auto *b : {&full, &compact}) {
+                b->limited = true;
+                std::array<double, cells> rho;
+                rho.fill(1.);
+                species::advect(13, [&](auto visit) { visit(*b, rho); }, [](auto) {});
+            }
+            EXPECT_EQ(compact.density, full.density);
+            EXPECT_EQ(compact.higher, full.higher);
+            EXPECT_EQ(compact.previous.higher.capacity(), 0u);
+        }
+    }
+}
+
+TEST(Species, AbortedFineStageCanRestartOnAnotherSchedule) {
+    using Scratch = species::Block::Scratch;
+    using RK = Rk3Stage3<double>;
+    species::Block b;
+    b.resize(13, 2, 10);
+    std::ranges::fill(b.higher, .25);
+    species::Field const saved = b;
+    for (auto plan : {Scratch::full, Scratch::leaf, Scratch::parent, Scratch::leaf}) {
+        for (int last = 0; last < 3; ++last) {
+            b.begin(3, 0, 2, plan);
+            ASSERT_EQ(b.higher.size(), saved.higher.size());
+            static_cast<species::Field &>(b) = saved;
+            for (int k = 0; k < 3; ++k)
+                b.prepare<3, 3, Degree::total, RK>(k);
+            b.combine(3, RK::b);
+            b.trial.higher.front() += .5;
+            for (int k = 0; k <= last; ++k) {
+                b.prepare<3, 3, Degree::total, RK>(k);
+                EXPECT_EQ(b.trial.higher.front(), .75);
+            }
+            // Reject the second substep before the endpoint combination.
+        }
+    }
+    b.begin(3, 0, 2);
+    EXPECT_EQ(b.higher.size(), saved.higher.size());
+}
+
+// Isolate the compact time update on all 130 coefficients. Relax toward
+// a uniform mixture with constant total density and known exact solution.
+TEST(Species, ReactiveScratchHasThirdOrderTimeConvergence) {
+    using RK = Rk3Stage3<double>;
+    using Scratch = species::Block::Scratch;
+    auto const integrate = [](Scratch plan, int n) {
+        species::Block b;
+        b.resize(13, 1, 10);
+        std::ranges::fill(b.density, 1. / 24);
+        b.density[0] = .5;
+        for (int s = 0; s < 13; ++s)
+            for (int m = 0; m < 9; ++m)
+                b.higher[s * 9 + m] = (s - 6) * (m + 1) * 1.e-5;
+        b.begin(3, 0, 1, plan);
+        for (int t = 0; t < n; ++t) {
+            for (int k = 0; k < 3; ++k) {
+                b.prepare<3, 3, Degree::total, RK>(k);
+                for (int s = 0; s < 13; ++s) {
+                    auto q = b.trial.load<double, 10>(s, 0);
+                    q[0] -= 1. / 13;
+                    for (auto &v : q)
+                        v /= -n;
+                    b.increments[k].store(s, 0, q);
+                }
+            }
+            b.combine(3, RK::b);
+        }
+        return std::move(b.trial);
+    };
+    double previous = 0;
+    for (int n : {8, 16, 32}) {
+        auto const x = integrate(Scratch::leaf, n);
+        auto const reference = integrate(Scratch::full, n);
+        EXPECT_EQ(x.density, reference.density);
+        EXPECT_EQ(x.higher, reference.higher);
+        double const error = std::abs(x.density.front() - (1 + 5.5 * std::exp(-1.)) / 13);
+        std::printf("species RK3 compact temporal error(%d) = %.12g\n", n, error);
+        if (previous)
+            EXPECT_GT(std::log2(previous / error), 2.9);
+        previous = error;
     }
 }
 

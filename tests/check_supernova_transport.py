@@ -121,6 +121,62 @@ class Transport(unittest.TestCase):
         for flux, expected in zip(bins, [5/32, 11/32, 11/32, 5/32]):
             self.assertAlmostEqual(flux/rate, expected, places=10)
 
+    def numpy(self):
+        try:
+            import numpy as np
+        except ModuleNotFoundError:
+            self.skipTest("NumPy unavailable")
+        return np
+
+    def test_fixed_width_shells(self):
+        np = self.numpy()
+
+        # (a*b)**2 overflows int64 even when a*a, a*b and b*b all fit.
+        edges = [0., V, 2*V]
+        masses = [0., SUN]
+        composition = [{}, {"co56": SUN}]
+        rho = rt.shell_densities(edges, masses, composition)
+        curve = rt.light_curve(edges, masses, composition, [10])
+        bins = [780, 847, 910]
+        line = rt.line_847(edges, masses, composition, 40, bins)
+        for dtype in (np.int64, np.int32, np.float32):
+            with self.subTest(dtype=dtype), np.errstate(over="raise", invalid="raise"):
+                grid = np.array(edges, dtype=dtype)
+                moment = rt.shell_velocity_moment(grid, masses)
+                self.assertAlmostEqual(moment / (SUN * V**2), 31/7, places=14)
+                self.assertEqual(rt.shell_densities(grid, masses, composition), rho)
+                self.assertEqual(rt.light_curve(grid, masses, composition, [10]), curve)
+                self.assertEqual(rt.line_847(grid, masses, composition, 40, bins), line)
+
+    def test_single_precision_observables(self):
+        np = self.numpy()
+        mass = np.float32(SUN)
+        # Compare identical rounded inputs, changing only the scalar type.
+        ball = ([0., V], [mass], [{"ni56": mass}])
+        native = ([0., V], [float(mass)], [{"ni56": float(mass)}])
+        bins = [800., 847., 900.]
+        ref, = rt.light_curve(*native, [10.])
+        line = rt.line_847(*native, 40., bins)
+        with np.errstate(over="raise", invalid="raise"):
+            with self.subTest(source="isotopes"):
+                self.assertEqual(rt.light_curve(*ball, [10.]), [ref])
+            with self.subTest(source="line isotope masses"):
+                self.assertEqual(rt.line_847(*ball, 40., bins), line)
+            with self.subTest(source="epochs"):
+                self.assertEqual(rt.light_curve(*native, [np.float32(10.)]), [ref])
+            with self.subTest(source="step and opacities"):
+                params = dict(kappa_gamma=np.float32(0.025), kappa_optical=np.float32(0.1),
+                              step_days=np.float32(0.7))
+                expected = rt.light_curve(*native, [7.], **{k: float(v) for k, v in params.items()})
+                self.assertEqual(rt.light_curve(*native, [7.], **params), expected)
+            with self.subTest(source="continuum"):
+                self.assertEqual(rt.spectrum(ref, [np.float32(5000.)]), rt.spectrum(ref, [5000.]))
+            with self.subTest(source="line"):
+                opacity = np.float32(0.069)
+                measured = rt.line_847(*native, np.float32(40.), np.array(bins, dtype=np.float32),
+                                       kappa_line=opacity)
+                self.assertEqual(measured, rt.line_847(*native, 40., bins, kappa_line=float(opacity)))
+
     def test_adjacent_shell_edges(self):
         outer = math.nextafter(V, math.inf)
         grid = ([0., 2.e8, V, outer], [0., 0., SUN], [{}, {}, {"co56": SUN}])

@@ -870,9 +870,9 @@ namespace {
                     out[j] = state[j] - out[j];
                 return out;
             };
+            auto r = proposal(u);
             while (model.iterations < p.maxIterations) {
                 ++model.iterations;
-                auto r = proposal(u);
                 if (model.defect <= p.tolerance) {
                     // Re-solve gravity on the candidate itself. Keep the
                     // candidate's cuts, constants and rotation for the return
@@ -907,8 +907,14 @@ namespace {
                     Vec trial = u;
                     detail::axpy(trial, lambda, step);
                     try {
-                        if (detail::norm(residual(trial)) < ref) {
+                        // GMRES is done with r. Use it for the trial residual and
+                        // keep the exact map and model together on acceptance.
+                        auto next = proposal(trial);
+                        for (std::size_t j = 0; j < r.size(); ++j)
+                            r[j] = trial[j] - next[j];
+                        if (detail::norm(r) < ref) {
                             u.swap(trial);
+                            r.swap(next);
                             break;
                         }
                     } catch (std::runtime_error const&) {

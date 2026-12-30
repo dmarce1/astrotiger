@@ -61,6 +61,18 @@ struct Photons {
     Real absorption, pressure, emission, work;
 };
 
+// Only material data are shared between light links. Refill every
+// active row for each Newton residual, including both GMRES probes.
+struct PhaseBand {
+    Real absorption, pressure, black{};
+};
+
+std::size_t spectrumSize(std::size_t populations, std::size_t groups) {
+    // Cover up to eight fine cells with four bins and eight groups.
+    // Stream larger components, including connected nonnested meshes.
+    return populations <= 256 / groups ? populations * groups : 0;
+}
+
 class Exchange {
     PhaseSystem &s;
     ThermalModel const &law;
@@ -82,7 +94,9 @@ class Exchange {
     // Return the extinction per unit volume. The number of grains stays
     // fixed while the area changes as r^2. The original opacity is per
     // reference mass, so no division by a disappearing radius is needed.
-    struct Band { Real absorption, pressure; };
+    using Band = PhaseBand;
+    std::vector<Band> spectrum;
+
     Band band(std::size_t i, std::size_t g) const {
         auto const &d = state[i];
         auto const k = i % bins;
@@ -110,7 +124,7 @@ class Exchange {
                 auto const i = l.dustCell * bins + k;
                 if (!state[i].rho) continue;
                 for (std::size_t g = 0; g < groups; ++g) {
-                    auto const b = band(i, g);
+                    auto const b = spectrum.empty() ? band(i, g) : spectrum[i * groups + g];
                     if (b.pressure) fn(l, i, l.partner * groups + g, b);
                 }
             }
@@ -131,6 +145,16 @@ class Exchange {
     void radiation(Real dt, Array &f) {
         std::fill(kick.begin(), kick.end(), Vec{});
         if (s.light.empty()) return;
+        if (!spectrum.empty()) {
+            for (std::size_t i = 0; i < n; ++i) {
+                if (!state[i].rho) continue;
+                for (std::size_t g = 0; g < groups; ++g) {
+                    auto &b = spectrum[i * groups + g];
+                    b = band(i, g);
+                    if (b.pressure && b.absorption) b.black = emission(i, g);
+                }
+            }
+        }
         std::fill(photons.begin(), photons.end(), Photons{});
         Real const step = dt * law.c() / law.ratio();
         visitLight([&](auto const &l, auto i, auto j, Band b) {
@@ -139,7 +163,7 @@ class Exchange {
             if (b.absorption) {
                 Real const w = step * l.partnerFraction * b.absorption;
                 p.absorption += w;
-                p.emission += w * emission(i, j % groups);
+                p.emission += w * (spectrum.empty() ? emission(i, j % groups) : b.black);
             }
         });
         visitLight([&](auto const &l, auto i, auto j, Band b) {
@@ -157,7 +181,7 @@ class Exchange {
         visitLight([&](auto const &l, auto i, auto j, Band b) {
             if (!b.absorption) return;
             auto const &p = photons[j];
-            Real const black = emission(i, j % groups);
+            Real const black = spectrum.empty() ? emission(i, j % groups) : b.black;
             Real const net = (s.light[j][3] - p.work - black +
                 (p.emission - p.absorption * black)) / (1 + p.absorption);
             f[5 * i + 1] -= dt * law.c() * l.dustFraction * b.absorption * net;
@@ -321,7 +345,8 @@ public:
       : s(system), law(m), mat(p), gm(gamma), cv(p.vaporConstant / gm),
         factor(p.sticking / std::sqrt(2 * std::numbers::pi_v<Real> * p.vaporConstant)),
         n(s.dust.size()), bins(m.bins()), groups(m.groups()), scale(n + s.gas.size()),
-        state(scale.size()), oldRadius(n), kick(n), photons(s.light.size()) {}
+        state(scale.size()), oldRadius(n), kick(n), photons(s.light.size()),
+        spectrum(s.light.empty() ? 0 : spectrumSize(n, groups)) {}
 
     void run(double dt) {
         Array x(5 * scale.size());

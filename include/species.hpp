@@ -3,12 +3,14 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <iterator>
 #include <limits>
 #include <span>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include "ader.hpp"
@@ -171,6 +173,10 @@ struct Transfer {
 };
 
 struct Block : Field {
+    // Local reacting RK3 has a separate rollback snapshot. Only a waiting
+    // parent needs its first two derivatives through the final face solve.
+    enum class Scratch : unsigned char { full, parent, leaf };
+
     int count = 0;
     std::vector<double> storage, transfers;
     double weight = 0;
@@ -179,6 +185,7 @@ struct Block : Field {
     int stage = 0;
     bool started = false, substep = false, limited = false, deviceStages = false;
     bool remote = false;
+    Scratch scratch = Scratch::full;
 
     void resize(int n, size_t volume, int modes = 1) {
         Field::resize(n, volume, modes);
@@ -239,18 +246,47 @@ struct Block : Field {
         return substep ? previous : static_cast<Field const&>(*this);
     }
 
+    void returnModes() {
+        if (scratch != Scratch::full && substep) {
+            higher.swap(previous.higher);
+            substep = false;
+        }
+    }
+
     void start(int modes, int stages, int terms) {
+        // After the first fine step only the original means remain live
+        // for donor correction. Borrow the modes until commit or restore.
+        if (started && !substep && scratch != Scratch::full)
+            higher.swap(previous.higher);
         substep = started;
         if (started)
             std::swap(previous, trial);
         started = true;
         trial.resize(count, cells, modes);
         increments.resize(stages);
-        for (auto& k : increments)
-            k.resize(count, cells, terms);
+        if (scratch == Scratch::leaf) {
+            assert(stages == 3);
+            // Restore the stage-one slot on subsequent steps or retries.
+            if (increments[1].density.empty())
+                std::swap(increments[1], increments[2]);
+            increments[2] = {};
+            --stages;
+        }
+        for (int j = 0; j < stages; ++j)
+            increments[j].resize(count, cells, terms);
     }
 
     void combine(int stages, auto weightAt) {
+        if (scratch == Scratch::leaf && stages == 3) {
+            double const a = weightAt(2);
+            auto const finish = [a](auto &out, auto const &prefix, auto const &last) {
+                for (size_t i = 0; i < out.size(); ++i)
+                    out[i] = prefix[i] + a * last[i];
+            };
+            finish(trial.density, increments[0].density, increments[2].density);
+            finish(trial.higher, increments[0].higher, increments[2].higher);
+            return;
+        }
         trial = initial();
         for (int j = 0; j < stages; ++j) {
             double const a = weightAt(j);
@@ -270,6 +306,23 @@ struct Block : Field {
         if (!index)
             start(M, RK::stageCount(), M);
         stage = index;
+        if constexpr (RK::stageCount() == 3) {
+            if (index == 2 && scratch == Scratch::leaf) {
+                // Form both sums in the original Butcher order. The limiter
+                // may change trial, so retain the endpoint prefix separately.
+                auto const fold = [](auto &out, auto const &base, auto &k0, auto &k1) {
+                    for (size_t i = 0; i < out.size(); ++i) {
+                        out[i] = (base[i] + RK::a(2, 0) * k0[i]) + RK::a(2, 1) * k1[i];
+                        k0[i] = (base[i] + RK::b(0) * k0[i]) + RK::b(1) * k1[i];
+                        k1[i] = 0.;
+                    }
+                };
+                fold(trial.density, initial().density, increments[0].density, increments[1].density);
+                fold(trial.higher, initial().higher, increments[0].higher, increments[1].higher);
+                std::swap(increments[1], increments[2]);
+                return;
+            }
+        }
         combine(index, [index](int j) { return RK::a(index, j); });
         std::ranges::fill(increments[index].density, 0.);
         std::ranges::fill(increments[index].higher, 0.);
@@ -288,7 +341,15 @@ struct Block : Field {
     }
 
     // Physical lower faces need only one extra strip per direction.
-    void begin(int dimensions, size_t surface = 0, size_t massCells = 0) {
+    void begin(int dimensions, size_t surface = 0, size_t massCells = 0,
+        Scratch plan = Scratch::full) {
+        // A rejected step comes here before the rollback copy is restored.
+        returnModes();
+        if (plan != Scratch::full && scratch == Scratch::full) {
+            std::vector<double>().swap(previous.higher);
+            substep = false;
+        }
+        scratch = plan;
         if (count > 1 || massCells) {
             if (massCells)
                 cells = massCells;
@@ -540,6 +601,7 @@ inline void advect(int count, auto const& blocks, auto const& faces, bool retain
     // Commit only after every block has passed the balance check. A rejected
     // hydro step then leaves the accepted composition intact.
     blocks([&](Block& b, auto const&) {
+        b.returnModes();
         b.density.swap(b.trial.density);
         if (dg)
             b.higher.swap(b.trial.higher);
@@ -576,16 +638,34 @@ void splitFlux(
         return a;
     };
     std::array<Blend, Q> sum{};
-    for (int s = 0; s < count; ++s) {
-        auto const a = upwind(s);
+    auto const include = [&](int s, auto const &a) {
         for (int j = 0; j < Q; ++j)
             sum[j].include(a[j], mean(s, left[j]));
-    }
-    for (int s = 0; s < count; ++s) {
-        auto a = upwind(s);
+    };
+    auto const project = [&](int s, auto &a) {
         for (int j = 0; j < Q; ++j)
             a[j] = f[j] * sum[j].fraction(a[j], mean(s, left[j]));
         consume(s, dgAnalyze<double, D, P, kSolverQuadrature, G>(a));
+    };
+    // The 3D aprox13 face fits in 13 x 16 doubles. Reuse these traces
+    // across normalization and projection, including on a mixed mortar.
+    if constexpr (D == 2 && P == 3 && G == Degree::total) {
+        if (count == 13) {
+            std::array<std::array<double, Q>, 13> donor;
+            for (int s = 0; s < count; ++s) {
+                donor[s] = upwind(s);
+                include(s, donor[s]);
+            }
+            for (int s = 0; s < count; ++s)
+                project(s, donor[s]);
+            return;
+        }
+    }
+    for (int s = 0; s < count; ++s)
+        include(s, upwind(s));
+    for (int s = 0; s < count; ++s) {
+        auto a = upwind(s);
+        project(s, a);
     }
 }
 
