@@ -837,6 +837,7 @@ if(OCTOII_JAMES AND OCTOII_HELMHOLTZ AND OCTOII_NUCLEAR_NETWORK STREQUAL "aprox1
 endif()
 include(cmake/amr_spacetime.cmake)
 include(cmake/relativistic_amr.cmake)
+include(cmake/rotating_grmhd.cmake)
 include(cmake/amr_noh.cmake)
 include(cmake/amr_corner.cmake)
 include(cmake/amr_volume_tube.cmake)
