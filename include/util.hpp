@@ -186,8 +186,6 @@ constexpr std::array<T, extent> makeFilledArray(T const& value) {
     return arr;
 }
 
-void installFpeHandler();
-
 void toFile(std::string const& content, std::filesystem::path const& filePath);
 
 template <typename V>

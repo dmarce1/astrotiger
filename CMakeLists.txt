@@ -696,6 +696,24 @@ endif()
 # ------------------------------------------------------------------------------
 # OCTOII EXECUTABLE
 # ------------------------------------------------------------------------------
+# Crash diagnostics use Boost.Stacktrace and libbacktrace independently of
+# the C++23 std::stacktrace support library used by real.hpp.
+add_library(octoII_stacktrace STATIC src/stack_trace.cpp include/stack_trace.hpp)
+target_include_directories(octoII_stacktrace PUBLIC "${PROJECT_SOURCE_DIR}/include")
+if(NOT MSVC)
+  if(NOT TARGET Boost::headers)
+    find_package(Boost CONFIG REQUIRED)
+  endif()
+  list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
+  find_package(Libbacktrace REQUIRED)
+  list(POP_BACK CMAKE_MODULE_PATH)
+  target_link_libraries(octoII_stacktrace PRIVATE Boost::headers Libbacktrace::libbacktrace ${CMAKE_DL_LIBS})
+  target_compile_definitions(octoII_stacktrace PRIVATE BOOST_STACKTRACE_USE_BACKTRACE)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(octoII_stacktrace PRIVATE -fno-omit-frame-pointer)
+  endif()
+endif()
+
 add_hpx_executable(
   octoII
   DEPENDENCIES
@@ -712,12 +730,17 @@ add_hpx_executable(
     dark_matter
     lpt
     grid_io
+    octoII_stacktrace
     ${OCTOII_STACKTRACE_LIBRARY}
   SOURCES
     ${octoII_src}
   HEADERS
     ${octoII_header}
 )
+set_target_properties(octoII PROPERTIES ENABLE_EXPORTS ON)
+if(BUILD_TESTING AND UNIX)
+  add_subdirectory(tests/stacktrace)
+endif()
 include(cmake/binary_puncture.cmake)
 include(cmake/binary_inspiral.cmake)
 include(cmake/amr_spacetime.cmake)
