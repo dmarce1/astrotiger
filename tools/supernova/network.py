@@ -157,10 +157,9 @@ def replace_carbon(initial, ne22):
     return dict(initial, c12=initial.get("c12", 0.) - ne22, ne22=initial.get("ne22", 0.) + ne22)
 
 
-def _advance(net, y, start, end, rtol):
+def _advance(net, y, start, end, rtol, dt):
     t0, rho0, temp0 = start
     time, rho, temp = end
-    dt = time - t0
     if not 0. < dt < math.inf:
         raise ValueError("Require strictly increasing times with finite increments")
 
@@ -207,19 +206,23 @@ def postprocess(history, initial, rtol=1.e-7, *, freeze_cold=False):
         if previous is not None:
             segments += 1
             t0, d0, k0 = previous
-            if not 0. < time - t0 < math.inf:
+            dt = time - t0
+            if not 0. < dt < math.inf:
                 raise ValueError("Require strictly increasing times with finite increments")
             if min(k0, temp) >= cutoff or max(k0, temp) > cutoff:
                 left, right = previous, current
                 if min(k0, temp) < cutoff:
-                    # Freeze only the cold portion of the linear segment.
+                    # Keep the hot duration local. An absolute crossing time
+                    # can round to an endpoint and erase the whole interval.
                     f = (cutoff-k0)/(temp-k0)
-                    crossing = t0 + f*(time-t0), d0 + f*(rho-d0), cutoff
+                    density = d0 + f*(rho-d0)
                     if k0 < cutoff:
-                        left = crossing
+                        left = t0, density, cutoff
+                        dt *= (temp-cutoff)/(temp-k0)
                     else:
-                        right = crossing
-                y = _advance(net, y, left, right, rtol) / net.a
+                        right = time, density, cutoff
+                        dt *= f
+                y = _advance(net, y, left, right, rtol, dt) / net.a
                 if abs(net.z @ y - ye) > 1.e-9:
                     raise RuntimeError(f"Charge conservation failed at t={time}")
         previous = current

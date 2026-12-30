@@ -121,6 +121,21 @@ class Transport(unittest.TestCase):
         for flux, expected in zip(bins, [5/32, 11/32, 11/32, 5/32]):
             self.assertAlmostEqual(flux/rate, expected, places=10)
 
+    def test_adjacent_shell_edges(self):
+        outer = math.nextafter(V, math.inf)
+        grid = ([0., 2.e8, V, outer], [0., 0., SUN], [{}, {}, {"co56": SUN}])
+        red, blue = rt.line_847(*grid, 1., [800, 847, 900], order=1, kappa_line=0.)
+        rate = SUN * math.exp(-rt.DAY/rt.TAU_CO) * rt.NUCLEI_PER_GRAM / rt.TAU_CO
+        for flux in (red, blue):
+            self.assertAlmostEqual(flux/rate, 0.5, places=14)
+
+        # Check raw path volumes before the per-shell source normalization.
+        rho = rt.shell_densities(*grid)
+        volume = math.fsum(area * length for _, area, _, length, _
+                           in rt._segments(grid[0], rho, 4))
+        # At adjacent radii the grazing annulus is O(sqrt(ulp(V)/V)).
+        self.assertAlmostEqual(volume / (4*math.pi*V**2*(outer-V)), 1., delta=2.e-8)
+
     def test_invalid_inputs(self):
         for options in (dict(kappa_gamma=-1), dict(kappa_optical=0),
                         dict(step_days=0), dict(order=0)):

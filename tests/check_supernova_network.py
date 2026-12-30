@@ -4,6 +4,7 @@ import math
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -75,6 +76,18 @@ class ReplayChecks(unittest.TestCase):
         trimmed = [(.0001, 1.e7, 1.e7), path[1], (.0199, 1.e7, 1.e7)]
         self.assertAlmostEqual(postprocess(path, x, freeze_cold=True)["he4"],
                                postprocess(trimmed, x)["he4"], delta=1.e-9)
+
+    def test_offset_freeze(self):
+        from scipy.integrate import solve_ivp
+
+        epoch = float(2**52)
+        for start, end in [(1.1e7, 9.e6), (9.e6, 1.1e7)]:
+            with self.subTest(start=start), patch(
+                    "tools.supernova.network.solve_ivp", wraps=solve_ivp) as integrate:
+                knots = [(epoch, 1.e7, start), (epoch+1, 1.e7, end)]
+                postprocess(knots, {"o16": 1.}, freeze_cold=True)
+                integrate.assert_called_once()
+                self.assertEqual(integrate.call_args.args[1], (0., 0.5))
 
     def test_synthesis_and_convergence(self):
         net = network()
