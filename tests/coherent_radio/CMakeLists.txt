@@ -1,0 +1,17 @@
+cmake_minimum_required(VERSION 3.20)
+project(coherent_radio LANGUAGES CXX)
+enable_testing()
+find_library(FFTW_LIBRARY NAMES fftw3 REQUIRED)
+find_path(FFTW_INCLUDE_DIR fftw3.h REQUIRED)
+add_library(coherent_radio STATIC ../../src/coherent_radio.cpp
+    ../../src/coherent_radio_spectrum.cpp ../../src/polar_cap_gap.cpp)
+target_compile_features(coherent_radio PUBLIC cxx_std_23)
+target_include_directories(coherent_radio PUBLIC ../../include PRIVATE ../../src ${FFTW_INCLUDE_DIR})
+target_link_libraries(coherent_radio PRIVATE ${FFTW_LIBRARY})
+
+foreach(target IN ITEMS check example)
+    add_executable(radio_${target} ${target}.cpp)
+    target_link_libraries(radio_${target} PRIVATE coherent_radio)
+    target_include_directories(radio_${target} PRIVATE ../../src)
+    add_test(NAME radio_${target} COMMAND radio_${target})
+endforeach()
