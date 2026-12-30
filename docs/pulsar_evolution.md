@@ -26,6 +26,7 @@ done
 "$b/Release/pulsar_example" wind 12 32
 "$b/Release/pulsar_example" sources 32
 "$b/Release/pulsar_heating"
+"$b/Release/pulsar_current"
 ```
 
 The exterior arguments are an even angular count N and a step count.
@@ -132,6 +133,37 @@ The combined test checks the independent changes in
 the tube, gas and light plus the rest sink. It does not add heat again,
 transport the photons, or compute a stellar atmosphere model.
 
+## One-way wind, kinetic current and thermal response
+
+The standalone `pulsar_current` control uses the published
+[gap feedback](gap_feedback.md) site, tube and return APIs. It advances a
+flat Michel wind with Ω = ±0.1, a radial surface field of five gauss and
+one northern column on the first interior ring of a 9 × 12 × 12 mesh.
+For this stationary solution curl E vanishes and curl H is radial with
+component −2Ω B_r cos θ. The test computes the imposed current from these
+curls and independently checks it against c A ρ_corotation s_r in CGS.
+Each exterior step triggers one tube update with four kinetic substeps
+on eight links, followed by one magnetic M1 exchange.
+
+Two initial packets approach opposite ends. A single surface supply enters
+at the start. Each packet contains 2% of the absolute corotation charge of
+the column in units of the elementary charge. Reversing spin exchanges
+electrons and positrons. The signed current and voltage must reverse while
+the returned heat stays invariant. Only the kinetic part of the return
+heats the gas. The receiver is one centimeter thick and has the column
+footprint. Its initial rest energy is 100 times the rest energy of one
+packet. The absorption coefficient is 50 per code length and the initial
+radiation is in thermal equilibrium. The parameters define a numerical
+control with fixed support.
+
+The exterior stays ideal and sees no returned current. Its energy check
+therefore stands alone. The kinetic driver is external and all longitudinal
+field storage remains in the tube. The second balance checks tube storage,
+returned rest energy, escaping particles and the measured gas and radiation
+gains against supply and driver work. The tube has no emission or
+conversion. Its voltage diagnoses charge starvation in this control and
+does not change the global torque.
+
 ## Precedents and limits
 
 [Paschalidis and Shapiro](https://arxiv.org/abs/1310.3274) match ideal
@@ -158,8 +190,8 @@ are inferred from these controls.
 
 ## Measured controls
 
-GCC 15.2, serial CPU, baseline `2ae93f6f`, the flags above and all six
-CTest entries passed in both Release and Debug with UBSan. The driver and
+GCC 15.2, serial CPU, baseline `2ae93f6f`. With the flags above the first
+six CTest entries passed in both Release and Debug with UBSan. The driver and
 direct untracked GRFFE runs had identical field bits for both inclinations
 after 24 steps. Continuing an in-memory copy from step eight reproduced
 the fields, accumulated impulse and energy residual in each build.
@@ -198,3 +230,24 @@ The supported return at lapse 0.8132001 carried 9.4154762 erg including
 rest energy. Of 2.7577210 erg thermalized, the gas retained 2.7561891 erg
 and M1 gained 0.00153195 erg. The residual was 9.82e−16 erg. The test
 includes no photon propagation, secondary conversion or surface torque.
+
+### One-way current results
+
+On `f98d04cc` with the seventh test added, all seven checks passed in
+both configurations. The table uses Ω = +0.1 at fixed final t = 0.016.
+Current is the time average of the transported current. Voltage averages
+the end samples. Radiation gain is retained M1 energy in the receiver.
+
+| Steps | Mean current (statC/s) | Mean voltage (statV) | Heat (erg) | M1 gain (erg) |
+|---:|---:|---:|---:|---:|
+| 8 | −5.24191466e10 | −209.408 | 1.07982511e8 | 159886 |
+| 16 | −5.24190928e10 | −197.803 | 1.07982757e8 | 162406 |
+| 32 | −5.24190775e10 | −191.996 | 1.07982782e8 | 160313 |
+
+At 32 steps the signed transported charge residual was zero. The kinetic
+and receiver energy residual was −4.68e−14 of the heat. Reversing spin
+and particle signs reversed the current and voltage, preserving returned
+heat. The last two voltage differences shrink by a factor of two. The
+radiation gain is nonmonotone. These values measure exchange cadence at
+fixed coverage, footprint and link count. They provide no evidence for
+pair screening or a torque response to the kinetic current.
