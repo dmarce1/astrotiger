@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -15,6 +16,7 @@
 #include <stacktrace>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <type_traits>
 #include <utility>
 #include <valarray>
@@ -844,11 +846,43 @@ std::string toString(Matrix<Type, rows, columns> const& M) {
 template <typename Type, int rows, int columns>
 std::string toMathematica(Matrix<Type, rows, columns> const& M) {
     using std::to_string;
-    std::string out = "A =: {\n";
+    std::string out = "A = {\n";
     for (int i = 0; i < rows; i++) {
         out += "\t{";
         for (int j = 0; j < columns; j++) {
-            out += to_string(M(i, j));
+            if constexpr (std::is_floating_point_v<Type>) {
+                Type const value = M(i, j);
+                if (std::isnan(value)) {
+                    out += "Indeterminate";
+                } else if (std::isinf(value)) {
+                    out += value < 0 ? "-Infinity" : "Infinity";
+                } else {
+                    // Keep round-trip digits and the Wolfram Language real
+                    // number syntax, including a decimal point and *^ exponent.
+                    char digits[std::numeric_limits<Type>::max_digits10 + 10];
+                    auto const [end, error] = std::to_chars(digits, digits + sizeof(digits),
+                        value, std::chars_format::general);
+                    if (error != std::errc{})
+                        throw std::runtime_error("Cannot format matrix entry");
+                    auto const e = std::find(digits, end, 'e');
+                    out.append(digits, e);
+                    if (std::find(digits, e, '.') == e)
+                        out += ".0";
+                    if (e != end) {
+                        out += "*^";
+                        auto exponent = e + 1;
+                        if (*exponent == '-')
+                            out += '-';
+                        if (*exponent == '-' || *exponent == '+')
+                            ++exponent;
+                        while (exponent + 1 < end && *exponent == '0')
+                            ++exponent;
+                        out.append(exponent, end);
+                    }
+                }
+            } else {
+                out += to_string(M(i, j));
+            }
             if (j + 1 < columns) {
                 out += ",";
             }

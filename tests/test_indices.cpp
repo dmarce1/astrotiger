@@ -752,6 +752,17 @@ TEST(Matrix, VectorValuedProductsKeepTheirStorage) {
     EXPECT_EQ(reversed[0][1], 8.);
 }
 
+TEST(Matrix, MathematicaExportPreservesRealAndIntegerEntries) {
+    Matrix<int, 2, 2> const integers{1, -2, 0, 4};
+    EXPECT_EQ(toMathematica(integers), "A = {\n\t{1,-2},\n\t{0,4}\n}");
+    Matrix<double, 2, 2> const values{1.e-8, -2.5e100, 1., std::nextafter(1., 2.)};
+    EXPECT_EQ(toMathematica(values),
+        "A = {\n\t{1.0*^-8,-2.5*^100},\n\t{1.0,1.0000000000000002}\n}");
+    constexpr float inf = std::numeric_limits<float>::infinity();
+    Matrix<float, 1, 4> const limits{inf, -inf, std::numeric_limits<float>::quiet_NaN(), 1.5f};
+    EXPECT_EQ(toMathematica(limits), "A = {\n\t{Infinity,-Infinity,Indeterminate,1.5}\n}");
+}
+
 TEST(Matrix, EmptyInnerProductsAndMinorsUseTheirIdentities) {
     Matrix<double, 2, 0> const rows{};
     Matrix<double, 0, 3> const columns{};

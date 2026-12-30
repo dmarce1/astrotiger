@@ -22,6 +22,36 @@ namespace {
         return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     }
 
+    // A tiny endpoint can lose its squared norm or the entire discriminant
+    // even in a unit box. Scaling the endpoint and inner radius by s scales
+    // the time back from the endpoint by s, leaving the direction unchanged.
+    template <class Real>
+    void addNearApex(Map &map, Real length, Real inner, Real travel, Real a, Real mass,
+        std::array<Real, 3> end, std::array<Real, 3> const &delta) {
+        Real const size = std::max({inner, std::abs(end[0]), std::abs(end[1]), std::abs(end[2])});
+        if (size == 0)
+            return;
+        int const shift = -std::ilogb(size);
+        for (auto &x : end)
+            x = std::scalbn(x, shift);
+        inner = std::scalbn(inner, shift);
+        Real const e = dot(end, end) - inner * inner;
+        if (e < 0)
+            return;
+        if (e > 0) {
+            Real const h = inner * travel + dot(end, delta);
+            Real const root = std::sqrt(std::fma(a, e, h * h));
+            Real const back = h < 0 ? (root - h) / a : e / (h + root);
+            for (int d = 0; d < 3; ++d)
+                end[d] = std::fma(-back, delta[d], end[d]);
+        }
+        Real const r2 = dot(end, end);
+        if (r2 > 0 && std::scalbn(r2, -2 * shift) <= length * length) {
+            Real const weight = std::scalbn(std::scalbn(mass, shift) / r2, shift);
+            map.add({double(end[0]), double(end[1]), double(end[2])}, double(weight));
+        }
+    }
+
 }    // namespace
 
 Shell::Shell(Map &map, double length, double outer, double inner)
@@ -64,7 +94,17 @@ static void observeParticle(Map &map, Real length, Real outer, Real inner,
                     continue;
                 std::array<Real, 3> const end{p[0] + delta[0], p[1] + delta[1], p[2] + delta[2]};
                 Real const e = dot(end, end) - inner * inner;
-                if (e < 0 || (inner == 0 && e == 0))
+                if (e < 0)
+                    continue;
+                // Near the apex the quadratic coefficient can be as small as 2^-453.
+                // Check before treating a rounded zero as the exact apex.
+                if constexpr (std::numeric_limits<Real>::max_exponent <= 1024) {
+                    if (e < 0x1p-500 && inner < 0x1p-250) [[unlikely]] {
+                        addNearApex(map, length, inner, travel, a, mass, end, delta);
+                        continue;
+                    }
+                }
+                if (inner == 0 && e == 0)
                     continue;
                 // |p + f delta| = outer - f travel. Rationalizing the
                 // smaller root avoids cancellation for f close to zero.
