@@ -34,7 +34,6 @@ namespace {
     using Mesh = OrbitMesh;
     using Field = amr::PeriodicGravity<Mesh>;
     constexpr double solar = 1.98847e33, density = 1.e6, speed = 1.e8, floorDensity = 1.e-5;
-    constexpr double cutoff = 1.e4;
     static_assert(nuclear::name == "aprox13" && nuclear::count == 13);
 
     struct Evolution {
@@ -58,6 +57,11 @@ namespace {
             s.levels < 1 || !amr::fitsRefinement(s.width, s.levels) || s.width < 8 || s.width > 1024 || !std::has_single_bit(unsigned(s.width)) ||
             (!s.regression && s.width < 64) || (s.regression && (s.levels != 1 || s.width >= 64)))
             throw std::invalid_argument("Invalid or nonlocal Double_Det configuration");
+        if (!(s.driveKmS >= 0 && s.driveKmS <= 100) ||
+            (!s.comparison && (s.driveKmS != 100 || !s.burning)) ||
+            (s.testL1Cutoff != 1.e4 && !(s.comparison && s.regression && s.driveKmS > 0 &&
+                s.testL1Cutoff > 0 && s.testL1Cutoff < 1.e4)))
+            throw std::invalid_argument("Invalid Double_Det comparison controls");
         globalOptions = {};
         auto &o = globalOptions;
         o.run.problem = "dwd_merger";
@@ -314,7 +318,9 @@ namespace {
             if (x != 0 && x != 1) throw std::runtime_error("Invalid DWD flag");
             b = x != 0;
         };
-        require("Double_Det_version", 1);
+        // Keep the reference format identical. Older readers must reject comparisons.
+        require("Double_Det_version", s.comparison ? 2 : 1);
+        if (s.comparison) require("burning", s.burning);
         require("tracers", double(count));
         require("binary_bytes", double(fs::file_size(fs::path(s.directory) / "binary.csv")));
         require("tracer_bytes", double(fs::file_size(fs::path(s.directory) / "tracers.bin")));
@@ -324,8 +330,8 @@ namespace {
         require("length_cm", s.length);
         require("regression", s.regression);
         require("fraction", s.fraction);
-        require("l1_cutoff", cutoff);
-        require("drive_cm_s", -1.e7);
+        require("l1_cutoff", s.testL1Cutoff);
+        require("drive_cm_s", -1.e5 * s.driveKmS);
         require("floor_cgs", floorDensity);
         auto &o = e.orbit;
         for (int k = 0; k < 2; ++k) {
@@ -358,7 +364,9 @@ namespace {
         value("escaped_J", e.escapedJ);
         value("atmosphere", e.atmosphere);
         if (!(e.initialMass > 0 && e.atmosphere >= 0 && o.mass[0] >= 0 && o.mass[1] >= 0 &&
-                (o.driving ? o.switchTime == -1 && o.l1Valid && o.l1Density < cutoff :
+                (s.burning || e.heat == 0) &&
+                (s.driveKmS || (!o.driving && o.switchTime == 0 && o.work == 0 && o.torque == 0)) &&
+                (o.driving ? o.switchTime == -1 && o.l1Valid && o.l1Density < s.testL1Cutoff :
                               o.switchTime >= 0 && o.switchTime <= e.time)))
             throw std::runtime_error("Inconsistent Double_Det checkpoint");
         file.close();
@@ -486,14 +494,20 @@ namespace {
         std::cout << std::setprecision(12) << "Double_Det aprox13 Helmholtz RK3 James diode"
                   << " G=" << gravity.constant << " seconds=" << sec << " width=" << s.width
                   << " levels=" << s.levels << " regression=" << s.regression << std::endl;
+        if (s.comparison)
+            std::cout << "DWD CPU comparison burning=" << s.burning << " drive_km_s=" << s.driveKmS
+                      << " release_g_cm3=" << s.testL1Cutoff << std::endl;
         Evolution e;
         if (s.equilibriumOnly) {
             equilibrium(e, s);
             return;
         }
+        // SCF and seedLeaves need the prepared network. On restart the EOS
+        // checks the actual evolution mode while reading the checkpoint.
+        if (s.restart) globalOptions.burn.hydro = s.burning;
         Mesh mesh(s.width, s.levels, amr::LayoutMode::octree, s.regression ? 2 : 8);
         mesh.enableDiode();
-        mesh.enableDetonation(policy);
+        if (s.burning) mesh.enableDetonation(policy);
         if (s.restart) {
             auto const step = amr::readCheckpoint(mesh, (dir / "restart.h5").string(), stop, gravity,
                 int(nuclear::count));
@@ -516,6 +530,7 @@ namespace {
                 if (layout.empty()) break;
                 mesh.regrid(layout);
             }
+            globalOptions.burn.hydro = s.burning;
         }
         Field field(mesh, 1., gravity.constant, std::span<dark_matter::Particle>{},
             gravity::Method::multigrid, true);
@@ -538,20 +553,22 @@ namespace {
         out.open(csv, s.restart ? std::ios::app : std::ios::out | std::ios::noreplace);
         out << std::setprecision(17);
         if (!s.restart) {
-            updateOrbit(e.orbit, mesh, field, 0, 0, cutoff, s.regression);
+            updateOrbit(e.orbit, mesh, field, 0, 0, s.testL1Cutoff, s.regression, 1.e5 * s.driveKmS);
             if (s.regression) {
                 // Exercise crossing and irreversible release on the measured
                 // binary without driving or modifying the actual trajectory.
                 auto probe = e.orbit;
+                probe.driving = true;
+                probe.switchTime = -1;
                 updateOrbit(probe, mesh, field, 0., 0., 0., true);
                 updateOrbit(probe, mesh, field, 1., 0., 1.e99, true);
                 if (probe.driving || probe.switchTime != 0 || probe.work || probe.torque)
                     throw std::runtime_error("DWD torque switch regression");
                 std::cout << "DWD release latch passed on probe" << std::endl;
             }
-            if (!e.orbit.driving && !s.regression)
+            if ((!s.regression || s.comparison) && e.orbit.l1Density >= s.testL1Cutoff)
                 throw std::runtime_error("Double_Det requires detached initial conditions at L1");
-            supernova::captureHydro(history, mesh, field, 0.);
+            supernova::captureHydro(history, mesh, field, 0., 0, s.burning);
             Diagnostics stats;
             inspect(mesh, e.orbit, policy, &stats);
             report(out, mesh, field, stats, e);
@@ -574,10 +591,10 @@ namespace {
                 auto const next = inspect(mesh, e.orbit, policy, nullptr);
                 if (!next.empty()) field.regrid(next);
             }
-            updateOrbit(e.orbit, mesh, field, e.time, dt, cutoff, s.regression);
+            updateOrbit(e.orbit, mesh, field, e.time, dt, s.testL1Cutoff, s.regression, 1.e5 * s.driveKmS);
             Diagnostics stats;
             inspect(mesh, e.orbit, policy, &stats);
-            supernova::captureHydro(history, mesh, field, e.time);
+            supernova::captureHydro(history, mesh, field, e.time, 0, s.burning);
             report(out, mesh, field, stats, e);
             if (e.cycle % s.checkpoint == 0 || !advancing())
                 save(mesh, s, e, history.size(), gravity);
