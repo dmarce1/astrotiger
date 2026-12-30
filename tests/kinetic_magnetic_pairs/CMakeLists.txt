@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.20)
+project(kinetic_magnetic_pairs LANGUAGES CXX)
+
+enable_testing()
+foreach(program IN ITEMS check example)
+  add_executable(kinetic_pairs_${program} ${program}.cpp)
+  target_include_directories(kinetic_pairs_${program} PRIVATE ../../include)
+  target_compile_features(kinetic_pairs_${program} PRIVATE cxx_std_23)
+  add_test(NAME kinetic_pairs_${program} COMMAND kinetic_pairs_${program})
+endforeach()
+set_tests_properties(kinetic_pairs_example PROPERTIES PASS_REGULAR_EXPRESSION "secondary")
