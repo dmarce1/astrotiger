@@ -73,13 +73,24 @@ class Ejecta:
     diagnostics: dict
 
 
-def replay(times, trace, *, rtol=1.e-7, freeze_cold=False):
+def samples(times, trace):
+    """Validate one native trace and stream its thermodynamic knots in cgs."""
     rows = trace.rows
     if (not isfinite(trace.mass) or trace.mass <= 0 or rows.shape != (len(times), 10)
             or not np.isfinite(rows).all() or np.any(rows[:, 8] < 0) or np.any(rows[:, 9] > 0)):
         raise ValueError(f"Invalid mass or sample for ID {trace.id}")
-    return postprocess(zip(times, rows[:, 6], rows[:, 7]), trace.initial, rtol,
-                       freeze_cold=freeze_cold)
+    return zip(times, rows[:, 6], rows[:, 7])
+
+
+def replay(times, trace, *, rtol=1.e-7, freeze_cold=False, dense=False):
+    knots = samples(times, trace)
+    if dense:
+        from .dense import replay as burn
+        try:
+            return burn(knots, trace.initial, rtol, freeze_cold=freeze_cold).x
+        except (RuntimeError, ValueError) as error:
+            raise type(error)(f"Tracer {trace.id}: {error}") from error
+    return postprocess(knots, trace.initial, rtol, freeze_cold=freeze_cold)
 
 
 def _deposit(total, mass, x):
@@ -88,7 +99,7 @@ def _deposit(total, mass, x):
 
 
 def remap(times, traces, edges, *, explosion_s=0., origin=(0., 0., 0.), bulk=(0., 0., 0.),
-          tolerance=0.05, rtol=1.e-7, freeze_cold=False):
+          tolerance=0.05, rtol=1.e-7, freeze_cold=False, dense=False):
     """Replay an ID-ordered stream. Positions relative to the explosion center
     at explosion_s and velocities in the remnant rest frame, all in cgs.
     """
@@ -120,7 +131,7 @@ def remap(times, traces, edges, *, explosion_s=0., origin=(0., 0., 0.), bulk=(0.
         if i != trace.id:
             raise ValueError("Missing, duplicate or reordered tracer IDs")
         m = trace.mass
-        x = replay(times, trace, rtol=rtol, freeze_cold=freeze_cold)
+        x = replay(times, trace, rtol=rtol, freeze_cold=freeze_cold, dense=dense)
         total += m
         _deposit(inventory, m, x)
         row = trace.rows[-1]
@@ -178,4 +189,6 @@ def remap(times, traces, edges, *, explosion_s=0., origin=(0., 0., 0.), bulk=(0.
     checks.update(prior_age_s=prior, freeze_cold=freeze_cold, mass_g=total, unbound_g=mass, bound_g=remnant,
                   kinetic_erg=kinetic, binned_kinetic_erg=binned, vmax_cm_s=vmax,
                   rms_speed_cm_s=sqrt(2*kinetic/mass))
+    if dense:
+        checks["replay"] = "dense_sn160"
     return Ejecta(age, edges, masses, shells, ejecta, bound, checks)
