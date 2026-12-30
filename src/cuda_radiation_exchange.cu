@@ -8,6 +8,9 @@
 
 #include <cuda_runtime.h>
 
+#ifdef OCTOII_AUDIT_SLAB_EXCHANGE
+#include "../benchmark/cuda_radiation_exchange/audit.cuh"
+#endif
 #include "cuda_common.cuh"
 #include "cuda_radiation_exchange.hpp"
 #include "cuda_radiation_exchange_detail.hpp"
@@ -110,12 +113,24 @@ bool SlabWorkspace::exchange(std::vector<SlabCell> &cells, SlabExchange const &p
         storage_ = std::make_unique<Storage>(device);
     auto &s = *storage_;
     s.trial.resize(count);
+#ifdef OCTOII_AUDIT_SLAB_EXCHANGE
+    SlabAudit audit;
+#endif
     s.deviceCells.upload(cells.data(), count);
     constexpr unsigned threads = 128;
     unsigned const blocks = (count + threads - 1) / threads;
+#ifdef OCTOII_AUDIT_SLAB_EXCHANGE
+    audit.start();
+#endif
     solveSlab<<<blocks, threads>>>(s.deviceCells.data(), count, a);
+#ifdef OCTOII_AUDIT_SLAB_EXCHANGE
+    audit.stop();
+#endif
     check(cudaGetLastError(), "M1 slab implicit exchange");
     s.deviceCells.download(s.trial.data(), count);
+#ifdef OCTOII_AUDIT_SLAB_EXCHANGE
+    audit.report(reinterpret_cast<void const *>(solveSlab), s.trial.data(), count);
+#endif
     for (auto const &cell : s.trial) {
         if (!(cell.gas > 0)) return false;
     }
