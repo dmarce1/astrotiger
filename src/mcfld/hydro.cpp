@@ -56,9 +56,12 @@ namespace {
         return .5 * (m[0] * m[0] + m[1] * m[1] + m[2] * m[2]) / gas.density;
     }
 
-    bool reliableThermalEnergy(Conserved const& gas, EnergyDensity thermal) {
+    bool reliableThermalEnergy(
+        Conserved const& gas, EnergyDensity thermal, bool shockHeating = false) {
         return units::isfinite(thermal) && thermal > EnergyDensity{} &&
-            thermal >= 1.0e-3 * abs(gas.energy);
+            (thermal >= 1.0e-3 * abs(gas.energy) ||
+                (shockHeating &&
+                    thermal > 64.0 * std::numeric_limits<double>::epsilon() * abs(gas.energy)));
     }
 
     EnergyDensity entropyDensity(Pressure p, double gamma) {
@@ -85,9 +88,7 @@ namespace hydro_detail {
             return false;
         }
         EnergyDensity const conservativeThermal = gas.energy - kineticEnergy(gas);
-        bool const shockThermalReliable = shockHeating && units::isfinite(conservativeThermal) &&
-            conservativeThermal > 64.0 * std::numeric_limits<double>::epsilon() * abs(gas.energy);
-        if (reliableThermalEnergy(gas, conservativeThermal) || shockThermalReliable) {
+        if (reliableThermalEnergy(gas, conservativeThermal, shockHeating)) {
             gas.thermalEnergy = conservativeThermal;
             entropy = entropyDensity((gamma - 1.0) * conservativeThermal, gamma);
 #ifdef NDEBUG
@@ -102,10 +103,8 @@ namespace hydro_detail {
 }    // namespace hydro_detail
 namespace {
 
-    bool physical(Conserved const& gas) {
-        if (!units::isfinite(gas.density) || !units::isfinite(gas.energy) ||
-            !units::isfinite(gas.thermalEnergy) || gas.thermalEnergy < EnergyDensity{} ||
-            !(gas.density > Density{}) || !(gas.energy > EnergyDensity{})) {
+    bool physicalEnergyAndMomentum(Conserved const& gas) {
+        if (!units::isfinite(gas.energy) || !(gas.energy > EnergyDensity{})) {
             return false;
         }
         for (auto const& momentum : gas.momentum) {
@@ -113,8 +112,31 @@ namespace {
                 return false;
             }
         }
+        return true;
+    }
+
+    bool physical(Conserved const& gas) {
+        if (!units::isfinite(gas.density) || !(gas.density > Density{}) ||
+            !units::isfinite(gas.thermalEnergy) || gas.thermalEnergy < EnergyDensity{} ||
+            !physicalEnergyAndMomentum(gas)) {
+            return false;
+        }
         EnergyDensity const thermal = internalEnergy(gas);
         return thermal > EnergyDensity{} && units::isfinite(thermal);
+    }
+
+    bool synchronizePhysical(
+        Conserved& gas, EnergyDensity& entropy, double gamma, bool shockHeating) {
+        if (!synchronizeEntropy(gas, entropy, gamma, shockHeating)) {
+            return false;
+        }
+#ifdef NDEBUG
+        // Synchronization checked density and left a finite positive auxiliary.
+        // internalEnergy can only select that or a reliable conservative value.
+        return physicalEnergyAndMomentum(gas);
+#else
+        return physical(gas);
+#endif
     }
 
     bool physical(std::vector<Conserved> const& gas) {
@@ -219,9 +241,10 @@ namespace {
         for (size_t cell = 0; cell < grid.size(); ++cell) {
             bool const shockHeating =
                 first.shockHeating[cell] || (second && second->shockHeating[cell]);
-            if ((config.hydro &&
-                    !synchronizeEntropy(gas[cell], entropy[cell], config.gamma, shockHeating)) ||
-                !physical(gas[cell]) ||
+            bool const valid = config.hydro ?
+                synchronizePhysical(gas[cell], entropy[cell], config.gamma, shockHeating) :
+                physical(gas[cell]);
+            if (!valid ||
                 (coupled && grid.diffusion[cell] &&
                     !(radiation[cell] >= EnergyDensity{} && units::isfinite(radiation[cell])))) {
                 return false;
@@ -457,8 +480,7 @@ namespace {
             Conserved next = config.hydro ? gas[i] + change.gas : grid.gas[i];
             EnergyDensity entropy = change.entropy;
             if (config.hydro &&
-                (!synchronizeEntropy(next, entropy, config.gamma, change.shock) ||
-                    !physical(next))) {
+                !synchronizePhysical(next, entropy, config.gamma, change.shock)) {
                 return false;
             }
             EnergyDensity energy{};

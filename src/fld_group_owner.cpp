@@ -272,12 +272,13 @@ struct GroupOwner::Impl {
     }
 
     void couple(double dt) {
+        radiation::MultigroupStep const step(density, mu, gamma, dt, ratio);
         for (std::size_t i = 0; i < trial.size(); i += stride) {
             for (std::size_t g = 0; g < moments.size(); ++g)
                 moments[g] = {trial[i + g], 0., 0., 0.};
             auto &heat = trial[i + moments.size()];
             Exchange::Gas gas{0., 0., 0., heat};
-            exchange->solve(moments, gas, density, mu, gamma, dt, ratio);
+            exchange->solve(moments, gas, step);
             if (!positive(gas[3])) throw std::runtime_error("Invalid FLD material energy");
             heat = gas[3];
             for (std::size_t g = 0; g < moments.size(); ++g) {

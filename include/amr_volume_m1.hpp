@@ -549,6 +549,8 @@ public:
                         job_.width * r + layout_[q].box.lowerBound(0));
                     stats_.corrected += applied && owns(p);
                 }
+                std::optional<GrayStage> stage;
+                if (gas_) stage.emplace(gas_->setup.mu, gas_->setup.gamma, dt, job_.ratio);
                 for (int p = 0; p < patches(); ++p) {
                     if (!owns(p)) continue;
                     if constexpr (order == 1) {
@@ -572,7 +574,7 @@ public:
                         auto const i = box.flatten(x);
                         auto& u = trial_[p][i];
                         int const key = job_.width * level + x[0];
-                        if (gas_) gas_->apply(p, i, key, u, dt, job_.ratio);
+                        if (gas_) gas_->apply(p, i, key, u, *stage);
                         else if (wall_) veto |= !wall_->exchange(p, i, u, dt, job_.ratio);
                         else plane::scatter(u, dt * chi_ / job_.ratio);
                         veto |= !valid(u);

@@ -303,9 +303,10 @@ PacketTally tracePackets(Grid const& grid, Config const& config, DiffusionFaces 
             }
             Length const censusDistance = config.lightSpeed * packet.remaining;
             Length const segmentDistance = std::min(faceDistance, censusDistance);
+            // uniform() is in [2^-53, 1-2^-53], so -log(U) is finite and positive.
             Length const collision = scattering.opticalDepth(segmentDistance) > 0.0 ?
-                opacity_transport::distanceToOpticalDepth(
-                    scattering, -std::log(uniform(packet.randomState)), segmentDistance) :
+                opacity_transport::detail::distanceToOpticalDepth(
+                    scattering, -std::log(uniform(packet.randomState)), segmentDistance, true) :
                 units::make<Length>(std::numeric_limits<double>::infinity());
             Length const distance = std::min(segmentDistance, collision);
             double const opticalDepth = absorption.opticalDepth(distance);

@@ -33,6 +33,11 @@ void redshift(std::span<radiation::FrequencyGroup const> groups, std::span<doubl
         negative.size() != rate.size()) {
         throw std::invalid_argument("GR radiation needs one angular array per frequency band");
     }
+    detail::redshiftValidated(groups, positive, negative, rate);
+}
+
+void detail::redshiftValidated(std::span<radiation::FrequencyGroup const> groups,
+    std::span<double const> positive, std::span<double const> negative, std::span<double> rate) {
     // Endeve et al., ORNL/TM-2014/571, (A.8)-(A.10). The energy weight gives
     // the gray work term and -d_nu(nu * dln(nu)/dt * I_nu). One numerical
     // flux per internal edge makes the energy-space divergence telescope.

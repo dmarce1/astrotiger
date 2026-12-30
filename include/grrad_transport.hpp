@@ -66,6 +66,10 @@ private:
     friend void advanceCoupled(Transport &, Shape, Vec const &, double, std::span<Cell const>,
         std::span<double const>, std::span<Cell>, std::span<double>, Opacity const &, bool,
         fo_ccz4::Parameters const &, std::span<radiation::FrequencyGroup const>);
+    // The enclosing stage validates material once per point, before the band loop.
+    Moments evaluateValidated(Frame const &frame, std::span<double const> u, std::span<double> rhs,
+        std::span<double> flux, Material const &matter, State *gasGain,
+        std::span<double> positive, std::span<double> negative);
     Moments updateCell(Frame const &frame, std::size_t cell, double dt, Material const &matter,
         std::span<double const> input, std::span<double> output, State &gain,
         std::span<radiation::FrequencyGroup const> groups, Shape const &left, Shape const &right,
