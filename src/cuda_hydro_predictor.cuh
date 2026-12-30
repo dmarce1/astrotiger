@@ -272,7 +272,8 @@ __global__ void predictFaces(Basis<D> const* basis, SpaceTime<D> const* spaceTim
         auto const rState = evaluate(b, a, right, b.endpoint[d][0][j], time);
         double const factor = D == 3 && rotation ? rotation[cells[i].rotationSlot].factor[time] : 1;
         double const w = factor * speed(params, b, cells[i], d, q);
-        auto const value = riemann(lState, rState, d, params, w, false, nullptr);
+        bool const transverse = (cells[i].transverse & (1u << d)) != 0;
+        auto const value = riemann(lState, rState, d, params, w, transverse, nullptr);
         for (int f = 0; f < M::fields; ++f) {
             samples[f][t] = value.u[f];
         }
@@ -325,7 +326,8 @@ __global__ void predictPlanarFaces(Basis<2> const *basis, SpaceTime<2> const *sp
         auto const lState = evaluate(b, a, left[slot], q, time);
         auto const rState = evaluate(b, a, right[slot], b.endpoint[d][0][j], time);
         double const w = speed(params, b, cells[i], d, q);
-        auto const value = riemann(lState, rState, d, params, w, false, nullptr);
+        bool const transverse = (cells[i].transverse & (1u << d)) != 0;
+        auto const value = riemann(lState, rState, d, params, w, transverse, nullptr);
         for (int f = 0; f < M::fields; ++f) samples[f].value[t] = value.u[f];
     }
     __syncthreads();

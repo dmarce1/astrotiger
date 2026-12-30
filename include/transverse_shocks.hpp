@@ -31,6 +31,10 @@ class TransverseShocks {
     size_t width_ = 0;
 
 public:
+    bool empty() const {
+        return flags_.empty();
+    }
+
     // Inspect each forward difference once, wrapping only periodic axes.
     // The pressure ratio test is scale free. Require compression to exclude
     // rarefactions and static pressure gradients.

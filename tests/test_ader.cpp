@@ -2,12 +2,18 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <string>
 
 #include <gtest/gtest.h>
 #include <hpx/hpx_init.hpp>
 
 #include "ader.hpp"
+#ifdef OCTOII_CUDA
+#include "cuda_backend.hpp"
+#include "cuda_hydro.hpp"
+#endif
 #include "hyper_subgrid.hpp"
+#include "options.hpp"
 #include "runge_kutta.hpp"
 
 namespace {
@@ -160,6 +166,99 @@ TEST(Ader, PeriodicCorrectorTranslatesInteriorPolynomialAndConservesAllMeans) {
         }
     }
 }
+
+struct AderShock : testing::Test {
+    std::string const saved = globalOptions.hydro.reconstruction;
+
+    void TearDown() override {
+        globalOptions.hydro.reconstruction = saved;
+    }
+
+    template <int D>
+    void check([[maybe_unused]] bool device) {
+        constexpr int width = 12;
+        constexpr double dt = 1.e-6;
+        using State = EulerStateHLLC<double, D>;
+        HyperSubgrid<double, D, width, 3, Ader, EulerStateHLLC> grid;
+        for (auto method : {"modal", "weno"}) {
+            globalOptions.hydro.reconstruction = method;
+            for (int axis = 0; axis < D; ++axis) {
+                int const tangent = (axis + 1) % D;
+                // Reuse the same batch and dt. The second prediction must
+                // clear the previous shock even though the pressure jump remains.
+                for (bool compress : {true, false}) {
+                    SCOPED_TRACE(testing::Message() << method << " normal " << axis
+                        << " compress " << compress);
+                    grid.initialize([&](auto const &x) {
+                        bool const hot = x[axis] < 0.5;
+                        double const rho = x[tangent] < 0.5 ? 1 : 0.6;
+                        double const v = hot && compress ? -0.5 : 0;
+                        double const e = (hot ? 1.6 : 1) * State::kInverseGammaMinusOne;
+                        State u;
+                        u.setDensity(rho);
+                        u.setMomentum(axis, rho * v);
+                        u.setEnergy(e + 0.5 * rho * v * v);
+                        u.setTau(State::entropyTracer(e));
+                        return u;
+                    });
+                    auto const &state = grid.state();
+                    std::array<double, State::fieldCount()> totals;
+                    for (int f = 0; f < State::fieldCount(); ++f)
+                        totals[f] = state[f][0].sum();
+#ifdef OCTOII_CUDA
+                    astro_cuda::ScopedMode const mode(
+                        device ? astro_cuda::Mode::gpu : astro_cuda::Mode::cpu);
+                    auto const before = astro_cuda::hydro::completedBatches();
+#endif
+                    grid.aderPredict(dt);
+#ifdef OCTOII_CUDA
+                    EXPECT_EQ(astro_cuda::hydro::completedBatches() - before, device ? 1u : 0u);
+#endif
+                    for (int f = 0; f < State::fieldCount(); ++f)
+                        EXPECT_NEAR(state[f][0].sum(), totals[f], 3.e-11 * D);
+                    auto const density = [&](int i, int j) {
+                        int index = 0;
+                        for (int d = 0; d < D; ++d)
+                            index = index * width + (d == axis ? i : d == tangent ? j : 0);
+                        return state.getDensity()[0][index];
+                    };
+                    // Identical normal fluxes at j=0,3,5. Both the periodic
+                    // and interior contacts lose mass at the Einfeldt rate
+                    // |sL| sR / (sR - sL) times the density jump. Here the
+                    // two speeds in magnitude are the light-side and Roe
+                    // sound speeds. Reversing the contact swaps the bounds.
+                    for (int i : {0, width - 1, 5, 8}) {
+                        double const gammaP = State::kGamma * (i < width / 2 ? 1.6 : 1);
+                        double const a = std::sqrt(gammaP / 0.6);
+                        double const roe = std::sqrt(gammaP / std::sqrt(0.6));
+                        bool const damp = compress && (i == 0 || i == width - 1);
+                        double const loss = 0.4 * dt * width * a * roe / (a + roe);
+                        // WENO reconstructs nonconstant traces where the jumps
+                        // intersect. Check their loss within 2% of the constant
+                        // trace flux. Keep the far and static controls exact.
+                        bool const crossing = globalOptions.hydro.weno() && compress && i != 8;
+                        double const tolerance = crossing ? 0.02 * loss : 1.e-11;
+                        for (int j : {0, width / 2 - 1})
+                            EXPECT_NEAR(density(i, j) - density(i, 3), damp ? -loss : 0., tolerance);
+                    }
+                }
+            }
+        }
+    }
+};
+
+TEST_F(AderShock, TransverseContactAtPeriodicSeam) {
+    check<2>(false);
+    check<3>(false);
+}
+
+#ifdef OCTOII_CUDA
+TEST_F(AderShock, CudaTransverseContactAtPeriodicSeam) {
+    if (!astro_cuda::available()) GTEST_SKIP();
+    check<2>(true);
+    check<3>(true);
+}
+#endif
 
 TEST(Ader, LimitedSodRemainsPhysicalAndConservative) {
     char name[] = "ader_test";
