@@ -416,6 +416,9 @@ target_link_libraries(hpx_patches PRIVATE amr_hydro)
 if(BUILD_TESTING)
   find_package(Python3 QUIET COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)
+    add_test(NAME Problems.RunOptions COMMAND ${Python3_EXECUTABLE} -B
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_run_options.py $<TARGET_FILE:octoII>)
+    set_tests_properties(Problems.RunOptions PROPERTIES TIMEOUT 180)
     add_test(NAME AmrDistributed.Catalog COMMAND ${Python3_EXECUTABLE} -B
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_amr_catalog.py $<TARGET_FILE:octoII> --core)
     add_test(NAME AmrDistributed.CatalogVolumeMoments COMMAND ${Python3_EXECUTABLE} -B

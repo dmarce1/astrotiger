@@ -15,7 +15,19 @@ def invoke(exe, work, *args, reject=None):
     expected = 1 if reject else 0
     if result.returncode != expected or (reject and (reject not in log or "problem=" in result.stdout)):
         raise RuntimeError(f"{args} returned {result.returncode}, expected {expected} {reject or ''}\n{log}")
-    return result.stdout
+    return log
+
+
+def check_syntax(exe, work):
+    for key in ("grid.cellsPerAxis", "run.problem"):
+        log = invoke(exe, work, f"--{key}=", reject="--help")
+        if key not in log or "octoII:" not in log:
+            raise RuntimeError(f"Missing option name or usage diagnostic for {key}\n{log}")
+    # Valid syntax reaches normal validation inside hpx_main.
+    log = invoke(exe, work, "--grid.cellsPerAxis=0", reject="--grid.cellsPerAxis must be positive")
+    if "Use --help" in log:
+        raise RuntimeError(f"Runtime error reported as an initialization error\n{log}")
+    invoke(exe, work, "--help")
 
 
 def check_finite(exe, work):
@@ -43,4 +55,6 @@ def check_finite(exe, work):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
-        check_finite(Path(sys.argv[1]).resolve(), Path(tmp))
+        exe = Path(sys.argv[1]).resolve()
+        check_syntax(exe, Path(tmp))
+        check_finite(exe, Path(tmp))
