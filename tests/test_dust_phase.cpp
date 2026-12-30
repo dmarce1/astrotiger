@@ -224,6 +224,64 @@ TEST(DustPhase, RadiationAndPhaseUseTheSameNewRadiusAndTemperature) {
     }
 }
 
+TEST(DustPhase, EachLightCellReceivesEmissionAtTheConvergedTemperature) {
+    // Choose units so a_R T0^4 = 1 without changing global constants.
+    // With no drag, sticking or flux, each light balance is scalar.
+    auto const t0 = std::pow(1. / getCodeConstants().aR, .25);
+    auto const cv = 1. / t0;
+    constexpr double rho = .25, radius = .25;
+    constexpr std::array q{.5, .8};
+    dust::ThermalModel const law(std::array{dust::Grain{radius, 1.}}, std::array{cv},
+        std::array{3. * t0, inf},
+        std::array{dust::Optics{0., 0., q[0]}, dust::Optics{0., 0., q[1]}});
+    auto const check = [&](auto &s) {
+        s.dust = {{rho, {}, rho}};
+        s.gasLinks = {{0, 0, 1., 1.}};
+        s.lightLinks = {{0, 0, .25, 1.}, {0, 1, .75, 1.}};
+        s.light = {Light({0., 0., 0., .08}), Light({0., 0., 0., .02}),
+            Light({0., 0., 0., .03}), Light({0., 0., 0., .09})};
+        auto const old = s.light;
+        double const dt = .2 / law.c();
+        s.solve(dt);
+        auto const t = s.dust[0].thermal / (rho * cv);
+        EXPECT_LT(t, .99 * t0);
+        double balance = s.dust[0].thermal - rho;
+        for (std::size_t j = 0; j < old.size(); ++j) {
+            auto const g = j % 2;
+            double const depth = dt * law.c() * .75 * rho * q[g] / radius;
+            double const b = law.aR() * std::pow(t, 4) *
+                radiation::planckBand(g ? law.upper(0) / t : 0., law.upper(g) / t).fraction;
+            EXPECT_NEAR(s.light[j][3], (old[j][3] + depth * b) / (1. + depth), 2.e-13);
+            balance += s.lightLinks[j / 2].dustFraction * (s.light[j][3] - old[j][3]);
+        }
+        EXPECT_NEAR(balance, 0., 2.e-13);
+    };
+
+    dust::PhaseMaterial material;
+    material.drag = false;
+    material.sticking = 0.;
+    material.gasConstant = material.vaporConstant = cv;
+    dust::PhaseSystem single(law, material, gm);
+    single.gas = {{1., .1, {}, 1.5}};
+    single.seeds = {rho};
+    check(single);
+
+    dust::PhaseMixture mix;
+    mix.drag = mix.rebin = false;
+    mix.gasConstant = cv;
+    auto &m = mix.materials.emplace_back();
+    m.sticking = 0.;
+    m.heat = dust::HeatCapacity(cv);
+    m.vaporConstant = cv;
+    dust::MixtureSystem mixed(law, mix, gm);
+    mixed.gas = {{1., {}, 1.5}};
+    mixed.vapor = {.1};
+    mixed.solid = {rho};
+    mixed.core = {0.};
+    mixed.number = {3. * rho / (4. * std::numbers::pi * std::pow(radius, 3))};
+    check(mixed);
+}
+
 TEST(DustPhase, ColdGrowthInterpolatesOpticalAreaBetweenSizes) {
     dust::ThermalModel const law(grains, std::array{1.5, 1.5}, std::array{inf},
         std::array{dust::Optics{.2, 0., 0.}, dust::Optics{1., 0., 0.}});
