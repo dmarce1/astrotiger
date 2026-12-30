@@ -146,6 +146,22 @@ TEST(Util, BinomialCoefficientsAvoidIntermediateOverflow) {
     EXPECT_EQ(binco(1, 2), 0);
 }
 
+TEST(Util, FractionalBinomialsStayFinitePastTheMiddle) {
+    // C(m - 1/2, m) = C(2m, m) / 4^m. Reference values rounded
+    // from the exact integer numerator and power-of-two denominator.
+    auto const check = []<typename T>(T m, T expected) {
+        volatile T upper = m - T(.5);
+        std::feclearexcept(FE_ALL_EXCEPT);
+        T const tolerance = 32 * std::numeric_limits<T>::epsilon() * expected;
+        EXPECT_NEAR(binco(T(upper), m), expected, tolerance);
+        EXPECT_NEAR(binco(T(upper), m - 1), 2 * m * expected, 2 * m * tolerance);
+        EXPECT_NEAR(binco(T(upper), m + 1), -expected / (2 * (m + 1)), tolerance / m);
+        EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID | FE_DIVBYZERO), 0);
+    };
+    check(150.f, 0.04602751441903444f);
+    check(1100., 0.017009023039939734);
+}
+
 TEST(Util, BinomialIndexMustAllowTheNextIncrement) {
     EXPECT_THROW(binco(-1.f, 0x1p24f), std::overflow_error);
     EXPECT_THROW(binco(1.5, 0x1p53), std::overflow_error);
@@ -153,6 +169,115 @@ TEST(Util, BinomialIndexMustAllowTheNextIncrement) {
     EXPECT_THROW(binco(std::numeric_limits<float>::quiet_NaN(), 1.f), std::domain_error);
     EXPECT_EQ(binco(0x1p24f, 0x1p24f - 1.f), 0x1p24f);
     EXPECT_EQ(binco(0x1p54, 0x1p54), 1.);
+}
+
+TEST(Util, IntegerSquaresCheckTheResultType) {
+    static_assert(sqr(-46340) == 2147395600);
+    static_assert(sqr(std::uint16_t(255)) == 65025);
+    EXPECT_THROW(sqr(46341), std::overflow_error);
+    EXPECT_THROW(sqr(std::uint16_t(65535)), std::overflow_error);
+    EXPECT_THROW(sqr(65536u), std::overflow_error);
+    EXPECT_EQ(sqr(-1.5), 2.25);
+}
+
+TEST(Util, IntegerPowersCheckTheResultType) {
+    static_assert(ipow(-2, 31) == std::numeric_limits<int>::min());
+    static_assert(ipow(-1, std::numeric_limits<int>::min()) == 1);
+    static_assert(ipow(0, 0) == 1);
+    static_assert(ipow(3, -2) == 0);
+    EXPECT_EQ(ipow(std::uint16_t(255), 2), 65025);
+    EXPECT_THROW(ipow(std::uint16_t(256), 2), std::overflow_error);
+    EXPECT_THROW(ipow(2, 31), std::overflow_error);
+    EXPECT_THROW(ipow(65536u, 2), std::overflow_error);
+    EXPECT_THROW(ipow(0, -1), std::domain_error);
+}
+
+TEST(Util, NegativeBinomialIndexIsZeroForGeneralUpperArguments) {
+    EXPECT_EQ(binco(1.5, -1.), 0.);
+    EXPECT_EQ(binco(-2., -1.), 0.);
+    EXPECT_EQ(binco(-2., 0.), 1.);
+    EXPECT_EQ(binco(-2., 3.), -4.);
+}
+
+TEST(Util, SignedBinomialCoefficientsAgreeWithGeneralUpperArguments) {
+    EXPECT_EQ(binco(-2, 3), -4);
+    EXPECT_EQ(binco(-2, 4), 5);
+    EXPECT_EQ(binco(-2, -1), 0);
+    EXPECT_EQ(binco(-2, 0), 1);
+    constexpr int high = std::numeric_limits<int>::max();
+    constexpr int low = std::numeric_limits<int>::min();
+    EXPECT_EQ(binco(low, 1), low);
+    EXPECT_EQ(binco(-1, high), -1);
+    EXPECT_EQ(binco(-2, high), low);
+    EXPECT_EQ(binco(-2, high - 1), high);
+    EXPECT_THROW(binco(low, 2), std::overflow_error);
+    EXPECT_THROW(binco<std::int8_t>(-16, 2), std::overflow_error);
+    EXPECT_THROW(binco<std::int8_t>(-9, 3), std::overflow_error);
+}
+
+TEST(Util, IntegerScalingRetainsLowBitsUntilTruncation) {
+    std::array values{16777219, -16777219};
+    auto divided = values;
+    values *= .5f;
+    divided /= 2.f;
+    EXPECT_EQ(values, (std::array{8388609, -8388609}));
+    EXPECT_EQ(divided, values);
+    constexpr auto high = std::numeric_limits<std::uint64_t>::max();
+    std::array<std::uint64_t, 2> wide{high, high - 2};
+    wide *= 1.;
+    wide /= 1.;
+    EXPECT_EQ(wide[0], high);
+    wide *= .75;
+    EXPECT_EQ(wide[0], high / 4 * 3 + 2);
+    EXPECT_EQ(wide[1], high / 4 * 3);
+    EXPECT_THROW(wide *= 2., std::overflow_error);
+}
+
+TEST(Util, PreciselyRepresentableInputsCanHaveWideScaledResults) {
+    std::array x{16777215, -16777215};
+    x *= 3.f;
+    EXPECT_EQ(x, (std::array{50331645, -50331645}));
+    x = {16777213, -16777213};
+    x /= .75f;
+    EXPECT_EQ(x, (std::array{22369617, -22369617}));
+    Matrix<int, 2, 1> m{65535, -65535};
+    m *= 32768.5f;
+    EXPECT_EQ(m(0), std::numeric_limits<int>::max());
+    EXPECT_EQ(m(1), -std::numeric_limits<int>::max());
+    std::array wide{9007199254740991LL, -9007199254740991LL};
+    wide *= 3.;
+    EXPECT_EQ(wide, (std::array{27021597764222973LL, -27021597764222973LL}));
+}
+
+TEST(Util, ScaleRangeErrorsDoNotRaiseFloatingPointOverflow) {
+    volatile int initial = 8;
+    std::array<int, 1> a{initial};
+    std::feclearexcept(FE_ALL_EXCEPT);
+    EXPECT_THROW(a *= std::numeric_limits<float>::max(), std::overflow_error);
+    EXPECT_THROW(a /= std::numeric_limits<float>::min(), std::overflow_error);
+    EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID | FE_DIVBYZERO), 0);
+    EXPECT_EQ(a[0], 8);
+    a[0] = 0;
+    a *= std::numeric_limits<float>::max();
+    a /= std::numeric_limits<float>::min();
+    EXPECT_EQ(a[0], 0);
+}
+
+TEST(Matrix, IntegerScalingControlsExtremeExponentsAndSigns) {
+    constexpr auto high = std::numeric_limits<std::int64_t>::max();
+    Matrix<std::int64_t, 2, 1> m{high, -high};
+    m /= -2.;
+    EXPECT_EQ(m(0), -(high / 2));
+    EXPECT_EQ(m(1), high / 2);
+    EXPECT_THROW(m /= 0x1p-1000, std::overflow_error);
+    EXPECT_THROW(m *= 0x1p1000, std::overflow_error);
+    m *= 0x1p-1000;
+    EXPECT_EQ(m(0), 0);
+    EXPECT_EQ(m(1), 0);
+    m(0) = std::numeric_limits<std::int64_t>::min();
+    EXPECT_THROW(m /= -1., std::overflow_error);
+    m /= 0x1p1000;
+    EXPECT_EQ(m(0), 0);
 }
 
 TEST(Util, NegativeExponentsAvoidOverflow) {
@@ -756,6 +881,57 @@ TEST(Matrix, LuKeepsFiniteUpdatesAcrossOverflowingProducts) {
     };
     check(0x1p127f);
     check(0x1p1023);
+}
+
+TEST(Matrix, LuNarrowsOnlyAfterOppositeTermsCancel) {
+    auto const check = []<typename T>(T high) {
+        // L(2,0) and L(2,1) are both one. The two upper entries
+        // cancel, but the first partial update would produce 2 * high.
+        SquareMatrix<T, 3> const a{1, 0, -high, 0, 1, high, 1, 1, high};
+        std::feclearexcept(FE_ALL_EXCEPT);
+        EXPECT_EQ(matrixLUDecompose(a), a);
+        auto lu = a;
+        matrixLURecompose(lu);
+        EXPECT_EQ(lu, a);
+        EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID | FE_DIVBYZERO), 0);
+    };
+    check(std::numeric_limits<int>::max());
+    check(std::numeric_limits<std::int64_t>::max());
+    check(0x1p127f);
+    check(0x1p1023);
+}
+
+TEST(Matrix, LuExtremeColumnPreservesAnUnrelatedZeroPivot) {
+    SquareMatrix<double, 3> const a{3., 3., 0., 1., 1., 1., 0., 0., 0x1p1023};
+    EXPECT_THROW(matrixLUDecompose(a), std::domain_error);
+}
+
+TEST(Matrix, LuScaledRepeatedColumnsKeepTheirZeroPivot) {
+    auto const check = []<typename T>(T top, T bottom) {
+        SquareMatrix<T, 3> a{top, top, 0, bottom, bottom, 1, 0, 0, 1};
+        std::feclearexcept(FE_ALL_EXCEPT);
+        EXPECT_THROW(matrixLUDecompose(a), std::domain_error);
+        // One ULP separates these columns. Preserve that pivot exactly.
+        a(1, 1) = std::nextafter(bottom, std::numeric_limits<T>::max());
+        auto const factors = matrixLUDecompose(a);
+        EXPECT_EQ(factors(1, 1), a(1, 1) - bottom);
+        EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID | FE_DIVBYZERO), 0);
+    };
+    check(3 * 0x1p80f, 0x1p80f);
+    check(3 * 0x1p600, 0x1p600);
+    check(3 * 0x1p1022, 0x1p1022);
+    check(3.f, 0x1p127f);
+    check(3., 0x1p1023);
+}
+
+TEST(Matrix, LuNarrowsAfterDividingByThePivot) {
+    constexpr int h = std::numeric_limits<int>::max() - 1;
+    constexpr SquareMatrix<int, 3> a{1, -h, 0, 0, 3, 0, 1, h, 1};
+    constexpr SquareMatrix<int, 3> factors{1, -h, 0, 0, 3, 0, 1, 2 * (h / 3), 1};
+    EXPECT_EQ(matrixLUDecompose(a), factors);
+    auto lu = factors;
+    matrixLURecompose(lu);
+    EXPECT_EQ(lu, a);
 }
 
 TEST(Matrix, LuProductKeepsWideIntermediateColumns) {
