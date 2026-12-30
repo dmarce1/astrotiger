@@ -46,9 +46,7 @@ namespace {
     };
 
 #ifdef OCTOII_DWD
-    void runDwd(Run const &run) {
-        dwd::evolve(dwd::input, run.finalTime);
-    }
+    void runDwd(Run const &run) { dwd::evolve(dwd::input, run.finalTime); }
 #endif
 
     constexpr Problem catalog[] = {
