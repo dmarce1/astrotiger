@@ -883,6 +883,39 @@ TEST(Matrix, LuKeepsFiniteUpdatesAcrossOverflowingProducts) {
     check(0x1p1023);
 }
 
+TEST(Matrix, LuNarrowsOnlyAfterOppositeTermsCancel) {
+    auto const check = []<typename T>(T high) {
+        // L(2,0) and L(2,1) are both one. The two upper entries
+        // cancel, but the first partial update would produce 2 * high.
+        SquareMatrix<T, 3> const a{1, 0, -high, 0, 1, high, 1, 1, high};
+        std::feclearexcept(FE_ALL_EXCEPT);
+        EXPECT_EQ(matrixLUDecompose(a), a);
+        auto lu = a;
+        matrixLURecompose(lu);
+        EXPECT_EQ(lu, a);
+        EXPECT_EQ(std::fetestexcept(FE_OVERFLOW | FE_INVALID | FE_DIVBYZERO), 0);
+    };
+    check(std::numeric_limits<int>::max());
+    check(std::numeric_limits<std::int64_t>::max());
+    check(0x1p127f);
+    check(0x1p1023);
+}
+
+TEST(Matrix, LuExtremeColumnPreservesAnUnrelatedZeroPivot) {
+    SquareMatrix<double, 3> const a{3., 3., 0., 1., 1., 1., 0., 0., 0x1p1023};
+    EXPECT_THROW(matrixLUDecompose(a), std::domain_error);
+}
+
+TEST(Matrix, LuNarrowsAfterDividingByThePivot) {
+    constexpr int h = std::numeric_limits<int>::max() - 1;
+    constexpr SquareMatrix<int, 3> a{1, -h, 0, 0, 3, 0, 1, h, 1};
+    constexpr SquareMatrix<int, 3> factors{1, -h, 0, 0, 3, 0, 1, 2 * (h / 3), 1};
+    EXPECT_EQ(matrixLUDecompose(a), factors);
+    auto lu = factors;
+    matrixLURecompose(lu);
+    EXPECT_EQ(lu, a);
+}
+
 TEST(Matrix, LuProductKeepsWideIntermediateColumns) {
     constexpr double high = 0x1p1023;
     SquareMatrix<double, 2> const lu{1, high, 2, -high};

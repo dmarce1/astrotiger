@@ -26,29 +26,21 @@ namespace matrix_detail {
 
 using container_detail::checkedEntry;
 
-// Widen before multiplying. The product can be out of range even when
-// the complete update fits in the original matrix entry.
 template <bool subtract, typename T>
 constexpr void luUpdate(T& entry, T const& lower, T const& upper) {
-    if constexpr (std::is_integral_v<T>) {
-        using Wide = std::conditional_t<std::is_signed_v<T>, __int128_t, __uint128_t>;
-        Wide const product = Wide(lower) * upper;
-        entry = checkedEntry<T>(subtract ? entry - product : entry + product);
-    } else {
-        if constexpr (std::is_floating_point_v<T>) {
-            // Fuse only at the overflow boundary. An ordinary rounded
-            // product can be essential to reproducing an exact zero pivot.
-            T const a = std::abs(lower), b = std::abs(upper);
-            if ((a > 0x1p60 || b > 0x1p60) && a > 1 && b >= std::numeric_limits<T>::max() / a) {
-                entry = std::fma(subtract ? -lower : lower, upper, entry);
-                return;
-            }
+    if constexpr (std::is_floating_point_v<T>) {
+        // Fuse only at the overflow boundary. An ordinary rounded
+        // product can be essential to reproducing an exact zero pivot.
+        T const a = std::abs(lower), b = std::abs(upper);
+        if ((a > 0x1p60 || b > 0x1p60) && a > 1 && b >= std::numeric_limits<T>::max() / a) {
+            entry = std::fma(subtract ? -lower : lower, upper, entry);
+            return;
         }
-        if constexpr (subtract)
-            entry -= lower * upper;
-        else
-            entry += lower * upper;
     }
+    if constexpr (subtract)
+        entry -= lower * upper;
+    else
+        entry += lower * upper;
 }
 
 // Fraction-free Gauss-Jordan (Bareiss) on [A | I]. Each update divides
@@ -557,28 +549,100 @@ void matrixQRDecomposition(
     }
 }
 
+namespace matrix_detail {
+
+// Doolittle's inner products let the complete entry cancel before it
+// is stored. Reverse both indices to reconstruct in place from L and U.
+template <bool decompose, typename T, int extent>
+constexpr void luByEntry(SquareMatrix<T, extent>& a) {
+    for (int r = 0; r < extent; ++r) {
+        int const i = decompose ? r : extent - 1 - r;
+        if constexpr (decompose) {
+            if (i > 0 && a(i - 1, i - 1) == 0)
+                throw std::domain_error("Zero pivot in unpivoted LU decomposition");
+        }
+        for (int c = 0; c < extent; ++c) {
+            int const j = decompose ? c : extent - 1 - c;
+            int const n = std::min(i, j);
+            if constexpr (std::is_integral_v<T>) {
+                auto const lower = [&](int k) { return !decompose && k == i ? T(1) : a(i, k); };
+                auto const upper = [&](int k) { return a(k, j); };
+                if constexpr (decompose) {
+                    auto const sum = container_detail::integerDot<__int128_t>(n, lower, upper);
+                    __int128_t value;
+                    if (__builtin_sub_overflow(a(i, j), sum, &value))
+                        throw std::overflow_error("Integer LU entry out of range");
+                    if (i > j) {
+                        __int128_t const pivot = a(j, j);
+                        if (pivot == -1 && value == std::numeric_limits<__int128_t>::min())
+                            throw std::overflow_error("Integer LU quotient out of range");
+                        if (value % pivot != 0)
+                            throw std::domain_error("LU decomposition requires fractional entries");
+                        value /= pivot;
+                    }
+                    a(i, j) = checkedEntry<T>(value);
+                } else {
+                    a(i, j) = container_detail::integerDot<T>(n + 1, lower, upper);
+                }
+            } else {
+                // A partial sum can overflow before a subsequent term
+                // cancels it or a subdiagonal entry is divided by its pivot.
+                long double value = a(i, j);
+                if constexpr (decompose) {
+                    // Preserve ordinary rounded updates until a product
+                    // or partial sum needs extra exponent range.
+                    constexpr T limit = ipow(T(2), std::numeric_limits<T>::max_exponent / 2 - 1);
+                    T partial = a(i, j);
+                    int k = 0;
+                    for (; k < n; ++k) {
+                        if (std::abs(partial) > std::numeric_limits<T>::max() / 2 ||
+                            std::abs(a(i, k)) > limit || std::abs(a(k, j)) > limit)
+                            break;
+                        partial -= a(i, k) * a(k, j);
+                    }
+                    if (k == n) {
+                        a(i, j) = i > j ? partial / a(j, j) : partial;
+                        continue;
+                    }
+                    value = partial;
+                    for (; k < n; ++k)
+                        value -= static_cast<long double>(a(i, k)) * a(k, j);
+                    if (i > j)
+                        value /= a(j, j);
+                } else {
+                    if (i > j)
+                        value *= a(j, j);
+                    for (int k = n - 1; k >= 0; --k)
+                        value += static_cast<long double>(a(i, k)) * a(k, j);
+                }
+                a(i, j) = static_cast<T>(value);
+            }
+        }
+    }
+}
+
+}    // namespace matrix_detail
+
 template <typename T, int extent>
 constexpr auto matrixLUDecompose(SquareMatrix<T, extent> A) {
+    if constexpr (std::is_integral_v<T>) {
+        matrix_detail::luByEntry<true>(A);
+        return A;
+    } else if constexpr (extent > 2 && matrix_detail::canWiden<T>) {
+        if (matrix_detail::needsWideRange<4>(A)) {
+            matrix_detail::luByEntry<true>(A);
+            return A;
+        }
+    }
     for (int n = 0; n < extent - 1; n++) {
         T const pivot = A(n, n);
         if constexpr (std::is_arithmetic_v<T>) {
-            if (pivot == 0) {
+            if (pivot == 0)
                 throw std::domain_error("Zero pivot in unpivoted LU decomposition");
-            }
         }
-        for (int k = n + 1; k < extent; k++) {
-            if constexpr (std::is_integral_v<T>) {
-                // Widen first so the lowest signed value divided by -1 is checked.
-                __int128_t const value = A(k, n);
-                if (value % pivot != 0) {
-                    throw std::domain_error("LU decomposition requires fractional entries");
-                }
-                A(k, n) = matrix_detail::checkedEntry<T>(value / pivot);
-            } else {
-                // The quotient may be finite even when the reciprocal overflows.
-                A(k, n) /= pivot;
-            }
-        }
+        // The quotient may be finite even when the reciprocal overflows.
+        for (int k = n + 1; k < extent; k++)
+            A(k, n) /= pivot;
         for (int j = n + 1; j < extent; j++) {
             for (int k = n + 1; k < extent; k++) {
                 matrix_detail::luUpdate<true>(A(k, j), A(k, n), A(n, j));
@@ -656,22 +720,21 @@ void matrixLUMultiply(SquareMatrix<T, extent> const& LU, Matrix<T, extent, inner
 
 template <typename T, int extent>
 void matrixLURecompose(SquareMatrix<T, extent>& A) {
+    if constexpr (std::is_integral_v<T>) {
+        return matrix_detail::luByEntry<false>(A);
+    } else if constexpr (extent > 2 && matrix_detail::canWiden<T>) {
+        if (matrix_detail::needsWideRange<4>(A))
+            return matrix_detail::luByEntry<false>(A);
+    }
     for (int n = extent - 2; n >= 0; n--) {
         for (int j = n + 1; j < extent; j++) {
             for (int k = n + 1; k < extent; k++) {
                 matrix_detail::luUpdate<false>(A(k, j), A(k, n), A(n, j));
             }
         }
-        T a = A(n, n);
-        for (int k = n + 1; k < extent; k++) {
-            if constexpr (std::is_integral_v<T>) {
-                T product = 0;
-                matrix_detail::luUpdate<false>(product, A(k, n), a);
-                A(k, n) = product;
-            } else {
-                A(k, n) *= a;
-            }
-        }
+        T const a = A(n, n);
+        for (int k = n + 1; k < extent; k++)
+            A(k, n) *= a;
     }
 }
 
