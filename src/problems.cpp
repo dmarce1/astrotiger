@@ -62,7 +62,7 @@ namespace {
         {"sod", 0.125, kHydro, runHydro, "periodic Sod shock tube", true},
         {"sedov", 0.1, kHydro, runHydro, "cylindrical Sedov blast", true},
         {"cosmology_3d", 0.01, {16, kHydro.order}, runAmrGravity,
-            "2LPT gas and dark matter at a fixed epoch"},
+            "2LPT gas and dark matter, fixed or expanding"},
         {"sod_3d", 0.125, {16, kHydro.order}, runHydro, "periodic 3D Sod shock tube", true},
         {"sedov_3d", 0.01, {16, kHydro.order}, runHydro, "spherical Sedov blast", true},
         {"noh", 0.6, kHydro, runHydro, "cylindrical Noh implosion"},

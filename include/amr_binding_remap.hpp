@@ -106,7 +106,7 @@ public:
         auto const add = [&](dark_matter::Vector const &x, double delta) {
             auto const [p, i] = particleCell(mesh, length, x);
             double const h = length / (mesh.baseWidth() * amr::refinementPower(mesh.region(p).level));
-            work[p][i] += delta / (h * h * h);
+            work[p][i] += scale * delta / (h * h * h);
         };
         for (size_t j = 0; j < bodies.size(); ++j) {
             add(bodies[j].position, before[j] - after[j]);

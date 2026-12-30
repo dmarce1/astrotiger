@@ -25,9 +25,11 @@ struct GasProjection {
     double a, length, baryons, cold, internal;
     long double inverseVolume;
     dark_matter::detail::Cloud cloud;
+    bool live;
 
     // The same arithmetic applies to local bodies and crossing clouds.
     void convert(dark_matter::Particle &body) const {
+        if (live) return;    // Generator already supplies comoving x and p = a v_pec.
         for (int d = 0; d < 3; ++d) {
             body.position[d] = dark_matter::detail::wrap(a * body.position[d], length);
             body.momentum[d] /= a;
@@ -54,13 +56,15 @@ inline GasProjection gasProjection(int width, double length, double specificHeat
     double const matter = bg.omegaB + bg.omegaC;
     double const baryons = bg.omegaB / matter;
     double const cold = bg.omegaC / matter;
+    // The console sends the already converted specific energy to owners.
+    bool const live = options.grid.scale.enabled();
     double const internal = specificHeat ? specificHeat :
-        bg.baryonPressureRatio(a) * LptGas::kInverseGammaMinusOne;
+        (bg.baryonPressureRatio(a) * LptGas::kInverseGammaMinusOne) * (live ? a * a : 1.);
     if (!(internal > 0 && std::isfinite(internal))) {
         throw std::invalid_argument("Invalid initial gas thermal energy");
     }
     return {a, length, baryons, cold, internal,
-        dark_matter::detail::inverseCellVolume(width, length), {width, length}};
+        dark_matter::detail::inverseCellVolume(width, length), {width, length}, live};
 }
 
 std::pair<double, double> initialEntropy(auto &mesh) {
@@ -103,7 +107,7 @@ inline void reportGas(GasProjection const &projection, std::array<double, 5> con
     std::printf("lpt_epoch=%.17g physical_box=%.17g distributed_2lpt=%d "
                 "gas_mass=%.17g gas_density_min=%.17g gas_density_max=%.17g "
                 "gas_px=%.17g gas_py=%.17g gas_pz=%.17g gas_energy=%.17g gas_specific_internal=%.17g\n",
-        a, length, int(options.amr.distributed), gasMass, low, high,
+        a, projection.live ? a * length : length, int(options.amr.distributed), gasMass, low, high,
         gas[0] * volume, gas[1] * volume, gas[2] * volume, gas[4] * volume, internal);
 }
 

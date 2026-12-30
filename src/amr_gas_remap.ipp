@@ -227,7 +227,7 @@ void settle(auto &mesh, double length, double mean, Field &work, Field const &ph
                                                    in[src].at(cursor[src]++);
             auto const [p, i] = amr::gravity_work::particleCell(mesh, length, body.position);
             double const h = length / (mesh.baseWidth() * amr::refinementPower(mesh.region(p).level));
-            work[p][i] += delta / (h * h * h);
+            work[p][i] += scale * delta / (h * h * h);
         }
         for (std::size_t peer = 0; peer < in.size(); ++peer)
             if (in[peer].size() != cursor[peer])

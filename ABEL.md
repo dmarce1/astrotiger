@@ -407,12 +407,37 @@ energy density of the comoving Poisson solution. With
 `w = integral(dt/a) / integral(dt/a^2)`, the separate `expansion_work`
 increment is `(w-a_start) W_start + (a_end-w) W_end`.
 A rejected step discards the trial species, energy and clocks together.
-Combined gravity and expansion checkpoints use format 14 and require the
-matching background and chemistry on restart.
+Gas-only gravity with expansion uses checkpoint format 14.
 
-Gas with dark matter still uses the stationary particle integrator.
-In `cosmology_3d` with `--run.mode=2lpt`, the initial scale sets a fixed
-physical epoch. The projection supplies physical density and thermal
-energy. Chemistry uses the epoch CMB and the code's Mpc and speed-of-light
-units. Do not override density, velocity, time or redshift in this mode.
-The network does not implement star formation or a live expanding particle box.
+### Live expansion from 2LPT
+
+A single realization initializes both the gas and the cold particles.
+For a small periodic example with local FFTW, run
+
+```sh
+build/octoII --hpx:threads=1 --run.problem=cosmology_3d --lpt.live=true \
+  --grid.cellsPerAxis=4 --amr.blockSize=2 --grid.boxLength=8 \
+  --grid.scale.initial=.02 --lpt.closePack=true --initial.particleCount=128 \
+  --lpt.sigma8=.02 --abel.hydro=true --checkpoint.interval=1 --run.finalTime=3
+```
+
+The generator and the Friedmann clock share the flat `lpt.*` cosmology.
+Elapsed time is in Mpc/c. The network derives density, velocity, time
+and redshift from this frame. Either Abel model works. Omit the Abel
+options for an adiabatic control. Without `--lpt.live=true` the coupled
+solver keeps the initial epoch fixed and uses physical gas variables.
+
+As in [Nyx, section 3](https://ccse.lbl.gov/Publications/almgren/nyx.pdf),
+both components source the same periodic field. OctoII uses the existing
+particle solver's conformal kicks, split at the physical midpoint.
+The particle drift uses the full supercomoving interval. Gas transport
+uses that interval divided by the comoving box length because the mesh
+has unit width. The gas energy balance includes the particle kinetic
+energy per comoving volume. `abel_redshift` reports the final CMB redshift.
+
+To resume, keep the same live setting, cosmology, box, mesh and network
+and pass `--checkpoint.restart=cosmology_3d_gravity_dm.1.chk.h5` with a
+later final time. Format 15 saves the synchronized particles, gas and
+partial densities, the signed expansion state and the baryon and cold
+fractions. A restart skips 2LPT generation. Live expansion excludes
+star formation and ROCKSTAR catalogues.

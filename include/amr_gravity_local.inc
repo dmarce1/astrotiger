@@ -17,7 +17,7 @@
         });
     }
 
-    void project(double dt, std::span<dark_matter::Particle> initial) {
+    void project(double dt, double impulse, std::span<dark_matter::Particle> initial) {
         if (!initial.empty() && !mixed_) {
             throw std::invalid_argument("Particle gravity must be enabled on all localities");
         }
@@ -30,10 +30,10 @@
             if (mixedP3m()) {
                 if (dt > 0)
                     for (size_t i = 0; i < bodies_.size(); ++i)
-                        dark_matter::detail::kickDrift(bodies_[i], mixedForce(i), 0.5 * dt, dt, length_);
+                        dark_matter::detail::kickDrift(bodies_[i], mixedForce(i), impulse, dt, length_);
                 mixedCorrection(dt > 0);
             } else if (dt > 0) {
-                particles_->kickDrift(*solver_, 0.5 * dt, dt);
+                particles_->kickDrift(*solver_, impulse, dt);
             }
         }
         int const width = width_;

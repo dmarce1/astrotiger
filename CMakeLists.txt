@@ -948,6 +948,11 @@ if(BUILD_TESTING)
     --grid.scale.hubbleConstant=1 --abel.hydro=true --abel.spectrum=20:1e8 --run.finalTime=1e-5)
   set_tests_properties(Problems.AbelExpansion PROPERTIES PASS_REGULAR_EXPRESSION "abel_heat=([1-9]|0[.]0*[1-9])")
   if(OCTOII_HAVE_2LPT)
+    if(Python3_Interpreter_FOUND)
+      add_test(NAME AbelHydro.Live2LPT COMMAND ${Python3_EXECUTABLE} -B
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_abel_lpt.py $<TARGET_FILE:octoII>
+        --compare $<TARGET_FILE:compare_patch_fields> --launcher "${OCTOII_AMR_LAUNCHER}")
+    endif()
     problem_test(AbelCosmology --run.problem=cosmology_3d --lpt.sigma8=0 --grid.cellsPerAxis=4
       --initial.particleCount=128 --lpt.closePack=true --abel.hydro=true --run.finalTime=1e-5)
     set_tests_properties(Problems.AbelCosmology PROPERTIES PASS_REGULAR_EXPRESSION "abel_redshift=49")
