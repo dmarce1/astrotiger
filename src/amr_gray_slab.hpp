@@ -151,7 +151,8 @@ struct Line : moment_pulse::Ring {
             cell.u = {u[3], u[0]};
             if (u[1] != 0 || u[2] != 0) return false;
         } else {
-            step.solve(u, gas, nullptr, true);
+            typename decltype(u)::Base& moments = u;
+            step.solve(moments, gas, nullptr, true);
             cell.u = compact(u);
         }
         cell.mx = gas[0];
