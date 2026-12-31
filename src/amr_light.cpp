@@ -169,6 +169,10 @@ LightMesh &lightMesh(MeshToken key) {
     return state.mesh;
 }
 
+MeshToken stellarLightKey() {
+    return light::slot.key();
+}
+
 ResidentLight::ResidentLight(int width, int levels, LayoutMode mode, int block, bool subcycle)
   : width_(width), levels_(levels), block_(block), mode_(mode), subcycle_(subcycle) {
     if (rank() || (mode != LayoutMode::patch && mode != LayoutMode::octree))
@@ -302,7 +306,7 @@ void ResidentLight::fetchLight(
 
 namespace amr::distributed::light {
 
-enum class Phase { pulse, tag, change };
+enum class Phase { pulse, tag, change, dark };
 
 struct Job {
     Phase phase;
@@ -372,13 +376,16 @@ std::vector<Sums> patchSums(MeshToken key) {
 WorkerReply worker(Job job) {
     auto &owner = slot.get(job.key);
     auto &mesh = owner.mesh;
-    if (job.phase == Phase::pulse) {
+    if (job.phase == Phase::pulse || job.phase == Phase::dark) {
         if (owner.sealed || owner.first) throw std::logic_error("Unexpected pulse initialization");
         for (std::size_t p = 0; p < mesh.size(); ++p) {
             if (!mesh.owns(p)) continue;
             auto const &box = mesh.region(p).box;
             auto &cells = mesh.state(p);
-            forEach(box, [&](Point x) { cells[box.flatten(x)] = coupling::pulse(x, mesh.baseWidth()); });
+            if (job.phase == Phase::dark)
+                std::ranges::fill(cells, Moment({0., 0., 0., darkEnergyFloor}));
+            else
+                forEach(box, [&](Point x) { cells[box.flatten(x)] = coupling::pulse(x, mesh.baseWidth()); });
         }
         owner.patch = mesh.size();
         seal(job.key);
@@ -454,11 +461,12 @@ std::size_t ResidentLight::cells() const {
     return count;
 }
 
-void ResidentLight::initialize() {
-    beginLightRead(makeLayout<3>(width_, {}, mode_, block_));
+void ResidentLight::initialize(Layout const *darkLayout) {
+    if (darkLayout) beginLightRead(*darkLayout);
+    else beginLightRead(makeLayout<3>(width_, {}, mode_, block_));
     std::exception_ptr error;
     try {
-        light::dispatch({light::Phase::pulse, token_});
+        light::dispatch({darkLayout ? light::Phase::dark : light::Phase::pulse, token_});
         patch_ = size();
         ready_ = true;
     } catch (...) {
@@ -491,11 +499,15 @@ bool ResidentLight::adapt(double threshold) {
     if (std::ranges::equal(layout, old.layout(), [](auto const &a, auto const &b) {
             return a.level == b.level && a.box == b.box;
         })) return false;
+    regrid(layout);
+    return true;
+}
+
+void ResidentLight::regrid(Layout const &layout) {
     auto const next = nextMeshToken();
     auto setup = std::make_shared<light::Setup>(width_, levels_, block_, mode_, subcycle_, layout);
     light::dispatch({light::Phase::change, token_, 0., next, std::move(setup)});
     token_ = next;
-    return true;
 }
 
 void ResidentLight::addTotals(std::array<double, 5> &sum, double ratio, double c) const {

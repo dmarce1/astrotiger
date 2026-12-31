@@ -19,6 +19,7 @@
 #include "amr_particles.hpp"
 #include "amr_resident.hpp"
 #include "amr_star_formation.hpp"
+#include "amr_stellar_light.hpp"
 
 namespace problems::stellar {
 
@@ -341,23 +342,26 @@ inline bool form(auto &mesh, double length, double dt, star_formation::Model con
     auto &store = *d::resident;
     if (!model.feedback.active() || store.count == store.cold) return created;
 
+    auto *light = model.feedback.uv ? &d::lightMesh(d::stellarLightKey()) : nullptr;
     auto const deposit = [&] {
         auto const bodies = store.stellarBodies();
         bool returned = false;
         for (std::size_t i = 0; i < bodies.size(); ++i) {
             assert(bodies[i].id == store.births[i].id);
             returned |= sf::depositFeedback(mesh, length, result.time, dt, model.feedback,
-                bodies[i].particle, store.births[i].birth);
+                bodies[i].particle, store.births[i].birth, light);
         }
         return returned;
     };
     // Creation already committed every owner to a rebuild. Only a
     // feedback-only step needs another vote, including idle owners.
-    if (created) {
+    bool rebuild = created;
+    if (created || !model.feedback.gas())
         deposit();
-        return true;
-    }
-    return vote([&](auto &flags) { flags[1] = deposit(); })[1] != 0;
+    else
+        rebuild = vote([&](auto &flags) { flags[1] = deposit(); })[1] != 0;
+    if (light) advanceUV(mesh, length, dt, model.feedback.lightSpeed);
+    return rebuild;
 }
 
 }    // namespace problems::stellar

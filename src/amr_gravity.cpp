@@ -21,10 +21,12 @@
 #include "amr_gravity.hpp"
 #include "amr_io.hpp"
 #include "amr_launch.hpp"
+#include "amr_light_io.hpp"
 #include "amr_lpt.hpp"
 #include "amr_regrid.hpp"
 #include "amr_resident.hpp"
 #include "amr_star_formation.hpp"
+#include "amr_stellar_light.hpp"
 #include "amr_wave.hpp"
 #include "constants.hpp"
 #include "dark_matter_run.hpp"
@@ -41,6 +43,25 @@ namespace problems {
 namespace {
 
     using std::numbers::pi;
+
+    // One radiation cell per active gas cell. Reuse the resident M1
+    // remapper and bounded checkpoint stream with the gas patch table.
+    struct StellarLight : amr::distributed::ResidentLight {
+        using ResidentLight::ResidentLight;
+
+        void follow(auto const &mesh) {
+            Layout layout;
+            layout.reserve(mesh.size());
+            for (std::size_t p = 0; p < mesh.size(); ++p) layout.push_back(mesh.region(p));
+            if (key()) regrid(layout);
+            else initialize(&layout);
+        }
+
+        template <bool writing>
+        void transfer(Layout const &layout, hsize_t total, auto const &dataset) {
+            amr::detail::transferLight<writing>(*this, layout, total, dataset, "stellar_uv_moments");
+        }
+    };
 
     struct PeriodicProblem {
         bool slab, unstable, wave, cosmology;
@@ -134,6 +155,10 @@ namespace {
         }
         auto const &formation = getOptions().starFormation;
         star_formation::Population stars;
+        std::optional<StellarLight> light;
+        if (formation.radiativeFeedback)
+            light.emplace(run.width, options.levels, mode, options.blockSize, options.subcycle);
+        auto *uv = light ? &*light : nullptr;
         amr::GravityCheckpoint const metadata{problem.length, problem.constant,
             mixed && !session ? &particles : nullptr, method, session ? &*session : nullptr,
             formation.enabled ? &stars : nullptr, isolated};
@@ -143,7 +168,7 @@ namespace {
         int const species = getOptions().hydro.species;
         if (!run.restart.empty()) {
             auto const saved = amr::readCheckpoint(
-                mesh, run.restart, run.finalTime, metadata, species, &regridOffset);
+                mesh, run.restart, run.finalTime, metadata, species, &regridOffset, nullptr, uv);
             time = saved.time;
             step = saved.cycle;
         } else {
@@ -179,6 +204,7 @@ namespace {
             while (changes < mesh.maxLevel() && mesh.adapt(options.threshold)) {
                 ++changes;
             }
+            if (uv) uv->follow(mesh);
         }
         amr::RegridSchedule regrid(options, mesh, regridOffset);
         using LocalMesh = std::conditional_t<owned, amr::Hydro3D, Mesh>;
@@ -270,10 +296,14 @@ namespace {
                 } else if (model) {
                     double const cooling = formation.coolingTime < 0 ?
                         std::numeric_limits<double>::infinity() : formation.coolingTime;
-                    if (star_formation::form(mesh, problem.length, result.time, result.time - time,
+                    double const dt = result.time - time;
+                    auto *moments = uv ? &amr::distributed::lightMesh(uv->key()) : nullptr;
+                    if (star_formation::form(mesh, problem.length, result.time, dt,
                             *model, stars, particles, [&] { gravity.reset(); },
-                            [cooling](auto, auto) { return cooling; }))
+                            [cooling](auto, auto) { return cooling; }, moments))
                         gravity.emplace(mesh, problem.length, problem.constant, particles, method);
+                    if (uv && !stars.births.empty())
+                        stellar::advanceUV(mesh, problem.length, dt, model->feedback.lightSpeed);
                 }
             }
             if (opts.abel.hydro)
@@ -299,7 +329,10 @@ namespace {
                 } else {
                     changes += gravity->adapt(options.threshold, false);
                 }
-                if (changes != before) regrid = {options, mesh, std::size_t(step)};
+                if (changes != before) {
+                    if (uv) uv->follow(mesh);
+                    regrid = {options, mesh, std::size_t(step)};
+                }
             }
             if (run.output) {
                 if (run.checkpointInterval &&
@@ -307,7 +340,7 @@ namespace {
                     if (gravity) gravity->publish();
                     amr::writeCheckpoint(
                         mesh, base + "." + std::to_string(step) + ".chk.h5", step, time,
-                        metadata, regrid.offset());
+                        metadata, regrid.offset(), std::nullopt, uv);
                 }
                 if (time >= run.finalTime || (run.outputEvery && step % run.outputEvery == 0)) {
                     if (gravity) gravity->publish();
@@ -372,6 +405,13 @@ namespace {
         std::printf("steps=%d mass=%.15g energy=%.15g potential_energy=%.15g "
                     "total_energy_change=%.9g\n",
             step, final[3], final[4], end.a * report.finalPotential, energy - startingEnergy);
+        if (uv) {
+            std::array<double, 5> sum{};
+            double const ratio = opts.radiation.clightRsla;
+            uv->addTotals(sum, ratio, model->feedback.lightSpeed);
+            double const background = ratio * amr::distributed::darkEnergyFloor;
+            std::printf("stellar_uv_energy=%.17g\n", volume * std::max(0., sum[4] - background));
+        }
         if (opts.abel.hydro) {
             std::printf("abel_heat=%.17g gravity_constant=%.17g energy_balance_error=%.17g\n",
                 report.sourceHeat, problem.constant, (energy - startingEnergy) - report.sourceHeat - report.expansionWork);

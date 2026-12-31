@@ -986,7 +986,10 @@ layout. The generator and thermal history are skipped.
 Add `--starFormation.enabled=true` to a periodic 3D gas and particle
 run for Cen–Ostriker star creation on one or more HPX localities. Add
 `--starFormation.feedback=true` to return stellar mass, momentum, heat
-and tracked metals to each star's host cell. The [formation and feedback
+and tracked metals to each star's host cell. For a seven-cell stencil,
+set `--starFormation.feedbackDistRadius=1 --starFormation.feedbackDistCellStep=1`.
+Use `--starFormation.radiativeFeedback=true` for 21 eV stellar emission
+with M1 transport and optional photoheating. The [formation and feedback
 guide](docs/star_formation.md) covers the criteria, units, metal tracers
 and joint restart.
 

@@ -16,6 +16,10 @@ using LightMesh = Radiation<RadiationState<double, 3>>;
 // On each locality only, between coordinated HPX phases. A stale key or
 // unfinished read cannot expose the coefficients to a coupled source solve.
 LightMesh &lightMesh(MeshToken key);
+// During an accepted gravity step, stars use the current co-partitioned
+// M1 mesh. No pointer survives a regrid or a restart.
+MeshToken stellarLightKey();
+inline constexpr double darkEnergyFloor = 1.e-100;    // Strictly positive M1 closure
 
 // Counts are local to one owner over this invocation. Restoring a
 // checkpoint starts new traffic counters without resetting the joint clock.
@@ -53,7 +57,8 @@ public:
     LayoutMode layoutMode() const { return mode_; }
     bool subcycle() const { return subcycle_; }
     std::size_t cells() const;
-    void initialize();
+    void initialize(Layout const *darkLayout = nullptr);
+    void regrid(Layout const &layout);
     bool adapt(double threshold);
     void addTotals(std::array<double, 5> &sum, double ratio, double c) const;
 

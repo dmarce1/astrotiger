@@ -1,12 +1,14 @@
-// Enzo Method 0 returns ejecta to the leaf containing the particle.
+// Enzo Method 0 returns ejecta within the leaf patch containing the particle.
 // The particle and the leaf are co-located after the accepted drift.
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
+#include <type_traits>
 
 #include "amr_layout.hpp"
 #include "amr_particles.hpp"
@@ -63,24 +65,13 @@ inline void enrich(auto &field, std::size_t i, double rho, double returned,
 }
 
 template <class Mesh>
-bool depositFeedback(Mesh &mesh, double length, double time, double dt, Feedback const &source,
-    dark_matter::Particle &body, Birth const &birth) {
-    double const formed = source.formedMass(birth, body.mass, time, dt);
-    if (!formed) return false;
-    auto const cell = amr::distributed::particleFinestCell(mesh, length, body.position);
-    auto const [patch, i] = mesh.locateCell(mesh.maxLevel(), cell);
-    assert(mesh.owns(patch));
-    int const n = mesh.baseWidth() * amr::refinementPower(mesh.region(patch).level);
-    double const density = double(formed * dark_matter::detail::inverseCellVolume(n, length));
+void depositGas(Mesh &mesh, std::size_t patch, std::size_t i, double density,
+    Feedback const &source, dark_matter::Particle const &body, Birth const &birth) {
     auto &fields = mesh.state(patch);
     double const rho = fields[3][0][i];
-    // star_feedback2 compares the formed mass with the host gas mass
-    // before applying the ejection fraction, including for heat-only runs.
-    if (density < 1.e-10 * rho) return false;
     double const returned = density * source.ejection;
     if (returned && mesh.speciesCount())
         enrich(mesh.speciesField(patch), i, rho, returned, density, birth.metallicity, source);
-    body.mass -= source.ejection * formed;
 
     // Enzo dual energy: deposit heat into internal energy and recompute
     // kinetic energy after mixing momenta. A uniform cell source changes
@@ -98,7 +89,99 @@ bool depositFeedback(Mesh &mesh, double length, double time, double dt, Feedback
     }
     fields[4][0][i] = internal + kinetic;
     fields[5][0][i] = Mesh::State::entropyTracer(internal);
+}
+
+// Shift the full stencil into the active grid, as in star_feedback2.
+// For a narrower OctoII leaf, shrink just the axes that cannot fit.
+// Count contiguous z runs without materializing offsets or visiting
+// excluded cells. The limits are bounded by the actual patch extent.
+inline void spread(auto const &box, amr::PointD<3> center, int radius, int step,
+    double density, auto const &add) {
+    std::array<int, 3> r;
+    for (int d = 0; d < 3; ++d) {
+        int const lo = box.lowerBound(d), hi = box.upperBound(d) - 1;
+        r[d] = std::min(radius, (hi - lo) / 2);
+        center[d] = std::clamp(center[d], lo + r[d], hi - r[d]);
+    }
+    auto const rows = [&](auto const &visit) {
+        for (int x = -r[0]; x <= r[0]; ++x) {
+            int const left = step - std::abs(x);
+            int const end = std::min(r[1], left);
+            for (int y = -end; y <= end; ++y)
+                visit(x, y, std::min(r[2], left - std::abs(y)));
+        }
+    };
+    std::size_t count = 0;
+    rows([&](int, int, int z) { count += 2 * z + 1; });
+    double const share = density / count;
+    rows([&](int x, int y, int z) {
+        auto const first = box.flatten({center[0] + x, center[1] + y, center[2] - z});
+        for (int j = 0; j <= 2 * z; ++j) add(first + j, share);
+    });
+}
+
+template <class Mesh, class Light = std::nullptr_t>
+bool depositFeedback(Mesh &mesh, double length, double time, double dt, Feedback const &source,
+    dark_matter::Particle &body, Birth const &birth, Light light = nullptr) {
+    double const formed = source.formedMass(birth, body.mass, time, dt);
+    if (!formed) return false;
+    auto cell = amr::distributed::particleFinestCell(mesh, length, body.position);
+    auto const [patch, i] = mesh.locateCell(mesh.maxLevel(), cell);
+    assert(mesh.owns(patch));
+    auto const &region = mesh.region(patch);
+    int const n = mesh.baseWidth() * amr::refinementPower(region.level);
+    double const density = double(formed * dark_matter::detail::inverseCellVolume(n, length));
+
+    // NormalStar emission is isotropic at the true position. It has no
+    // host gas mass cutoff and does not remove a second mass from the star.
+    if constexpr (!std::is_same_v<Light, std::nullptr_t>) {
+        if (light) {
+            assert(light->owns(patch));
+            light->state(patch)[i][3] += source.uv * density;
+        }
+    } else {
+        if (source.uv) throw std::logic_error("Missing stellar radiation mesh");
+    }
+    if (!source.gas() || density < 1.e-10 * mesh.state(patch)[3][0][i]) return false;
+    auto const add = [&](std::size_t index, double share) {
+        depositGas(mesh, patch, index, share, source, body, birth);
+    };
+    if (source.radius) {
+        int const scale = amr::refinementPower(mesh.maxLevel() - region.level);
+        for (int d = 0; d < 3; ++d) cell[d] /= scale;
+        spread(region.box, cell, source.radius, source.cellStep, density, add);
+    } else {
+        add(i, density);
+    }
+    body.mass -= source.ejection * formed;
     return true;
+}
+
+// Fixed effective H I opacity. Only the excess over 13.6 eV heats
+// the gas. Preserve the numerical background required by the closure.
+template <class Mesh>
+void photoheat(Mesh &mesh, auto &light, double column, double ratio, double floor) {
+    constexpr double excess = (21. - 13.6) / 21.;
+    for (std::size_t p = 0; p < mesh.size(); ++p) {
+        if (!mesh.owns(p)) continue;
+        auto &fields = mesh.state(p);
+        auto &cells = light.state(p);
+        for (std::size_t i = 0; i < cells.size(); ++i) {
+            auto &u = cells[i];
+            if (u[3] <= floor) continue;
+            double const rho = fields[3][0][i];
+            double const fraction = -std::expm1(-column * rho);
+            double const lost = fraction * (u[3] - floor);
+            for (int d = 0; d < 3; ++d) u[d] *= 1 - fraction;
+            u[3] = floor + (1 - fraction) * (u[3] - floor);
+            typename Mesh::State gas;
+            for (int f = 0; f < 6; ++f) gas[f] = fields[f][0][i];
+            double const heat = excess * ratio * lost;
+            double const internal = gas.recoverInternalEnergy(gas.energyResidual(1 / rho));
+            fields[4][0][i] += heat;
+            fields[5][0][i] = Mesh::State::entropyTracer(internal + heat);
+        }
+    }
 }
 
 }    // namespace star_formation::detail

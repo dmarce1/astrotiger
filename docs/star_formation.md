@@ -28,7 +28,18 @@ initial conditions and the default adiabatic setting it created none.
 A fresh 2LPT start needs FFTW3. For other periodic Euler–Poisson problems,
 enable `--gravity.darkMatter=true`. Stars move as collisionless particles.
 Add `--starFormation.feedback=true` to enable Enzo's local thermal
-feedback, gas return and metal production.
+feedback, gas return and metal production. To spread that return over
+19 cells and enable stellar radiation, append these options to a mixed run.
+
+```sh
+--starFormation.feedback=true \
+--starFormation.feedbackDistRadius=1 --starFormation.feedbackDistCellStep=2 \
+--starFormation.radiativeFeedback=true
+```
+
+The default medium is transparent. Set `starFormation.uvOpacity` to a
+positive effective H I opacity for gas heating. Consider the radiation
+CFL cost before choosing a reduced speed of light.
 
 ## Prescription
 
@@ -121,8 +132,9 @@ M_0=\frac{M}{1-f+fS(x)},\qquad
 F=\min\{M, M_0[S(x)-S(x+h)]\}.
 $$
 
-Skip nonpositive birth times, future births, $x>12$ and contributions
-with $F < 10^{-10} M_g$ for the current host gas mass $M_g$. The age
+Skip nonpositive birth times, future births and $x>12$. Skip the gas
+return and thermal channel when $F < 10^{-10} M_g$, using the current
+host gas mass $M_g$ before distributing the feedback. The age
 test applies at the start of the interval. A newborn has $x=0$ and can
 therefore contribute immediately. Use the current leaf containing the
 particle, including after a periodic crossing or change of owner.
@@ -142,9 +154,53 @@ particle, including after a periodic crossing or change of owner.
   requires such a tracer in a metal-bearing mixture. Anonymous gas and
   mixtures without metals retain their fractions and track no enrichment.
 
-This implements the single-cell thermal channel. Enzo's optional
-multi-cell deposition, radiation, cosmic rays and separate Type Ia
-prescriptions are outside this model.
+### Multi-cell return
+
+Both stencil controls default to zero and require `feedback=true`.
+Set `feedbackDistRadius` to $R$ and `feedbackDistCellStep` to $S$, in
+cells at the current leaf level. Follow Enzo's [cell count](https://github.com/enzo-project/enzo-dev/blob/ff0939231ba3900ef579244f2084c6749da1e817/src/enzo/ReadParameterFile.C#L1861-L1881)
+and [grid-edge rule](https://enzo.readthedocs.io/en/latest/physics/star_particles.html#distributed-stellar-feedback).
+Offsets satisfy $\max_d |i_d|\le\min(R,S)$ and $\sum_d|i_d|\le S$.
+Either zero selects the host cell alone. For $R=1$ the steps 1, 2 and
+3 select 7, 19 and 27 cells, including the stencil center.
+
+Shift the center inward just enough to keep the whole stencil in the
+active patch. A star near a corner can lie outside its own gas stencil.
+Where a leaf is narrower than the stencil, OctoII reduces the half-width
+on that axis to $\lfloor(n_d-1)/2\rfloor$. Divide every gas source
+equally among the selected cells and debit the star once. Results can
+depend on the patch geometry. Moving the same patch to another HPX
+owner preserves the stencil.
+
+### Normal-star UV
+
+With `feedback=true`, enable `radiativeFeedback=true` (default false).
+Enzo's [NormalStar photon rate](https://github.com/enzo-project/enzo-dev/blob/ff0939231ba3900ef579244f2084c6749da1e817/src/enzo/Star_ComputePhotonRates.C#L230-L242)
+uses [the same mass integral](https://github.com/enzo-project/enzo-dev/blob/ff0939231ba3900ef579244f2084c6749da1e817/src/enzo/Star_CalculateMassLoss.C#L26-L46).
+Insert $4\pi\epsilon_\star F c^2$ in one 21 eV group with zero added
+flux at the actual host, even below the gas return cutoff.
+`stellarUV` is Enzo's StarEnergyToStellarUV, default $3\times10^{-6}$.
+For pure emission set `thermalEfficiency`, `ejectionFraction` and
+`metalYield` to zero. No additional mass is deducted for radiation.
+
+OctoII uses its periodic M1 transport on the gas layout. For background
+on stellar sources and M1 see [Rosdahl et al. (2013)](https://arxiv.org/abs/1304.7126).
+All owners advance the photons after emission for the accepted step,
+substepping to the M1 CFL limit. With $r=c/\hat c$ from
+`radiation.clightRsla` (default 1), the conserved energy density is
+$rE$. Divide the inserted energy density by $r$ and use $\hat c$
+for transport and absorption. The closure requires a positive initial
+$E$, set to $10^{-100}$ in code units. `stellar_uv_energy` reports
+the integrated $rE$ above that background in code energy units.
+
+`uvOpacity` is an effective neutral hydrogen mass opacity in code area
+per mass, default zero. Each transport substep attenuates both moments
+by $\exp(-\rho\kappa\hat c\,\Delta t)$ above the background.
+The [H I ionization threshold](https://ned.ipac.caltech.edu/level5/March19/Wise/Wise2.html)
+consumes 13.6 eV per absorbed photon. Add the remaining 7.4 eV to the
+gas and update its entropy tracer. This fixed-opacity model omits
+ionization evolution, radiation pressure, Moray ray tracing, quasar
+backgrounds and separate cosmic-ray or Type Ia feedback.
 
 ## Distributed formation and feedback
 
@@ -198,8 +254,13 @@ Re-use the same options and supply `--checkpoint.restart=<file>`.
 Version 12 stores the birth records, reference density and formation
 settings alongside the gas and seven-column particle rows. It checks
 metadata and stellar records before publishing the restored state.
-Feedback runs use version 13, which also checks all three feedback
-coefficients. Particle rows store current masses. Birth records remain
+Single-cell thermal runs with the default stencil use version 13, which
+also checks all three feedback coefficients. Nonzero stencil controls
+or stellar radiation select version 16. It records the stencil and
+radiation settings, including the reduced-speed ratio for UV runs.
+`stellar_uv_moments` contains four doubles $(H_x,H_y,H_z,E)$ per gas
+cell, in patch order. Restart restores those moments before the next
+source interval. Particle rows store current masses. Birth records remain
 immutable and use bounded I/O blocks. With feedback off they stay on
 the creating owner until restart. With feedback on they move with the
 particles. Local and distributed runs can restart one another. Mixed

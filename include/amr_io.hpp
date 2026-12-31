@@ -370,11 +370,11 @@ namespace detail {
         return total;
     }
 
-    template <bool writing, typename Hierarchy, class Companion = std::nullptr_t>
+    template <bool writing, typename Hierarchy, class Companion = std::nullptr_t, class UV = void>
     checkpoint::Step checkpointTransfer(Hierarchy& mesh, std::string const& filename,
         checkpoint::Step step, std::optional<double> finalTime,
         std::optional<GravityCheckpoint> gravity, std::optional<int> expected = std::nullopt,
-        int *regridOffset = nullptr, Companion companion = nullptr, ProfileClock *profile = nullptr) {
+        int *regridOffset = nullptr, Companion companion = nullptr, ProfileClock *profile = nullptr, UV *uv = nullptr) {
         constexpr bool coupled = !std::is_same_v<Companion, std::nullptr_t>;
         constexpr int D = Hierarchy::dimensions;
         using Mesh = std::remove_const_t<Hierarchy>;
@@ -446,22 +446,16 @@ namespace detail {
                 throw std::invalid_argument("Invalid fixed AMR profile configuration");
             // Version 12 extends the mixed checkpoint with a stellar suffix.
             // Version 13 additionally requires the feedback parameters.
-            bool const stellar = gravity && gravity->stars;
-            bool const feedback = stellar && getOptions().starFormation.feedback;
+            // Version 16 stores the feedback stencil and optional M1 state.
+            int const stellar = stellarVersion(gravity && gravity->stars);
             if (stellar && !mixed)
                 throw std::invalid_argument("Star formation requires a mixed checkpoint");
             // Version 14 adds the scale law to gas gravity, 15 to mixed gravity.
             int const expandingVersion = mixed ? 15 : 14;
-            int const format = attribute(key, expandingGravity ? expandingVersion : feedback ? 13 :
-                stellar ? 12 : advected ? 11 : profile ? 10 : coupled ? 9 : gravity ? (mixed ? 8 : 6) : mhd ? 4 :
+            int const format = attribute(key, expandingGravity ? expandingVersion :
+                stellar ? stellar : advected ? 11 : profile ? 10 : coupled ? 9 : gravity ? (mixed ? 8 : 6) : mhd ? 4 :
                 scaled ? (omega.rotating() ? 7 : 5) : omega.rotating() ? 3 : 2);
-            if ((format == 13) != feedback || (!writing && !feedback &&
-                    (file.attrExists("star_thermal_efficiency") || file.attrExists("star_ejection_fraction") ||
-                        file.attrExists("star_metal_yield"))))
-                throw std::runtime_error("Incompatible AMR stellar feedback in " + path);
-            if ((format == 12 || format == 13) != stellar || (!writing && !stellar && (file.attrExists("star_count") ||
-                    file.attrExists("star_reference_density") || file.nameExists("star_births"))))
-                throw std::runtime_error("Incompatible AMR star formation in " + path);
+            checkStellarFormat(file, path, writing, format, stellar, uv != nullptr);
             // The gas and particle tables themselves retain the version 8 layout.
             if (expandingGravity ? format != expandingVersion : (format == 14 || format == 15))
                 throw std::runtime_error("Incompatible expanding gravity in " + path);
@@ -836,6 +830,9 @@ namespace detail {
                     offset[1] += slab[1];
                 }
             }
+            if constexpr (!std::is_void_v<UV>) {
+                if (uv) uv->template transfer<writing>(layout, total, dataset);
+            }
             if constexpr (coupled) {
                 // The gas is still staged. Any failure in the companion stream or the
                 // final gas commit is rolled back by the joint reader.
@@ -955,21 +952,21 @@ namespace detail {
 
 }    // namespace detail
 
-template <typename Hierarchy>
+template <typename Hierarchy, class UV = void>
 void writeCheckpoint(Hierarchy const& mesh, std::string const& filename, int cycle, double time,
     std::optional<GravityCheckpoint> gravity = std::nullopt, int regridOffset = 0,
-    std::optional<ProfileClock> profile = std::nullopt) {
+    std::optional<ProfileClock> profile = std::nullopt, UV *uv = nullptr) {
     OCTOII_APEX_SCOPE(writeTime, "io.amr.write");
     detail::checkpointTransfer<true>(mesh, filename, {cycle, time}, std::nullopt, gravity,
-        std::nullopt, &regridOffset, nullptr, profile ? &*profile : nullptr);
+        std::nullopt, &regridOffset, nullptr, profile ? &*profile : nullptr, uv);
 }
 
-template <typename Hierarchy>
+template <typename Hierarchy, class UV = void>
 checkpoint::Step readCheckpoint(Hierarchy& mesh, std::string const& filename,
     std::optional<double> finalTime = std::nullopt,
     std::optional<GravityCheckpoint> gravity = std::nullopt,
     std::optional<int> expectedSpecies = std::nullopt, int *regridOffset = nullptr,
-    ProfileClock *profile = nullptr) {
+    ProfileClock *profile = nullptr, UV *uv = nullptr) {
     OCTOII_APEX_SCOPE(readTime, "io.amr.read");
     // Streams load directly into fresh owner stores. Never tear down a live
     // session if a caller accidentally tries to restart on top of it.
@@ -978,13 +975,19 @@ checkpoint::Step readCheckpoint(Hierarchy& mesh, std::string const& filename,
         static_assert(noexcept(mesh.cancelGasRead()));
         if (mesh.size()) throw std::logic_error("Active AMR gas restart destination");
     }
+    if constexpr (!std::is_void_v<UV>) {
+        if (uv && uv->key()) throw std::logic_error("Active AMR stellar light restart destination");
+    }
     auto *stream = gravity ? gravity->stream : nullptr;
     if (stream && stream->count()) throw std::logic_error("Active AMR particle restart destination");
     try {
         return detail::checkpointTransfer<false>(
-            mesh, filename, {}, finalTime, gravity, expectedSpecies, regridOffset, nullptr, profile);
+            mesh, filename, {}, finalTime, gravity, expectedSpecies, regridOffset, nullptr, profile, uv);
     } catch (...) {
         // A late particle error or final gas check invalidates both streams.
+        if constexpr (!std::is_void_v<UV>) {
+            if (uv) uv->cancelLightRead();
+        }
         if (stream) stream->cancelRead();
         if constexpr (staged) mesh.cancelGasRead();
         throw;
