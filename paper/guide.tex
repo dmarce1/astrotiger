@@ -38,15 +38,17 @@ Pairs and light\newline\S\ref{sec:pairs}, \S\ref{sec:magconversion}, \S\ref{sec:
 \midrule
 Magnetospheres\newline\S\ref{sec:ffefields}--\ref{sec:gaplink}, \S\ref{sec:windreturn} & Force-free fields, polar-cap acceleration, magnetic conversion and gap feedback & Fixed metrics, curvature and synchrotron emission, return heating and spin budgets.\\
 \rowgap
+Pulsar diagnostics\newline\S\ref{sec:pulsesky}, \S\ref{sec:screenwave} & Photon sky maps, spectra and polarization, local pair screening & Prescribed radio fronts test wave transport. Stellar escape remains unverified.\\
+\rowgap
 Gravity\newline\S\ref{sec:gravity}, \S\ref{sec:fields}, \S\ref{sec:weights} & Euler--Poisson, uniform and composite multigrid, weighted or ordinary FMG, FFT, fast multipoles, 3D P$^3$M and TreePM & Multipole boundaries, James screening, Hermite interpolation and scaled periodic sources.\\
 \rowgap
-Dark matter\newline\S\ref{sec:particles}, \S\ref{sec:treepm} & Cloud-in-cell, kick--drift--kick, mesh, direct or tree short-range forces, phase-space halo finding & Periodic TreePM with or without gas. Mixed runs use a fixed epoch.\\
+Dark matter\newline\S\ref{sec:particles}, \S\ref{sec:treepm} & Cloud-in-cell, kick--drift--kick, mesh, direct or tree short-range forces, phase-space halo finding & Periodic TreePM with or without gas. Gas and particles can expand together.\\
 \rowgap
-Cosmology\newline\S\ref{sec:particles}, \S\ref{sec:sky} & Friedmann expansion, Einstein--Boltzmann transfer functions and second-order displacements (2LPT) & Photon and neutrino moments, initial fields, light cones and HEALPix maps.\\
+Cosmology\newline\S\ref{sec:particles}, \S\ref{sec:sky}, \S\ref{sec:livedm} & Friedmann expansion, Einstein--Boltzmann transfer functions and second-order displacements (2LPT) & Photon and neutrino moments, initial fields, light cones and HEALPix maps.\\
 \rowgap
 Stellar structure\newline\S\ref{sec:stars}, \S\ref{sec:spin}, \S\ref{sec:thermalwd} & Self-consistent fields for polytropes, bipolytropes and MESA profiles & Single and binary stars, thermal white dwarfs and differential rotation.\\
 \rowgap
-Star formation\newline\S\ref{sec:starbirth} & Collapse tests on gas leaves, conversion to collisionless star particles & Periodic 3D gas and particles across HPX localities. No stellar feedback.\\
+Star formation\newline\S\ref{sec:starbirth}, \S\ref{sec:starfeedback} & Collapse on gas leaves, star particles, delayed gas and metal return & Periodic 3D gas across HPX localities, thermal feedback, $\M{1}$ UV heating.\\
 \rowgap
 Spacetime\newline\S\ref{sec:relativity}, \S\ref{sec:balance} & Harmonic 1PM, two-potential and scalar--vector--tensor gravity, FO-CCZ4 & Weak fields, Schwarzschild and Kerr tests, single and binary punctures.\\
 \rowgap
@@ -55,6 +57,6 @@ Relativistic matter\newline\S\ref{sec:valencia}, \S\ref{sec:grrad}, \S\ref{sec:r
 Execution\newline\S\ref{sec:simd}, \S\ref{sec:execution}, \S\ref{sec:execution_update} & SIMD, HPX patch and slab ownership, batched face work and CUDA kernels & Restart across localities, one locality per GPU and experimental block floating point.\\
 \bottomrule
 \end{tabular*}
-\par\raggedright\tablecomments{Sections~\ref{sec:inventory}--\ref{sec:magspin} cover updates through \texttt{fdf9a562}. Sections~\ref{sec:fixedcases} and \ref{sec:compositetest} describe the distributed AMR tests.}
+\par\raggedright\tablecomments{Sections~\ref{sec:inventory}--\ref{sec:samplechecks} cover updates through \texttt{338f224c}. Sections~\ref{sec:fixedcases} and \ref{sec:compositetest} describe the distributed AMR tests.}
 \end{table}
 \FloatBarrier

@@ -110,7 +110,7 @@ Subtracting the change of $aW$ leaves $Q_s-w\Delta W$.
 At constant scale the expansion work vanishes.
 The \cyclecode{tests/check_abel_gravity.py}{fixed-scale test} compares $a=1/2$ with a stationary physical box of half the width. Other checks compare ownership across localities and restart during expansion.
 A failed trial rolls back the clocks, energy and species together. Checkpoint format 14 records the combined gas gravity and scale metadata.
-Mixed gas and dark matter still evolve at a fixed epoch. In that calculation the scale factor sets the microwave background and the initial physical state.
+In the default mixed run the epoch fixes the microwave background and the initial physical state. Section~\ref{sec:livedm} describes the expanding option.
 
 \subsection{Stage and Endpoint Consistency}\label{sec:stagetimes}
 \runin{Magnetic traces}
@@ -176,8 +176,8 @@ where bars denote time centering. Dividing by the receiving cell volume gives th
 In a coarse surface test, equal shares exhausted the thermal energy of the dilute atmosphere.
 The revised transfer can draw up to half the mean internal energy less a roundoff allowance before requesting help from neighbors. The Helmholtz check on the resulting mean remains necessary.
 
-The \cyclecode{tools/supernova/double_det.py}{ignition diagnostic} requires an initial fuel mass fraction of at least 0.01 and consumption of more than 20\% of that fuel within five sampling intervals.
-The search includes tracers closer to the primary when both centers are present. The helium temperature threshold is $\pow{3}{8}$ K. Carbon candidates require $\pow{1.5}{9}$ K, density at least $10^6$ g~cm$^{-3}$ and helium mass fraction below 0.01.
+The \href{https://github.com/dmarce1/octoII/blob/338f224c89ff66b903c7e8c52a1eb359ab11b82e/tools/supernova/double_det.py}{ignition diagnostic} requires a fuel mass fraction of at least 0.01 at the start of the comparison and consumption of at least 20\% of that fuel within five sampling intervals (Section~\ref{sec:samplechecks}).
+The search includes tracers closer to the primary when both centers are present. The helium temperature threshold is $\pow{3}{8}$ K. Carbon candidates require $\pow{1.5}{9}$ K, density at least $10^6$ g~cm$^{-3}$ and a helium mass fraction below 0.01 at the start of that interval.
 A candidate alone establishes neither a propagating front nor a second ignition.
 
 \subsection{Tests of Propagation and Focusing}\label{sec:fronttests}

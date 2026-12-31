@@ -56,7 +56,7 @@ The \physicscode{include/star_formation.hpp}{free-fall time and Jeans mass} use 
 \end{equation}
 Here $c_{\rm iso}^2=1.3095\times10^8\,T$ in cgs units with $T$ in kelvin. For anonymous gas the temperature conversion gives $c_{\rm iso}^2=P/\rho_g$. Named species supply the molecular weight.
 A candidate must meet the density threshold and have strictly negative centered velocity divergence.
-The gas must also have $t_{\rm cool}\le t_{\rm ff}$ or $T\le T_{\rm cut}$. The prescribed cooling time affects eligibility alone. The gas evolution remains adiabatic.
+The gas must also have $t_{\rm cool}\le t_{\rm ff}$ or $T\le T_{\rm cut}$. The prescribed cooling time affects eligibility alone. This criterion adds no cooling source.
 With the Jeans test enabled, the gas mass $M_g=\rho_g h^3$ must reach $M_J$.
 For efficiency $\epsilon$ and accepted interval $\Delta t$ the proposed mass and remaining fraction are
 \begin{equation}\label{eq:starmass}
@@ -66,13 +66,13 @@ For efficiency $\epsilon$ and accepted interval $\Delta t$ the proposed mass and
 A positive mass meeting the minimum creates a particle at the cell center with the cell velocity and metallicity.
 The stored dynamical time is $\max(t_{\rm ff},t_{\min})$. The lower bound does not enter Equation~(\ref{eq:starmass}).
 All modes of density, momentum, total gas energy and partial densities scale by $q$, and the entropy tracer scales by $q^{1/\gamma}$.
-This conserves combined mass and momentum. The particle carries no thermal energy, and redistribution can change the discrete binding energy. Stellar feedback is absent.
+This conserves combined mass and momentum. The particle carries no thermal energy, and redistribution can change the discrete binding energy. Section~\ref{sec:starfeedback} describes the optional return of matter and energy.
 An $8^3$ test with permissive thresholds created 249 particles in one step with the prescribed rapid cooling and none with the default adiabatic choice. The particle count tests the selection rules at these thresholds.
 
 With \newphysics{src/amr_star_owners.hpp}{distributed gas and particles}, each owner tests its own leaves. Across a refinement boundary it restricts momentum and density separately before forming the neighboring velocity.
 A particle that overlaps a remote owner sends its mass, position and identifier once to that owner. Depositing in identifier order fixes the particle density before any births.
 Locality zero uses counts from productive patches to allocate identifiers in level, patch and cell order.
-After any births all owners refresh gravity before a kick or a regrid energy calculation. Moving particles retain their identifiers. Their formation records stay with the creating owner until restart.
+After any births all owners refresh gravity before a kick or a regrid energy calculation. Moving particles retain their identifiers. With feedback off, their formation records stay with the creating owner until restart.
 The \newphysics{tests/check_distributed_stars.py}{restart comparison} changes between serial and distributed layouts in both directions. It includes a checkpoint with no stars and a test with the Jeans criterion disabled.
 
 \subsection{Multiple Condensates and Grain Formation}\label{sec:birthdust}
