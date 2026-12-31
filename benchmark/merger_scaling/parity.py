@@ -14,12 +14,24 @@ BUDGET = {"energy_error_erg": "energy_erg", "mass_error_g": "mass_g",
 EXACT = {"level", "cells", "cycle", "poisson_width", "driving", "point_mass_L1", "L1_valid"}
 
 
-def compare(left, right, a, b, tolerance=2e-10):
+def matched_inputs(left, right):
     require(left["audit"] and right["audit"], "Require diagnostic replay")
     for key in ("input_sha256", "config_sha256"):
         require(left[key] == right[key], f"Unmatched {key}")
-    for key in ("source_revision", "fixture_id", "origin", "controls", "warmup", "machine"):
-        require(left["manifest"][key] == right["manifest"][key], f"Unmatched {key}")
+    a, b = left["manifest"], right["manifest"]
+    for key in ("source_revision", "fixture_id", "origin", "warmup", "machine"):
+        require(a[key] == b[key], f"Unmatched {key}")
+    # Allow the original equal-threads-per-site comparison and a fixed worker budget.
+    ca, cb = a["controls"].copy(), b["controls"].copy()
+    ta, tb = ca.pop("threads_per_site"), cb.pop("threads_per_site")
+    require(ca == cb, "Unmatched controls")
+    if ta != tb:
+        require(ta*a["localities"] == tb*b["localities"] and a["allocation"] == b["allocation"],
+                "Unmatched worker budget")
+
+
+def compare(left, right, a, b, tolerance=2e-10):
+    matched_inputs(left, right)
     reference = left["manifest"]
     require((reference["backend"], reference["localities"], reference["storage"],
              reference["screen"]) == ("cpu", 1, "full", "off"), "Wrong reference")

@@ -137,7 +137,34 @@ class Scaling(unittest.TestCase):
                             change=("advance_s=5", f"advance_s={6+i}"))
             run["observer"] = self.observe(run)
             timings.append(run)
+        # A whole-socket CPU comparison uses the same binary on 12 versus 6+6 workers.
+        self.run = self.data("cpu_pair", 4)
+        cpu = self.case("cpu_full_off_2", audit=True)
+        left["manifest"]["controls"]["threads_per_site"] = 12
+        cpu["manifest"]["controls"]["threads_per_site"] = 6
+        self.assertEqual(compare(left, cpu, self.root/"run", self.run)["accepted"], 4)
+        for key, value in (("threads_per_site", 5), ("stop_s", 5), ("steps", 3)):
+            altered = copy.deepcopy(cpu)
+            altered["manifest"]["controls"][key] = value
+            with self.assertRaisesRegex(ValueError, "Unmatched"):
+                compare(left, altered, self.root/"run", self.run)
+        same_budget = []
+        self.run = self.data("timing_cpu_pair", 4)
+        for i in (0, 2):
+            first = copy.deepcopy(timings[i])
+            first["manifest"]["controls"]["threads_per_site"] = 12
+            second = self.case("cpu_full_off_2", change=("advance_s=5", f"advance_s={6+i}"))
+            second["manifest"]["controls"]["threads_per_site"] = 6
+            same_budget.extend((first, second))
+        result = paired(left, cpu, same_budget)
+        self.assertEqual(result["workers"], [12, 12])
+        self.assertEqual(result["by_round"], [1., 1.])
+        cpu["manifest"]["executable_sha256"] = "f"*64
+        with self.assertRaisesRegex(ValueError, "Different scaling binaries"):
+            paired(left, cpu, timings)
+        left["manifest"]["controls"]["threads_per_site"] = 1
         p = paired(left, right, timings)
+        self.assertEqual(p["workers"], [1, 2])
         self.assertEqual(p["rounds"], 2)
         self.assertAlmostEqual(p["by_round"][0], 28/29)
         self.assertAlmostEqual(p["by_round"][1], 30/31)

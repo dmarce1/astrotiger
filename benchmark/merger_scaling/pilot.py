@@ -6,7 +6,7 @@ from pathlib import Path
 from capacity import configuration, identity
 from history import spread
 from measure import PHASES, require
-from parity import compare
+from parity import compare, matched_inputs
 
 
 def check_replay(audit, timing):
@@ -50,8 +50,12 @@ def arm(runs):
 
 def paired(reference, candidate, timings):
     require(len(timings) >= 4 and len(timings) % 2 == 0, "Need at least two complete pairs")
-    require(configuration(reference["manifest"]) != configuration(candidate["manifest"]),
-            "Identical arms")
+    matched_inputs(reference, candidate)
+    left, right = (configuration(r["manifest"]) for r in (reference, candidate))
+    require(left != right, "Identical arms")
+    if left["localities"] != right["localities"] and all(
+            left[k] == right[k] for k in ("backend", "storage", "screen")):
+        require(left["executable_sha256"] == right["executable_sha256"], "Different scaling binaries")
     logs = [r["log_sha256"] for r in [reference, candidate, *timings]]
     require(len(set(logs)) == len(logs), "Reused pilot log")
     for audit, runs in ((reference, timings[::2]), (candidate, timings[1::2])):
@@ -60,6 +64,7 @@ def paired(reference, candidate, timings):
     rates = [r["summary"]["wall_per_physical"] for r in timings]
     ratios = [a/b for a, b in zip(rates[::2], rates[1::2])]
     return dict(rounds=len(ratios), paired_speedup=spread(ratios), by_round=ratios,
+                workers=[arm_spec["localities"]*arm_spec["threads_per_site"] for arm_spec in (left, right)],
                 reference=arm(timings[::2]), candidate=arm(timings[1::2]))
 
 

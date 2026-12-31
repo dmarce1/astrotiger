@@ -32,9 +32,10 @@ unknown. Verification logs cannot substitute for timing rounds.
 | Stream impact | Synchronized mixed stream with orbit, composition and impact diagnostics | Missing |
 | Hot front | Synchronized propagating burn with identified shock and fuel track | Missing |
 
-1. In a coordinated CPU window use the width-8 regression below on one
-   then two HPX localities with one worker each. Use the same executable,
-   physical host, thread policy, storage, screening, input and cadence.
+1. In a coordinated whole-socket CPU window use the width-8 regression
+   below on one HPX locality with 12 workers and two with six workers
+   each. Use the same executable, allocation, physical cores, storage,
+   screening, input and cadence.
    Take an untimed audit of each, then at least two independent pairs
    alternating the run order. Preserve the actual order and allocation.
    Use only the approved arms of the generated plan.
@@ -50,6 +51,19 @@ unknown. Verification logs cannot substitute for timing rounds.
    also review the independent crossing evidence. Report a seeded front
    separately. Stop before a larger pilot if the console floor alone
    exceeds the reserved RAM or if a smaller run violates its limits.
+
+### Verification to date
+
+On December 31, 2026, Python 3.12.3 passed all 12 synthetic tests using
+the 9fa7660e source inputs and the measurement changes in `2b3e5cdd`. The
+single process used core 14 with its sibling reserved. Fourteen private
+inputs (142,287 bytes) matched their SHA-256 digests before and after
+the run. These were Python and overlay text checks only.
+
+The subsequent worker-count change passed the focused synthetic
+`Scaling.test_paired` check on Sagan. It accepts 12 versus 6+6 with the
+same binary and rejects 5+5, changed stop controls and a different binary
+for the scaling comparison. No HPX workers were launched in this test.
 
 ### Console admission floor
 
@@ -308,6 +322,31 @@ cm as `cycle,x_cm,y_cm,z_cm`, including the seed. Omitting the track leaves
 the front result unknown. Locate both endpoints in the same starting
 partition. Check a nonzero crossing count separately for each required
 track. Tracer sampling itself remains on the console.
+
+### Whole-socket CPU comparison
+
+After correctness and input acceptance, generate separate plans for the
+two arms. The recipe example above uses one worker for a small check.
+For the whole-socket comparison set `threads_per_site` to 12 for
+`cpu_full_off_1` and 6 for `cpu_full_off_2`. Use the same allocation ID
+and distinct output directories. Keep all other controls identical.
+Repeat for the untimed audits. The reducer allows a change in threads
+per locality only if total worker count and allocation are unchanged.
+It still accepts the historical fixed-threads-per-locality protocol,
+which changes the number of workers. Check `workers` in the paired report.
+
+On the current MrCharlie layout reserve socket 0 as a single team, with
+a shared global benchmark lock and exclusive locks on 0–11 and 24–35.
+The console process mask is 0–11 for the one-locality arm. Use 0–5 on
+the console and 6–11 on the second locality in the paired arm. Keep
+siblings unused. Do not reserve socket 1 for the timing. Before dispatch
+replace the recipe's `--hpx:bind=none` with `--hpx:bind=balanced` and
+add `--hpx:print-bind` alongside `--hpx:use-process-mask` as described in
+the [HPX launch manual](https://docs.hpx.dev/branches/master/html/manual/launching_and_configuring_hpx_applications.html).
+Archive the actual arguments and per-locality binding output. Cross-check
+each live HPX worker's CPU affinity against its assigned physical CPU.
+Reject missing, duplicate, overlapping or off-mask workers. A recipe's
+requested thread count cannot establish actual placement.
 
 ### Read the results
 
