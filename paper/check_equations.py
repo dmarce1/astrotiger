@@ -30,7 +30,7 @@ def inventory(name="octoII"):
 def index():
     audit = (HERE / "equation_audit.md").read_text()
     rows = re.findall(r"^\| \[(\d+)\]\((.+?)\) \| (.+)$", audit, re.M)
-    assert len(rows) == 165
+    assert len(rows) == 175
     assert [(int(n), link) for n, link, _ in rows] == list(enumerate(inventory(), 1))
     assert all(re.search(r"/blob/[a-f0-9]{40}/.+#L\d+-L\d+", text) for _, _, text in rows)
 
@@ -611,7 +611,56 @@ def check_discrete_controls():
     assert 256*13*(10+9)*8 == 2277992 - 1772136 == 505856
 
 
+def check_sources_and_signals():
+    # A scale increasing as 1+t gives unequal impulses in equal times.
+    km, kp = math.log(1.5), math.log(2/1.5)
+    assert km > kp and math.isclose(km + kp, math.log(2))
+    a, b, w, lo, hi = 1, 2, F(7, 5), F(-5, 3), F(-2, 3)
+    assert b*hi - a*lo - (w-a)*lo - (b-w)*hi == w*(hi-lo)
+
+    # Integrating adjacent intervals reconstructs the same birth mass.
+    f = .25
+    def remaining(x):
+        return (1+x)*math.exp(-x)
+    m = 1.
+    for x, y in ((0., .1), (.1, .7), (.7, 2.)):
+        original = m / (1-f+f*remaining(x))
+        assert math.isclose(original, 1.)
+        m -= f*original*(remaining(x)-remaining(y))
+    assert math.isclose(m, 1-f+f*remaining(2.))
+    for s, n in enumerate((1, 7, 19, 27)):
+        assert sum(abs(i)+abs(j)+abs(k) <= s for i in (-1, 0, 1)
+                   for j in (-1, 0, 1) for k in (-1, 0, 1)) == n
+    assert F(5, 8)*F(4, 5) == F(1, 2)
+    for r in (1, 50):
+        lost = F(21, r)*(1-F(1, 2))
+        assert r*lost*F(74, 210) == F(37, 10)
+
+    # Ray translation, helical rotation and orthogonal polarization.
+    def phase(t, az, along):
+        return (t-az-along) % 1
+    t, u, z, dt = F(1, 8), F(1, 3), F(1, 9), F(5, 7)
+    assert phase(t, u, z) == phase(t+dt, u, z+dt) == phase(t+dt, u+dt, z)
+    axis = complex(.6, .8)
+    assert axis**2 + (1j*axis)**2 == 0
+    assert math.isclose(2*(1*(-1j).conjugate()).imag, 2)
+
+    # A staggered carrier recovers both amplitudes at the probe.
+    dx, step, omega, kx = 1/16, 1/32, 7., math.pi
+    w = 2*math.sin(omega*step/2)/step
+    sx = 2*math.sin(kx*dx/2)/(dx*w)
+    mu = math.sqrt(1-sx*sx)
+    kz = 2*math.asin(dx*w*mu/2)/dx
+    assert math.isclose(sum((2*math.sin(k*dx/2)/dx)**2 for k in (kx, kz)), w*w)
+    c = math.cos(omega*step/2)*math.cos(kz*dx/2)
+    plus, minus = 2+3j, .5-1j
+    by, ex = c*(plus+minus), mu*(plus-minus)
+    assert abs((by/c+ex/mu)/2-plus) < 1.e-14
+    assert abs((by/c-ex/mu)/2-minus) < 1.e-14
+
+
 if __name__ == "__main__":
+    check_sources_and_signals()
     magnetic_start()
     check_discrete_controls()
     check_source_intervals()
@@ -634,4 +683,4 @@ if __name__ == "__main__":
     stellar_checks()
     coupled_checks()
     field_and_binary_checks()
-    print("165 indexed equations and selected independent algebra checks passed.")
+    print("175 indexed equations and selected independent algebra checks passed.")

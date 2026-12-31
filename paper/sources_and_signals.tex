@@ -1,0 +1,199 @@
+\newcommand{\signalcode}[2]{\href{https://github.com/dmarce1/octoII/blob/338f224c89ff66b903c7e8c52a1eb359ab11b82e/#1}{#2}}
+\subsection{Gas and Dark Matter in an Expanding Box}\label{sec:livedm}
+The \signalcode{ABEL.md}{expanding 2LPT calculation} follows one realization of the density field from the initial displacements through the subsequent joint motion of the gas and cold particles.
+As in \citet{nyxgas}, the two components source a common periodic potential after subtraction of the mean density.
+OctoII uses the supercomoving gas variables of Section~\ref{sec:abelgravity} and the particle momentum $\vect p=a\vect v_{\rm pec}$ of Section~\ref{sec:particles}.
+The initial gas specific thermal energy has the same factor of $a^2$ as the specific kinetic energy.
+The homogeneous pressure-to-density ratio comes from the recombination calculation.
+
+The choice of midpoint matters as the scale factor evolves.
+Let $t_m=(t_0+t_1)/2$ and use $D$ and $K$ from Equation~\eqref{eq:abeltime}.
+The two components use the same impulses before and after transport,
+\begin{equation}\label{eq:livekick}
+ K_-=\int_{t_0}^{t_m}\frac{\dif t}{a(t)},\qquad
+ K_+=K-K_-,\qquad
+ \Delta\vect x_p=D\,\vect p_{p,1/2}.
+\end{equation}
+The drift uses the specific momentum of particle $p$ just after the first kick.
+On a mesh with unit coordinate width, gas transport advances through $D/L$ for comoving box length $L$.
+A retried step recomputes the impulses for the shorter physical interval.
+In particular, $K_-$ need not equal $K/2$.
+
+The mixed energy test extends Equation~\eqref{eq:abelwork}.
+Let $W$ now include both components in the density and the potential, and put $w=K/D$.
+The quantity compared with the signed chemical heating $Q_s$ is
+\begin{equation}\label{eq:liveenergy}
+ \Delta\left(E_s+\frac{1}{2L^3}\sum_p m_p|\vect p_p|^2+aW\right)
+ -(w-a_0)W_0-(a_1-w)W_1 .
+\end{equation}
+Dividing the particle sum by comoving volume places it on the same basis as the gas mean.
+The \signalcode{tests/check_abel_lpt.py}{short-interval tests} check the $a^3$, $a^2$ and $a^5$ scalings of density, specific internal energy and heat per unit volume against a fixed box.
+The solver supports adiabatic gas or either primordial network.
+Checkpoint format 15 carries the synchronized state and cosmology so that restart skips the initial displacement calculation.
+The expanding option requires a periodic ideal gas without rotation and excludes both star formation and the halo catalog.
+
+\subsection{Mass Return, Enrichment, and Stellar Radiation}\label{sec:starfeedback}
+In the nonexpanding calculation the \signalcode{docs/star_formation.md}{optional stellar source} acts after the births in Section~\ref{sec:starbirth}.
+Star particles form immediately. The delayed source follows the time distribution in Equation~(84) of \citet{bryanenzo}.
+For a star born at $t_b$ with stored dynamical time $t_d$, let $x=(t-t_b)/t_d$, $h=\Delta t/t_d$ and $S(x)=(1+x)e^{-x}$.
+With current mass $M$ and ejection fraction $f$, OctoII infers the original mass $M_0$ and computes the mass $F$ that weights the sources,
+\begin{equation}\label{eq:starage}
+ M_0=\frac{M}{1-f+fS(x)},\qquad
+ F=\min\!\left\{M,\,M_0[S(x)-S(x+h)]\right\}.
+\end{equation}
+The interval starts at the accepted time $t$ and spans one coarse step.
+The code requires $t_b>0$ and $0\le x\le12$ at its start.
+A newborn can therefore contribute immediately. The code evaluates its weight $1-(1+h)e^{-h}$ by a series starting at $h^2/2$ for $h<10^{-3}$ to avoid cancellation.
+
+For birth metallicity $Z_\star$, yield $y$, stellar velocity $\vect v_\star$ and thermal efficiency $\epsilon_{\rm th}$, the gas receives
+\begin{equation}\label{eq:stareject}
+ \Delta M_g=fF,\qquad
+ \Delta\vect P_g=fF\vect v_\star,\qquad
+ \Delta U_g=\epsilon_{\rm th}Fc^2,\qquad
+ \Delta M_Z=F[fZ_\star+y(1-Z_\star)] .
+\end{equation}
+The metals are part of the ejecta. Enrichment requires suitable composition tracers.
+The star loses $fF$ at unchanged velocity.
+The receiving cells rebuild kinetic energy from the mixed momentum. The thermal increment excludes relative bulk energy lost in mixing.
+Only cell means change. The gas update and stellar debit are skipped for $F<10^{-10}M_g$, where $M_g$ is the current mass of gas in the host cell.
+
+By default the host receives the full gas source.
+For a stencil with radius $R$ and step limit $s$, offsets $\vect i$ satisfy $\max_d |i_d|\le R$ and $\sum_d |i_d|\le s$.
+For $R=1$, limits of 1, 2 and 3 select 7, 19 and 27 equal shares on a sufficiently wide patch.
+At an edge the center shifts inward. A narrow patch reduces the half-width along each axis that cannot accommodate the stencil.
+The gas source can therefore depend on the patch boundaries, even if changing the owner of a given patch leaves it unchanged.
+
+The optional 21~eV $\M{1}$ source uses the actual host even when the gas stencil shifts or the gas update falls below threshold.
+For cell volume $V$, speed ratio $r=c/\Rhat$ and UV efficiency $\epsilon_\star$, the insertion and subsequent local heating over a transport substep $\delta t$ obey
+\begin{equation}\label{eq:starphotons}
+ \Delta E_{\rm inj}=\frac{4\pi\epsilon_\star F c^2}{rV},\qquad
+ \Delta u_{\rm heat}=\frac{7.4}{21}\,r(E-E_{\rm bg})
+ \left(1-e^{-\rho\kappa\Rhat\,\delta t}\right).
+\end{equation}
+Here $E$ is the radiation energy density immediately before absorption and $E_{\rm bg}$ is the closure floor.
+The conserved radiation energy density is $rE$. Injection adds zero flux and makes no further deduction from the stellar mass.
+Absorption attenuates both the excess energy and the flux. The model reserves 13.6~eV per absorbed photon for ionization and uses a prescribed opacity $\kappa$, zero by default.
+It evolves neither the ionized fraction nor a radiation force.
+With feedback active, the birth records migrate with the particles.
+The \signalcode{tests/check_distributed_stars.py}{restart tests} change ownership in both directions and check the extended format 16, including all four radiation moments for UV runs.
+
+\subsection{Pulse Phase and Polarization from Escaping Photons}\label{sec:pulsesky}
+The \signalcode{tools/pulsar_observables/observer.hpp}{observer} starts from individual escape events with direction, frequency and packet energy.
+An integrated gap luminosity lacks this information.
+Propagation after each event is in flat spacetime. The observer blocks rays that intersect the opaque star in the forward direction.
+For a comoving packet at $\vect r$, a single boost with $\vect\beta=\vect\Omega\times\vect r/c$ transforms its direction and polarization axis.
+The Doppler factor $\gamma(1+\vect\beta\cdot\vect n')$ multiplies the frequency, bandwidth and integrated Stokes energies. This preserves photon number.
+
+For rotation period $P$ and lab direction $\vect n$, the arrival phase in cycles generalizes the geometric shift of \citet{baisky} to a packet recorded at time $t$,
+\begin{equation}\label{eq:pulsephase}
+ \mu=n_z,\qquad
+ \phi=\operatorname{frac}\!\left(\frac{t}{P}
+ -\frac{\operatorname{atan2}(n_y,n_x)}{2\pi}
+ -\frac{\vect r\cdot\vect n}{cP}\right).
+\end{equation}
+Advancing the event along the same ray leaves $\phi$ unchanged.
+Pooling azimuths assumes a pattern that repeats in the rotating frame or an average over many rotations.
+At either spin pole the azimuth is set to zero.
+
+Let $\vect N$ point along the projected spin, $\vect E=\vect n\times\vect N$, and $\vect e_1$ denote the first transverse packet axis.
+At a pole the reference axis is $+\hat{\vect x}$.
+The sky rotation and flux in a bin of width $1/N_\phi$ and solid angle $\Delta\Omega=4\pi/N_\mu$ are
+\begin{equation}\label{eq:pulsestokes}
+ (Q+iU)_{\rm sky}=(Q+iU)
+   (\vect e_1\cdot\vect N+i\vect e_1\cdot\vect E)^2,\qquad
+ \vect F=\frac{N_\phi}{T d^2\Delta\Omega}\sum_{\rm bin}\vect S_{\rm sky}.
+\end{equation}
+Here $\vect S=(I,Q,U,V)$ contains energies, $T$ is exposure and $d$ is distance.
+With complex amplitudes proportional to $e^{-i\omega t}$, the packet convention $V=2\operatorname{Im}(A_1A_2^*)$ corresponds after conjugation to the pulsar convention of \citet{stokespsr}.
+The sky rotation leaves $V$ unchanged.
+The observer adds Stokes energies before computing the polarization fraction. Missing polarization leaves that bin's polarization undetermined.
+At one inclination it divides a finite band among spectral bins in proportion to the overlap in linear frequency.
+
+In the \signalcode{docs/pulsar_observables.md}{three-line slab test}, half the weight of the highest line converts to pairs.
+Of 3072 input packets, 2560 reach the sky on the $16\times32$ grid.
+For a $60^\circ$ magnetic inclination, the rms difference between the normalized map and four analytical samples per bin falls from 0.13321 on $4\times8$ bins to 0.02429 on $32\times64$ bins.
+This exercise checks the projection of a known source. It does not predict the angular pattern of a pulsar discharge.
+
+\subsection{A Local Test of Screening and Wave Propagation}\label{sec:screenwave}
+Nonuniform screening can excite transverse waves.
+\citet{philipradio} isolated this effect with an inclined region of pair injection.
+\citet{cruzradio} obtained inclined fronts from a pair cascade with varying field curvature.
+In the \signalcode{src/coherent_radio.cpp}{OctoII control}, the release times are prescribed.
+The model evolves the fields and particle motion together after release. It has no live cascade.
+
+Let $h$ be the gap height. A fixed guide field confines particles of either sign to motion along $z$. The units of length, time and field are $h$, $h/c$ and $m_ec^2/(eh)$, respectively.
+With $u=p_z/(m_ec)$, the transverse magnetic and two electric components obey
+\begin{equation}\label{eq:radiopatch}
+ \partial_t B_y=\partial_x E_z-\partial_z E_x,\quad
+ \partial_t E_x=-\partial_z B_y,\quad
+ \partial_t E_z=\partial_x B_y-J_z,\quad
+ \dot u=\pm E_z,\quad \dot z=\frac{u}{\sqrt{1+u^2}} .
+\end{equation}
+A fixed charge supports the initial $E_z=\half\sin^2(\pi z)$ in $0<z<1$.
+The staggered update splits particle trajectories at cell crossings and integrates the link shape over each segment.
+In the ordered case a column releases neutral pairs at rest at the time level nearest $0.25+0.20\cos(\pi x)$.
+A cold layer at $2<z<3$ can reflect waves back to the source. A comparison with vacuum therefore includes the response of the source to the layer.
+
+The \signalcode{src/coherent_radio_spectrum.cpp}{vacuum probes} at $z=4$ and 5 sample a tapered interval of duration $T_w=6$ starting at $t=z-1$.
+For spacing $\Delta$, step $\delta t$ and transverse wavenumber $k_x$, define the discrete frequency and propagation angle by
+\begin{equation}\label{eq:radiodisp}
+ \widetilde\omega=\frac{2}{\delta t}\sin\frac{\omega\delta t}{2},\quad
+ s_x=\frac{2\sin(k_x\Delta/2)}{\Delta\widetilde\omega},\quad
+ \mu=\sqrt{1-s_x^2},\quad
+ k_z=\frac{2}{\Delta}\arcsin\frac{\Delta\widetilde\omega\mu}{2}.
+\end{equation}
+For $0<\omega\le16$, $|k_x|<\omega$ and $|s_x|<0.95$, the projection corrects for averaging $B_y$ to the electric samples.
+With $C=\cos(\omega\delta t/2)\cos(k_z\Delta/2)$ and unnormalized Fourier coefficients on $N_x N_t$ samples, the two amplitudes and their energies in a box of width $W$ are
+\begin{equation}\label{eq:radiomodes}
+ B_\pm=\half\left(\frac{\widehat B_y}{C}\pm\frac{\widehat E_x}{\mu}\right),\qquad
+ {\cal E}_\pm=\frac{2WT_w\mu}{(N_xN_t)^2}|B_\pm|^2 .
+\end{equation}
+The factor of two includes the negative-frequency partner. The energy unit is $[m_ec^2/(eh)]^2h^3/(4\pi)$ for a depth $h$ perpendicular to the plane.
+The outward sum at the far plane measures a selected band and time window. The signed Poynting fluence uses the full record.
+
+\begin{table}[!ht]
+\centering
+\caption{Wave Energy and Charge Balance in the Screening Test}\label{tab:screenwave}
+\begin{tabular}{rrrrr}
+\toprule
+$h/\Delta_{\rm phys}$ & Vacuum & Plasma layer & Energy residual & Gauss residual\\
+\midrule
+ 8 & 0.05604 & 0.02157 & $-0.02183$ & $\pow{8.55}{-15}$\\
+16 & 0.07534 & 0.04623 & $-0.00888$ & $\pow{2.18}{-14}$\\
+24 & 0.08211 & 0.05455 & $-0.00329$ & $\pow{3.55}{-14}$\\
+32 & 0.08297 & 0.05658 & $-0.00228$ & $\pow{5.34}{-14}$\\
+\bottomrule
+\end{tabular}
+\par\raggedright\tablecomments{The first column counts cells per gap height.
+The next two columns give the outward energy divided by the initial electric energy $E_0$ for the ordered release.
+The layer has plasma frequency $6c/h$.
+For the layer run, the energy residual is the final field plus kinetic energy less $E_0$, divided by $E_0$, with the static guide field excluded.
+The last column is the maximum absolute charge-density residual in code units.
+Values follow the \signalcode{docs/coherent_radio.md}{recorded refinement series}.}
+\end{table}
+
+At 16 cells per gap height the uniform release gives zero transverse radiation.
+For $W=4$ the ordered release puts $0.026037 E_0$ into the two imposed transverse orders. Four shuffles of the same release times give $0.000944$--$0.003452 E_0$.
+The difference tests sensitivity to a prescribed phase pattern. The signed far-plane fluence is $0.049768 E_0$, compared with $0.046234 E_0$ in the outward spectral sum.
+Rounding the release times changes the forcing under temporal refinement.
+The spatial trends in Table~\ref{tab:screenwave} therefore establish neither an asymptotic order nor a stellar escape fraction.
+The observer rejects these local control packets. No radio light curve follows from this test.
+
+\subsection{Sampling, Restart, and Timing Controls}\label{sec:samplechecks}
+The \signalcode{tools/supernova/double_det.py}{tracer search} compares the current abundance with its value five records earlier or at the first record if fewer intervals are available.
+The threshold includes equality. For example, the test that takes the helium mass fraction from 0.625 to 0.5 consumes exactly one fifth of the original fuel.
+Absent species in a sparse seed have zero abundance.
+The network and dense replay convert fixed-width integer time stamps to signed arbitrary-precision integers before subtraction, preserving unit differences above $2^{53}$.
+They promote integer thermodynamic inputs before arithmetic.
+The ejecta calculation likewise promotes tracer masses and the expansion diagnostics promote the explosion time before computing ages.
+
+The \signalcode{tests/check_mcfld_packet_owners_thermal.ipp}{thermal packet test} checks a reservation across restart.
+Each accepted thermal substep reserves a block for every global leaf, even for leaves with no births.
+The 64-bit cursor can reach $2^{32}$ after the last legal 32-bit identifier.
+A further reservation must fail without advancing the solution.
+This test exercises an existing allocation rule.
+
+For an explicit distributed FLD request with one visible GPU, a process can start creating its CUDA context during HPX startup.
+Automatic selection requires an explicit width of at least 16 for this early attempt.
+The \signalcode{src/fld_startup.hpp}{startup hint} leaves the checked backend selection in the solve path.
+Elapsed time within that path can exclude work that began during startup, so launch-to-exit time is needed to assess the total cost.

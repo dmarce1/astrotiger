@@ -90,7 +90,7 @@ The background expansion is prescribed separately from the mesh fluctuations. Th
 
 \subsection{Sharing a Field with Adaptive Gas}
 The \sourceguide{benchmark/amr_gravity.md}{mixed Euler--Poisson calculation} fixes the epoch and uses a stationary periodic physical box of side $aL$.
-It does not continue the cosmological expansion of the particle-only system.
+Section~\ref{sec:livedm} extends this fixed-epoch setup to an expanding box.
 A gas leaf $i$ deposits its mean density onto the auxiliary mesh in proportion to its intersection volumes $V_{ij}$.
 The cell source and uncorrected gas acceleration are then
 \begin{equation}
