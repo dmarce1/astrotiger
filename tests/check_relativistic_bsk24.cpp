@@ -170,6 +170,96 @@ void coldRedistribution() {
     for (auto const &s : u) require(s.fluid[valencia::tau] == t, "incorrect cold minimum");
 }
 
+// A mean of densitized conserved states need not fit the EOS table at
+// the node with the smallest volume. In the second case the proper-volume
+// center also lacks kinetic energy at that corner, with surplus elsewhere.
+void tableLimit(bool balance) {
+    using Element = std::array<valencia::State, 27>;
+    using Limiter = valencia::Coupled::Limiter<3, 3>;
+    auto const params = parameters();
+    Element u;
+    u.fill(cold(0, .001));
+    for (auto &s : u) s.fluid = {4.e-5, -3.e-5, 1.e-5, .001, .001};
+    u[0].geometry[fo::logPhi] = .4;
+    if (balance) {
+        for (auto &s : u) s.fluid = {2.8e-4, 0, 0, 7.e-4, 1.4e-4};
+        u[0].geometry[fo::logPhi] = .6;
+        double const volume = std::exp(-3 * u[0].geometry[fo::logPhi]);
+        auto corner = u[0].fluid;
+        for (double &x : corner) x *= 216 * volume / (215 + volume);
+        require(corner[valencia::mass] < volume * valencia::maxDensity()
+            && !valencia::admissible(u[0].geometry, corner, eos, nullptr, true),
+            "expected an in-table center with insufficient kinetic energy");
+    }
+    require(!valencia::admissible(u[0].geometry, u[0].fluid, eos, nullptr, true)
+        && valencia::admissible(u[1].geometry, u[1].fluid, eos), "need an out-of-table mean");
+    std::vector<Element> data{u}, scratch(9);
+    Limiter limiter;
+    limiter.finish(data, scratch, 1, params, false, {1., false});
+    require(limiter.limited(0) && limiter.stats.rescaledCells == 1
+        && !limiter.stats.atmosphereResets && !limiter.stats.energyChange
+        && !limiter.stats.massChange, "unexpected atmosphere contribution");
+    std::array<long double, 5> error{}, norm{};
+    for (int p = 0; p < 27; ++p) {
+        auto const &s = data[0][p];
+        require(s.geometry == u[p].geometry && valencia::admissible(s.geometry, s.fluid, eos),
+            "invalid state after table limiting");
+        int const w = (p % 3 == 1 ? 4 : 1) * (p / 3 % 3 == 1 ? 4 : 1) * (p / 9 == 1 ? 4 : 1);
+        for (int f = 0; f <= valencia::tau; ++f) {
+            error[f] += w * (static_cast<long double>(s.fluid[f]) - u[p].fluid[f]);
+            norm[f] += w * std::abs(u[p].fluid[f]);
+        }
+    }
+    for (int f = 0; f <= valencia::tau; ++f) {
+        require(std::abs(error[f]) <= 16 * std::numeric_limits<double>::epsilon() * norm[f],
+            "nonconservative table limiting");
+    }
+
+    // The table is a hard bound. Neither a wholly overdense element
+    // nor an element whose only center needs additional heat may pass.
+    auto refuse = [&](Element const &v, valencia::Parameters const &options, bool initial) {
+        data.front() = v;
+        Limiter reject;
+        try {
+            reject.finish(data, scratch, 1, options, initial, {1., false});
+            throw std::runtime_error("table limiter accepted invalid data");
+        } catch (std::domain_error const &) {
+            require(!reject.stats.rescaledCells && !reject.stats.atmosphereResets,
+                "failed table limit changed counters");
+            for (int p = 0; p < 27; ++p) {
+                require(data[0][p].geometry == v[p].geometry && data[0][p].fluid == v[p].fluid,
+                    "failed table limit changed state");
+            }
+        }
+    };
+    auto bad = u;
+    bad.fill(u[0]);
+    refuse(bad, params, false);
+    bad = u;
+    for (auto &s : bad) s.fluid[valencia::tau] = 1.e-5;
+    refuse(bad, params, false);
+    refuse(u, params, true);
+    auto options = params;
+    options.limiter = false;
+    refuse(u, options, false);
+    options = params;
+    options.atmosphere = {};
+    refuse(u, options, false);
+
+    // A valid boosted flow can have D above the last density knot.
+    // No limiting or energy correction is warranted in this case.
+    auto const g = fo::minkowski();
+    double const rho = .002;
+    auto const boosted = valencia::fromPrimitive(g,
+        {rho, {.8, 0, 0}, valencia::cold(rho).pressure + .001}, eos);
+    require(boosted[valencia::mass] > valencia::maxDensity(), "expected a large W");
+    data.front().fill(valencia::State{g, boosted});
+    Limiter valid;
+    valid.finish(data, scratch, 1, params, false, {1., false});
+    require(!valid.stats.rescaledCells && !valid.stats.atmosphereResets, "modified boosted flow");
+    for (auto const &s : data.front()) require(s.fluid == boosted, "changed valid matter");
+}
+
 // The coarse samples [1,1,64] have a negative mass at the first quarter
 // point. A fluid donor is needed, but the smooth K trace is continuous.
 void independentFace() {
@@ -301,6 +391,8 @@ int main() try {
     coldDeficit();
     coldMinimum();
     coldRedistribution();
+    tableLimit(false);
+    tableLimit(true);
     independentFace();
     independentSplit();
     restriction<1>();
