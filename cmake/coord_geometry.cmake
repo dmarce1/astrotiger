@@ -1,0 +1,8 @@
+if(BUILD_TESTING)
+  add_executable(coord_geometry_tests ${CMAKE_CURRENT_LIST_DIR}/../tests/coord_geometry.cpp)
+  target_include_directories(coord_geometry_tests PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../include)
+  target_compile_features(coord_geometry_tests PRIVATE cxx_std_23)
+  target_compile_options(coord_geometry_tests PRIVATE ${CXX_FLAGS})
+  target_link_libraries(coord_geometry_tests PRIVATE GTest::gtest_main)
+  add_test(NAME Coord.Geometry COMMAND coord_geometry_tests)
+endif()
