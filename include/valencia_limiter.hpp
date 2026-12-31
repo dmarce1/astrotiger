@@ -217,10 +217,11 @@ class Limiter {
         return true;
     }
 
-    // The coordinate mean of the densitized fields can exceed the table
-    // limit in a small volume. A constant state per unit proper volume
-    // gives a different center with the same five Lobatto integrals.
-    static bool rescaleTable(auto &u, Eos eos, Atmosphere const &a) {
+    // The coordinate mean of the densitized fields can fail recovery in
+    // varying metrics. A constant state per unit proper volume gives a
+    // different center with the same five Lobatto integrals. Its kinetic
+    // energy requirement can vary with the metric even inside the EOS table.
+    static bool rescaleVolume(auto &u, Eos eos, Atmosphere const &a) {
         if constexpr (!std::is_same_v<Fields, Conserved>) {
             return false;
         } else {
@@ -228,21 +229,16 @@ class Limiter {
             std::array<double, points> volume;
             std::array<long double, Conserved{}.size()> sum{};
             long double weight = 0;
-            bool outside = false;
-            double const limit = maxDensity(), cutoff = a.cutoff * a.density;
+            double const cutoff = a.cutoff * a.density;
             for (int p = 0; p < points; ++p) {
                 auto const &g = metric(u[p].geometry);
                 auto const &v = u[p].fluid;
                 volume[p] = Point(g, {}, eos).volume;
                 if (!(v[mass] > cutoff * volume[p] && v[tau] > 0)) return false;
-                // D = rho W. High D alone is not evidence of overdensity.
-                if (v[mass] > limit * volume[p] && !admissible(g, v, eos, nullptr, true))
-                    outside = true;
                 weight += static_cast<long double>(weights[p]) * volume[p];
                 for (std::size_t f = 0; f < sum.size(); ++f)
                     sum[f] += static_cast<long double>(weights[p]) * v[f];
             }
-            if (!outside) return false;
             Fields mean;
             for (std::size_t f = 0; f < sum.size(); ++f) mean[f] = double(sum[f] / weight);
             auto center = [&](int p) {
@@ -422,7 +418,7 @@ public:
                     check = false;
                 } else if (rescale(u, eos, eos.hybrid && params.atmosphere.enabled())
                     || redistributeEnergy(u, eos, params.atmosphere)
-                    || rescaleTable(u, eos, params.atmosphere)) {
+                    || rescaleVolume(u, eos, params.atmosphere)) {
                     ++stats.rescaledCells;
                     flags_[cell] = 1;
                 } else if (!params.atmosphere.enabled() || !positiveMeanMass(u)) {
