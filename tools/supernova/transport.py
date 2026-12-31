@@ -253,19 +253,25 @@ def line_847(edges, masses, isotopes, day, kev_edges, *, order=32, kappa_line=0.
                                      for a, b in zip(kev_edges, kev_edges[1:])):
         raise ValueError("line energy boundaries must be positive and increasing")
     # Leising (2022), Appendix A. Map each bin to a slab in projected velocity.
-    v = [C * (float(energy) / 847.0 - 1) for energy in kev_edges]
+    # Divide the energy offset so adjacent bins at line center stay distinct.
+    v = [C * ((float(energy) - 847.0) / 847.0) for energy in kev_edges]
     photons = [0.0] * (len(v)-1)
     _, made, ec = _chain(t)
     scale = float(kappa_line) / (t*t)
     for n, c, low, length, column, density in _sources(edges, rho, isotopes, order):
         rate = (n*made + c*ec) * NUCLEI_PER_GRAM / TAU_CO / length
-        # Clip in segment-local coordinates, even for sub-ulp projections.
         j = max(0, bisect_right(v, low)-1)
-        left = max(0., v[j] - low)
-        while j < len(photons) and left < length:
-            right = min(length, v[j+1] - low)
+        # Keep thin segments in local coordinates. For a receding segment
+        # ending at zero, shifting by its full length loses narrow central bins.
+        if low == -length:
+            start, end, origin = low, 0., 0.
+        else:
+            start, end, origin = 0., length, low
+        left = max(start, v[j] - origin)
+        while j < len(photons) and left < end:
+            right = min(end, v[j+1] - origin)
             width = right - left
-            depth = scale * (column + (length-right)*density)
+            depth = scale * (column + (end-right)*density)
             photons[j] += rate * width * exp(-depth) * _transmission(scale*density*width)
             left = right
             j += 1
