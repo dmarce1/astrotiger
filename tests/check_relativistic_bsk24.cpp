@@ -4,7 +4,9 @@
 #include <cmath>
 #include <cstdio>
 #include <exception>
+#include <limits>
 #include <stdexcept>
+#include <vector>
 
 #include "relativistic_amr.hpp"
 
@@ -74,6 +76,100 @@ void restriction() {
     require(grid.cells() == 64 && grid.changes() == 2, "unexpected split count");
 }
 
+// Compare the lower bracket plus inverse cold solve against independently
+// constructed cold conserved states, including a nondiagonal metric.
+void coldMinimum() {
+    auto g = fo::minkowski();
+    g[fo::logPhi] = -.15;
+    g[fo::metric(1, 0)] = .2;
+    for (double rho : {2.e-10, 1.e-6, 7.e-4, 2.e-3}) {
+        for (double speed : {0., .001, .2, .5}) {
+            auto const p = valencia::cold(rho).pressure;
+            auto const v = valencia::fromPrimitive(g, {rho, {speed, -.3 * speed, .4 * speed}, p}, eos);
+            double const t = valencia::detail::coldEnergy(g, v, eos, 1.01 * floorRho);
+            require(std::abs(t - v[valencia::tau]) < 64 * std::numeric_limits<double>::epsilon()
+                * v[valencia::tau], "incorrect moving cold minimum");
+        }
+    }
+}
+
+// A cell near a surface can have enough integrated energy even when the
+// common conservative mean violates the momentum bound at just one node.
+void coldRedistribution() {
+    using Element = std::array<valencia::State, 27>;
+    using Limiter = valencia::Coupled::Limiter<3, 3>;
+    auto const params = parameters();
+    auto const air = params.atmosphere;
+    auto same = [](Element const &a, Element const &b) {
+        for (int i = 0; i < 27; ++i) {
+            if (a[i].geometry != b[i].geometry) return false;
+            for (int k = 0; k <= valencia::tau; ++k) {
+                double const x = a[i].fluid[k], y = b[i].fluid[k];
+                if (x != y && !(std::isnan(x) && std::isnan(y))) return false;
+            }
+        }
+        return true;
+    };
+    auto refusal = [&](Element u, valencia::Eos closure, valencia::Atmosphere atmosphere) {
+        auto const before = u;
+        require(!Limiter::redistributeEnergy(u, closure, atmosphere), "unexpected energy transfer");
+        require(same(u, before), "partly applied energy transfer");
+    };
+
+    Element u;
+    u.fill(cold(0, 1.e-5));
+    for (auto &s : u) s.fluid = {3.e-6, 0, 0, 1.e-5, 7.e-7};
+    u[0].geometry[fo::logPhi] = .35;
+    require(!valencia::admissible(u[0].geometry, u[0].fluid, eos, nullptr, true)
+        && valencia::admissible(u[1].geometry, u[1].fluid, eos), "need a failed mean in one metric");
+    refusal(u, 1.75, air);
+    refusal(u, eos, {});
+    auto invalid = u;
+    for (double d : {-1.e-5, 0., floorRho, 2 * valencia::maxDensity(),
+             std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
+        invalid.back().fluid[valencia::mass] = d;
+        refusal(invalid, eos, air);
+    }
+    invalid = u;
+    for (double t : {-1.e-6, 0., std::numeric_limits<double>::infinity(),
+             std::numeric_limits<double>::quiet_NaN()}) {
+        invalid.back().fluid[valencia::tau] = t;
+        refusal(invalid, eos, air);
+    }
+
+    std::vector<Element> data{u}, scratch(9);
+    Limiter limiter;
+    limiter.finish(data, scratch, 1, params, false, {1., false});
+    require(limiter.limited(0) && limiter.stats.rescaledCells == 1
+        && !limiter.stats.atmosphereResets && !limiter.stats.energyChange
+        && !limiter.stats.massChange, "unexpected atmosphere or limiter budget");
+    long double error = 0;
+    for (int p = 0; p < 27; ++p) {
+        auto const &s = data.front()[p];
+        require(s.geometry == u[p].geometry && valencia::admissible(s.geometry, s.fluid, eos),
+            "invalid post-transfer state");
+        for (int k = 0; k <= valencia::mass; ++k)
+            require(s.fluid[k] == u[p].fluid[k], "mass or momentum changed");
+        int const w = (p % 3 == 1 ? 4 : 1) * (p / 3 % 3 == 1 ? 4 : 1) * (p / 9 == 1 ? 4 : 1);
+        error += w * (static_cast<long double>(s.fluid[valencia::tau]) - 7.e-7);
+    }
+    require(std::abs(error) < 216 * 7.e-7 * 16 * std::numeric_limits<double>::epsilon(),
+        "nonconservative cold redistribution");
+
+    // Two corners of equal Lobatto weight. A power-of-two increment makes
+    // the available energy exactly equal to the deficit at the other corner.
+    u.fill(cold(0, 1.e-5));
+    double const t = 1.e-5 * valencia::cold(1.e-5).epsilon;
+    for (auto &s : u) s.fluid[valencia::tau] = t;
+    refusal(u, eos, air);
+    double const delta = std::scalbn(1., std::ilogb(t) - 2);
+    u.front().fluid[valencia::tau] = t - delta;
+    refusal(u, eos, air);
+    u.back().fluid[valencia::tau] = t + delta;
+    require(Limiter::redistributeEnergy(u, eos, air), "equal surplus and deficit");
+    for (auto const &s : u) require(s.fluid[valencia::tau] == t, "incorrect cold minimum");
+}
+
 void atmosphere() {
     Grid<2, valencia::Coupled, 3> grid({4, 1, 2, 1., true, false}, parameters());
     grid.initialize([](auto x) { return cold(-0.2 * x[0], floorRho); }, fine);
@@ -113,6 +209,8 @@ void openBoundary() {
 
 int main() try {
     coldDeficit();
+    coldMinimum();
+    coldRedistribution();
     restriction<1>();
     restriction<3>();
     atmosphere();
