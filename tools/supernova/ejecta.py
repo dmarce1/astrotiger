@@ -106,6 +106,9 @@ def remap(times, traces, edges, *, explosion_s=0., origin=(0., 0., 0.), bulk=(0.
     times = np.asarray(times, dtype=float)
     edges = [float(v) for v in edges]
     explosion_s = float(explosion_s)
+    # Keep comparisons in double precision even for a single-precision limit.
+    if isinstance(tolerance, (np.float16, np.float32, np.float64)):
+        tolerance = float(tolerance)
     if (len(edges) < 2 or edges[0] != 0 or not all(0 <= a < b < C for a, b in zip(edges, edges[1:]))
             or not 0 < tolerance < 1 or not isfinite(explosion_s)):
         raise ValueError("Invalid velocity edges, age or homology tolerance")
