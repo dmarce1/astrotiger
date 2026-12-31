@@ -296,17 +296,18 @@ TEST(AbelThermal, CoupledPhotoionizationAndRollback) {
 
 TEST(AbelThermal, RecombiningHeliumAtVariableTemperature) {
     // Reference from independent SciPy Radau integration of the He, He+,
-    // He++ and energy equations, rtol = 1e-11. Temperature falls to 54668 K.
+    // He++ and energy equations with the current constants, rtol = 1e-11.
+    // Reproduce with tests/reference_abel_helium.py.
     abel::Densities n{};
     n[abel::He] = n[abel::Hepp] = 0.25;
     n[abel::Hep] = 0.5;
     n[abel::electron] = 1.;
     double u = 3. * PhysicalConstants::boltzmann<double>() * 1.e5;
     abel::advanceThermal(n, u, 5. / 3., 3.e10, {}, 1.e-6);
-    EXPECT_NEAR(n[abel::He], 0.019476360583979, 6.e-8);
-    EXPECT_NEAR(n[abel::Hep], 0.730162798164738, 6.e-8);
-    EXPECT_NEAR(n[abel::Hepp], 0.250360841251283, 5.e-9);
-    EXPECT_NEAR(u, 2.5257144378705e-11, 4.e-18);
+    EXPECT_NEAR(n[abel::He], 0.01947194208077629, 6.e-8);
+    EXPECT_NEAR(n[abel::Hep], 0.7301664689564136, 6.e-8);
+    EXPECT_NEAR(n[abel::Hepp], 0.2503615889628096, 5.e-9);
+    EXPECT_NEAR(u, 2.525775273245792e-11, 4.e-18);
     EXPECT_NEAR(n[abel::He] + n[abel::Hep] + n[abel::Hepp], 1., 2.e-13);
     EXPECT_NEAR(n[abel::Hep] + 2. * n[abel::Hepp], n[abel::electron], 2.e-13);
 }

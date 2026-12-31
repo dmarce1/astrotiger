@@ -385,9 +385,9 @@ TEST(HelmholtzSahaOxygen, MolecularIonChargeAndMassAction) {
     auto h = mixture({{4. / 48, 1, 1}, {12. / 48, 12, 6}, {32. / 48, 16, 8}});
     h.sahaH2 = h.sahaDeuterium = h.sahaOxygenMolecules = h.sahaOxygenIons = true;
     helmholtz::Eos const eos;
-    for (auto const& ref : {Point{1000., 1.e-12, 4.6007702e-71, 2.2456969e-66, 5.8118784e-64, 5.212234e-12},
-             {3000., 1.e-6, 5.5506666e-24, 1.2868762e-22, 1.5595025e-21, 4.1394673e12},
-             {6000., 1.e-4, 3.3500468e-12, 1.2111984e-11, 7.0569770e-11, 2.6580343e18}}) {
+    for (auto const& ref : {Point{1000., 1.e-12, 4.5958955214e-71, 2.2434866991e-66, 5.8063338908e-64, 5.212234e-12},
+             {3000., 1.e-6, 5.5487055314e-24, 1.2864538829e-22, 1.5590064225e-21, 4.1394673e12},
+             {6000., 1.e-4, 3.3494549565e-12, 1.2109996428e-11, 7.0558544990e-11, 2.6580343e18}}) {
         SCOPED_TRACE(ref.t);
         SahaState s{};
         ASSERT_TRUE(evaluateSaha(eos.tableView(), h, ref.rho, ref.t, s));
@@ -664,9 +664,10 @@ TEST(HelmholtzSahaOxygen, IsoformylRatios) {
     for (bool others : {false, true}) {
         h.sahaDeuteratedOxygen = h.sahaOxygenIons = h.sahaDeuteratedOxygenIons = others;
         for (double rho : {1.e-10, 1.e-4}) {
-            for (auto const& r : {Ratio{2000, 0.0006011800546650, 0.0005580305362894},
-                     {4000, 0.08583147374829, 0.07859288532877}, {6000, 0.4495414788594, 0.4097883794070},
-                     {8250, 1.101993231444, 1.003010154700}}) {
+            for (auto const& r : {Ratio{2000, 6.0117851684333e-04, 5.5802920250165e-04},
+                     {4000, 8.5831356420783e-02, 7.8592785028288e-02},
+                     {6000, 4.4954107743483e-01, 4.0978803546369e-01},
+                     {8250, 1.1019927687244e+00, 1.0030097451265e+00}}) {
                 SCOPED_TRACE(r.t);
                 ASSERT_TRUE(evaluateSaha(eos.tableView(), h, rho, r.t, s));
                 ASSERT_GT(s.hcoPlusFraction, 0.);

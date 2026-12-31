@@ -71,27 +71,27 @@ TEST(HelmholtzSaha, RecoversIonizationStatesAfterSlowNewtonSteps) {
 }
 
 TEST(HelmholtzSaha, TimmesIonizationReference) {
-    // public_ionization.f eosion, default Coulomb and ionization terms on.
-    // z_free is xnem_row/xni_row. Allow for the different constants and
-    // direct Fermi integrals vs HELM interpolation. Zn needs 31 stages.
+    // Timmes public_ionization.f eosion, with Coulomb and ionization terms
+    // on and const.dek populated from PhysicalConstants. The comparison
+    // allows for direct Fermi integrals vs HELM interpolation. Zn needs 31 stages.
     struct Point {
         Hydro h;
         double rho, t, pressure, energy, entropy, charge, ionizationEnergy, gamma1;
     };
     helmholtz::Eos const eos;
     for (auto const& ref : {
-             Point{gas(), 1e-4, 2e4, 1.55232219398e8, 4.32896393190e12, 1.5108526833e9,
-                 0.196747075899, 2.08749652943e12, 1.27000994825},
-             Point{mixture({{0.45, 12, 6}, {0.55, 16, 8}}), 1, 3e6, 1.37396373240e14,
-                 5.35492683939e14, 5.39219311948e8, 6.95650273748, 3.37549341293e14, 1.67462833581},
-             Point{mixture({{1, 1, 1}}), 1e-8, 4000, 3326.41516053, 4.99064803099e11,
-                 2.10276477377e9, 8.65887929877e-7, 1.13596225708e7, 1.66604943561},
-             Point{mixture({{1, 12, 6}}), 0.2, 2e5, 6.05923449515e11, 1.54077871311e13,
-                 3.34473818461e8, 3.42572162762, 1.56180984707e13, 1.61079331993},
-             Point{mixture({{1, 56, 26}}), 1e6, 5e9, 3.72325528347e24, 1.19257067928e19,
-                 3.20463005554e9, 26, 4.15564384322e15, 1.34476712509},
-             Point{mixture({{1, 64, 30}}), 1e-3, 1e7, 2.56000350141e13, 8.03095879879e16,
-                 1.11231333087e10, 28.3524794445, 4.08031615148e15, 1.25936516124}}) {
+             Point{gas(), 1e-4, 2e4, 155221523.3708, 4328194096345, 1510765272.932,
+                 0.196666438118, 2086870924939, 1.270001043712},
+             Point{mixture({{0.45, 12, 6}, {0.55, 16, 8}}), 1, 3e6, 1.373956106544e+14, 5.355289653921e+14, 539228900.0192,
+                 6.956502730474, 3.375867857231e+14, 1.674628459752},
+             Point{mixture({{1, 1, 1}}), 1e-8, 4000, 3326.395744259, 499061869913.4, 2102751604.305,
+                 8.638918042299e-07, 11334692.55726, 1.66605005507},
+             Point{mixture({{1, 12, 6}}), 0.2, 2e5, 605885507273.2, 1.540807911972e+13, 334470635.6292,
+                 3.425579004987, 1.56186061681e+13, 1.610743906914},
+             Point{mixture({{1, 56, 26}}), 1e6, 5e9, 3.723161939069e+24, 1.192540967697e+19, 3204551706.049,
+                 26, 4.156104839926e+15, 1.344767250919},
+             Point{mixture({{1, 64, 30}}), 1e-3, 1e7, 2.559941077506e+13, 8.030615348222e+16, 11122700322.63,
+                 28.35099573171, 4.078722543506e+15, 1.259302905658}}) {
         SCOPED_TRACE(ref.t);
         SahaState s;
         ASSERT_TRUE(evaluateSaha(eos.tableView(), ref.h, ref.rho, ref.t, s));
@@ -321,7 +321,7 @@ TEST(HelmholtzSahaH2, DissociationConstantAndColdAndHotLimits) {
     EXPECT_GT(cold.h2Fraction, 0.9999);
     EXPECT_GT(dense.h2Fraction, cold.h2Fraction);
     EXPECT_NEAR(cold.molecularWeight, 2., 1.e-5);
-    EXPECT_NEAR(cold.pressure.value / (1.e-7 * static_cast<double>(1.e-7L * PhysicalConstants::gasConstant())e7 * 1000.), 0.5, 1.e-5);
+    EXPECT_NEAR(cold.pressure.value / (1.e-7 * PhysicalConstants::gasConstant<double>() * 1000.), 0.5, 1.e-5);
     EXPECT_GT(cold.energy.value, 0);
     EXPECT_LT(hot.h2Fraction, 1.e-10);
     EXPECT_NEAR(hot.freeCharge, 1., 1.e-6);

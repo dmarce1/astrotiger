@@ -13,9 +13,9 @@ TEST(HelmholtzSahaCarbon, MassActionChargeAndEnergy) {
     struct Point {
         double t, ch, cd, chPlus, cdPlus;
     };
-    for (auto const& r : {Point{3000, 9.30535583411e17, 9.09670666626e17, 2.22891148675e17, 2.17985254877e17},
-             {5000, 1.91258637379e20, 1.91546610350e20, 1.19295100981e20, 1.19493465898e20},
-             {7000, 1.78748839629e21, 1.80437354208e21, 1.67541980210e21, 1.69058129272e21}}) {
+    for (auto const& r : {Point{3000, 9.3053454428772e+17, 9.0966922488649e+17, 2.2286794160497e+17, 2.1796245716060e+17},
+             {5000, 1.9125863875410e+20, 1.9154657455631e+20, 1.1928772933200e+20, 1.1948605966042e+20},
+             {7000, 1.7874892966273e+21, 1.8043742101399e+21, 1.6753466852733e+21, 1.6905073343110e+21}}) {
         SCOPED_TRACE(r.t);
         constexpr double rho = 1.e-5, avo = PhysicalConstants::avogadro<double>();
         ASSERT_TRUE(evaluateSaha(eos.tableView(), h, rho, r.t, s));

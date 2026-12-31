@@ -104,7 +104,7 @@ The archived Timmes Fortran files and electron table retain their published
 content. The build prepares the Timmes Fortran comparison with the same
 generated values used by the C++ EOS. Net90 and Microphysics keep their reaction
 fits, binding and level data, and weak-rate tables. The Saha level and
-molecular partition tables, the RECFAST effective atom's levels and rates,
+molecular partition tables, the RECFAST effective atom's excited levels and fitted rates,
 and the Enzo star formation sound-speed calibration are model data. Their
 dimensional conversions come from this class. Dimensionless test choices
 such as G = 1, benchmark fixtures, and archived numerical measurements are
@@ -152,6 +152,18 @@ to the Coulomb split at Γ = 1 changed branches because the constants in
 used the preserved Timmes Fortran model with its original constants and the
 build copy with generated constants. The separate parity test passed with the
 same constants on both the new Fortran and C++ sides.
+
+The Abel helium recombination regression was regenerated with
+[`tests/reference_abel_helium.py`](../tests/reference_abel_helium.py), which
+integrates the published reaction and cooling equations independently with
+Radau. Saha reference values were regenerated with the independent
+[Timmes ionization oracle](https://cococubed.com/codes/ionize/public_ionization.tbz)
+using the shared thermodynamic constants. The original oracle values were
+reproduced first using its archived inputs. Independent molecular oscillator
+and translational sums reproduced the previous mass-action fixtures within
+4 × 10⁻¹² before the same formulas were evaluated with the new constants.
+Boltzmann transfer snapshots reflect the new constants. The independent CAMB
+reference and solver convergence bounds retain their previous tolerances.
 
 ## Restart compatibility
 

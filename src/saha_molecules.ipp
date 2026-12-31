@@ -43,6 +43,8 @@ namespace {
     constexpr double hc = PhysicalConstants::wavenumberToKelvin<double>();
     constexpr double protium = PhysicalConstants::hydrogenRelativeMass<double>();
     constexpr double deuterium = PhysicalConstants::deuteriumRelativeMass<double>();
+    constexpr double electronRelativeMass = static_cast<double>(
+        PhysicalConstants::electronMass() / PhysicalConstants::atomicMass());
 
     // Nuclear spin weights divided by the product of the two free spins.
     // Preserve the H2 energy zero. HD and D2 thresholds are from
@@ -445,7 +447,7 @@ namespace {
         auto q = rotorSpectrum(t, binding, b0 * hc, std::array{fundamental});
         if (!ion)
             q.sum *= 4;
-        constexpr double carbonIon = 12. - 0.00054858;
+        constexpr double carbonIon = 12. - electronRelativeMass;
         return associationPair(q, n, t, reduced(ion ? carbonIon : 12., isotope), binding, ion ? 12 : 18);
     }
 
@@ -495,7 +497,7 @@ namespace {
         auto const lower = rotorSpectrum<true>(t, charged,
             2 * rotor * std::sqrt(std::numbers::pi / levels.ionABC), levels.ion);
         ion = associationTriple(electronicTerms(lower, lower, 2980.1 * hc, t), n, t,
-            pair, reduced(12. - 0.00054858, a + b), charged, 6 * 4);
+            pair, reduced(12. - electronRelativeMass, a + b), charged, 6 * 4);
     }
 
     struct Hydrogen {

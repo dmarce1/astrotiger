@@ -19,9 +19,10 @@ namespace {
     TEST(AbelRates, AtomicAndMolecularAtTenThousandKelvin) {
         auto const k = rates(1.e4, Densities{});
         auto const& c = k.base.collision;
-        // Voronov ionization and optically thin Verner & Ferland recombination.
-        constexpr std::array<double, 6> atomic{7.457388433609012e-16, 4.192322735308633e-13,
-            7.876953460317441e-22, 4.595426947329959e-13, 3.126166450679867e-37,
+        // Voronov ionization with the CODATA eV/k_B, and optically thin
+        // Verner & Ferland recombination.
+        constexpr std::array<double, 6> atomic{7.457197711412741e-16, 4.192322735308633e-13,
+            7.876594403362615e-22, 4.595426947329959e-13, 3.125856811760423e-37,
             2.1879891060937634e-12};
         for (std::size_t i = 0; i < atomic.size(); ++i) {
             SCOPED_TRACE(i);
