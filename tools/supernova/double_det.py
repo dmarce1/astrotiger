@@ -8,6 +8,7 @@ front. Heating, local burning and a self-sustained detonation are distinct.
 import argparse
 import csv
 from collections import deque
+from math import isfinite
 from pathlib import Path
 import sys
 
@@ -28,8 +29,12 @@ def search(directory, freeze_cold=False):
             if int(row["cycle"]) != i or float(row["time_s"]) != t:
                 raise ValueError("Tracer and binary clocks disagree")
             for k, name in enumerate(("primary", "secondary")):
-                centers[i, k] = [float(row[f"{name}_{d}"]) for d in "xyz"]
-                present[i, k] = float(row[f"{name}_mass_g"]) > 0
+                mass = float(row[f"{name}_mass_g"])
+                center = [float(row[f"{name}_{d}"]) for d in "xyz"]
+                if not isfinite(mass) or mass < 0 or (mass > 0 and not all(map(isfinite, center))):
+                    raise ValueError(f"Invalid {name} mass or center at cycle {i}")
+                centers[i, k] = center
+                present[i, k] = mass > 0
     for trace in history:
         if (not 0 < trace.mass < float("inf") or not np.isfinite(trace.rows).all()
                 or np.any(trace.rows[:, 6:8] <= 0)):
@@ -51,15 +56,16 @@ def search(directory, freeze_cold=False):
             if not present[i, 0] or (present[i, 1] and radius[0] >= radius[1]):
                 continue
             for fuel, threshold in (("he4", 3.e8), ("c12", 1.5e9)):
-                if (fuel in found or temp < threshold or old[fuel] < .01
-                        or abundance[fuel] >= .8 * old[fuel]):
+                # The native seed can omit species that sn160 fills with zero.
+                before = old.get(fuel, 0.)
+                if fuel in found or temp < threshold or before < .01 or abundance[fuel] > .8 * before:
                     continue
-                if fuel == "c12" and (old["he4"] >= .01 or rho < 1.e6):
+                if fuel == "c12" and (old.get("he4", 0.) >= .01 or rho < 1.e6):
                     continue
                 found.add(fuel)
                 yield (fuel, trace.id, trace.mass, history.times[max(0, i-5)], t, *position, radius[0], rho, temp,
-                       old[fuel], abundance[fuel], abundance["o16"] - old["o16"],
-                       abundance["ne20"] - old["ne20"])
+                       before, abundance[fuel], abundance["o16"] - old.get("o16", 0.),
+                       abundance["ne20"] - old.get("ne20", 0.))
 
 
 def main():
