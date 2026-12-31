@@ -31,6 +31,8 @@ geometric length uses the nominal mass parameter directly.
 | `astronomicalUnit` | 14959787070000 | cm, exact | [IAU 2012 Resolution B2](https://www.iau.org/static/resolutions/IAU2012_English.pdf) |
 | `hydrogenIonization` | 2.1787094174619687763068E-11 | erg, evaluated from 13.598434599702 eV | [NIST ASD v5.12](https://doi.org/10.18434/T4W30F) |
 | `deuteriumIonization` | 2.1793022287232933728746E-11 | erg, evaluated from 13.602134636569 eV | [NIST ASD v5.12](https://doi.org/10.18434/T4W30F) |
+| `heliumIonization` | 3.9393340164492568974E-11 | erg, measured He I threshold (24.587389011 eV) | [NIST ASD v5.12](https://doi.org/10.18434/T4W30F) |
+| `heliumPlusIonization` | 8.71868724037727080788E-11 | erg, evaluated He II threshold (54.4177655282 eV) | [NIST ASD v5.12](https://doi.org/10.18434/T4W30F) |
 | `helium4RelativeMass` | 4.002603254130 | dimensionless, evaluated | [AME2020 Table I](https://doi.org/10.1088/1674-1137/abddaf) |
 | `paraPositroniumLifetime` | 125 × 10⁻¹² | s, evaluated vacuum lifetime | [Cooke et al. (2015), Sec. I](https://arxiv.org/abs/1503.05755) |
 | `orthoPositroniumLifetime` | 142.05 × 10⁻⁹ | s, evaluated vacuum lifetime | [Cooke et al. (2015), Sec. I](https://arxiv.org/abs/1503.05755) |
@@ -81,6 +83,7 @@ geometric length uses the nominal mass parameter directly.
 | `massPerMev` | g/MeV | (1 MeV in erg)/c² |
 | `molarEnergyPerMev` | erg/(mol MeV) | N_A × (1 MeV in erg) |
 | `nuclearMassToHeat` | erg/(g mol) | −N_A c² |
+| `comptonEnergyExchange` | erg/(s K⁵) | 4 σ_T a k_B/(m_e c) |
 | `helmholtzIonEntropyFactor` | cm⁻² K⁻¹ | 2π m_u k_B/h² |
 | `wavenumberToKelvin` | cm K | h c/k_B |
 
@@ -128,13 +131,27 @@ per million (ppm). It uses the prior values in the named module at commit
 | Geometric mass unit for a fixed length | −256.207 |
 | Geometric radiation constant for a fixed length | +232.614 |
 | Saha atomic ionization exponent coefficient, eV/k_B | +116.778 |
+| Abel Thomson cooling coefficient at fixed CMB temperature | +619.420 |
 | Ensman ideal-gas heat capacity at fixed composition | −145.649 |
+| Star formation minimum time at fixed input in Myr | +1828.571 |
 | Cosmology photon density fraction at fixed h and CMB temperature | +232.085 |
 | Helmholtz ideal-ion P/T coefficient | −1.203 |
 | Helmholtz radiation energy density divided by T⁴ | −4.511 |
 | net90 heat conversion per MeV per particle | −0.0162 |
 | net90 Coulomb coefficient e² | +0.1925 |
 | Positronium nonrelativistic 2P→1S rate | −203.75 |
+
+
+A paired Helmholtz evaluation at 2,264 identical temperature, density, and
+composition points kept electron pressure bitwise equal. The largest symmetric
+fractional changes were 4.51 ppm for total pressure, 19.35 ppm for total energy,
+111.44 ppm for heat capacity, and 1,276.07 ppm for entropy. The largest change
+in the causal sound speed was 2.26 ppm. Four points deliberately placed next
+to the Coulomb split at Γ = 1 changed branches because the constants in
+Γ changed. No finite/nonfinite classifications changed. The comparison
+used the preserved Timmes Fortran model with its original constants and the
+build copy with generated constants. The separate parity test passed with the
+same constants on both the new Fortran and C++ sides.
 
 ## Restart compatibility
 

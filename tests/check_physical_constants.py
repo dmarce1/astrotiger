@@ -60,6 +60,9 @@ SPECS = (
     ("GAS_CONSTANT", (0, -7, -4), .002, r"\bgas_?constant\b|gasConstant|\bR\b"),
     ("FINE_STRUCTURE", (0,), .003, r"alpha|fine"),
     ("JULIAN_YEAR", (0,), .003, r"year|sec"),
+    ("HYDROGEN_IONIZATION", (0, -7), .002, r"ioniz|threshold"),
+    ("HELIUM_IONIZATION", (0, -7), .002, r"ioniz|threshold"),
+    ("HELIUM_PLUS_IONIZATION", (0, -7), .002, r"ioniz|threshold"),
 )
 MATCHERS = [
     (name, getattr(pc, name) * 10**shift, tolerance, re.compile(context, re.I))

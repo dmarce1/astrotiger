@@ -64,6 +64,10 @@ class PhysicalConstants {
     static constexpr long double hydrogenIonizationValue = 2.1787094174619687763068E-11L;
     // erg, evaluated from 13.602134636569 eV. NIST ASD v5.12, https://doi.org/10.18434/T4W30F
     static constexpr long double deuteriumIonizationValue = 2.1793022287232933728746E-11L;
+    // erg, measured He I threshold (24.587389011 eV). NIST ASD v5.12, https://doi.org/10.18434/T4W30F
+    static constexpr long double heliumIonizationValue = 3.9393340164492568974E-11L;
+    // erg, evaluated He II threshold (54.4177655282 eV). NIST ASD v5.12, https://doi.org/10.18434/T4W30F
+    static constexpr long double heliumPlusIonizationValue = 8.71868724037727080788E-11L;
     // dimensionless, evaluated. AME2020 Table I, https://doi.org/10.1088/1674-1137/abddaf
     static constexpr long double helium4RelativeMassValue = 4.002603254130L;
 
@@ -111,6 +115,10 @@ public:
     static consteval T hydrogenIonization() { return convert<T>(hydrogenIonizationValue); }
     template <class T = long double>
     static consteval T deuteriumIonization() { return convert<T>(deuteriumIonizationValue); }
+    template <class T = long double>
+    static consteval T heliumIonization() { return convert<T>(heliumIonizationValue); }
+    template <class T = long double>
+    static consteval T heliumPlusIonization() { return convert<T>(heliumPlusIonizationValue); }
     template <class T = long double>
     static consteval T helium4RelativeMass() { return convert<T>(helium4RelativeMassValue); }
 
@@ -283,6 +291,14 @@ public:
     template <class T = long double>
     static consteval T radiationConstant() {
         return convert<T>(4.0L * stefanBoltzmann() / speedOfLightValue);
+    }
+
+    // Thomson cooling per electron per T_rad^4 per (T_e − T_rad):
+    // C = 4 σ_T a k_B/(m_e c), in erg/(s K⁵).
+    template <class T = long double>
+    static consteval T comptonEnergyExchange() {
+        return convert<T>(4.0L * thomsonCrossSection() * radiationConstant() *
+            boltzmannValue / (electronMassValue * speedOfLightValue));
     }
 
     // Helmholtz ion entropy factor = 2π m_u k_B/h² (cm⁻² K⁻¹).

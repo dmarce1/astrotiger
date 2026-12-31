@@ -54,7 +54,8 @@ ThermalRates molecularTerms(Densities const& n, double t, Rates const& rates,
     auto const& d = rates.deuterium;
     auto const lines = lineCooling(n, t, field.redshift);
     base.lines = lines.hydrogen;
-    base.ionization += 2.18e-11 * n[H] * std::fma(rates.ionizeHe, n[He], rates.ionizeH * n[H]);
+    base.ionization += PhysicalConstants::hydrogenIonization<double>() * n[H] *
+        std::fma(rates.ionizeHe, n[He], rates.ionizeH * n[H]);
     base.photoheating += 6.4e-13 * rates.hdDissociation * n[HD];
 
     // Galli & Palla (2002), section 2. The neutral exchange energy is

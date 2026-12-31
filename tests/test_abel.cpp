@@ -243,7 +243,12 @@ TEST(AbelThermal, AtomicAndMolecularCooling) {
     EXPECT_NEAR(hot.bremsstrahlung, 4. * 1.43e-24 * (1.1 + 0.34 * std::exp(-1. / 12.)), 1.e-38);
     EXPECT_EQ(hot.excitation, 0.);
     EXPECT_EQ(hot.ionization, 0.);
-    EXPECT_NEAR(hot.compton, 2. * 5.65e-36 * (1.e6 - 2.73), 1.e-43);
+    constexpr double cmb = 2.73;
+    double const background = PhysicalConstants::radiationConstant<double>() * std::pow(cmb, 4);
+    double const perElectron = 4 * PhysicalConstants::thomsonCrossSection<double>() * background *
+        PhysicalConstants::boltzmann<double>() * (1.e6 - cmb) /
+        (PhysicalConstants::electronMass<double>() * PhysicalConstants::speedOfLight<double>());
+    EXPECT_NEAR(hot.compton, 2. * perElectron, 1.e-43);
     EXPECT_LT(thermalRates(n, 10., environment({}, 0., 0., 10.)).compton, 0.);
     n = {};
     n[H] = 1.;

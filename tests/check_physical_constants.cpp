@@ -27,6 +27,8 @@ static_assert(near(P::thomsonCrossSection(), 6.6524587051e-25L, 1.e-9L));
 static_assert(near(P::bohrRadius(), 5.29177210544e-9L, 1.e-9L));
 static_assert(near(P::criticalMagneticField(), 4.4140052e13L, 1.e-7L));
 static_assert(near(P::parsec(), 3.0856775814913673e18L, 1.e-15L));
+static_assert(near(P::heliumIonization() / P::electronVolt(), 24.587389011L, 1.e-15L));
+static_assert(near(P::heliumPlusIonization() / P::electronVolt(), 54.4177655282L, 1.e-15L));
 static_assert(P::radiationConstant<float>() == static_cast<float>(P::radiationConstant()));
 static_assert(P::elementaryCharge<double>() == static_cast<double>(P::elementaryCharge()));
 static_assert(mcfld::physical_constants::radiation.value() == P::radiationConstant<double>());

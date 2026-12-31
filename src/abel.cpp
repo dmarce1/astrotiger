@@ -590,8 +590,12 @@ namespace {
             (7.5e-19 * std::exp(-118348. / t) * neutral +
                 9.1e-27 * excited * std::exp(-13179. / t) * n[modernModel ? Hep : He] +
                 5.54e-17 * std::pow(t, -0.397) * std::exp(-473638. / t) * n[Hep]);
-        q.ionization =
-            ne * (2.18e-11 * k[0] * neutral + 3.94e-11 * k[2] * n[He] + 8.72e-11 * k[4] * n[Hep]) +
+        double hIonization = PhysicalConstants::hydrogenIonization<double>() * n[H];
+        if constexpr (modernModel)
+            hIonization += PhysicalConstants::deuteriumIonization<double>() * n[D];
+        q.ionization = ne * (k[0] * hIonization +
+            PhysicalConstants::heliumIonization<double>() * k[2] * n[He] +
+            PhysicalConstants::heliumPlusIonization<double>() * k[4] * n[Hep]) +
             5.01e-27 * suppression * excited * std::exp(-55338. / t) * n[Hep];
         double const cooling = modernModel ?
             8.7e-27 * root * std::pow(t / 1.e3, -0.2) / (1. + std::pow(t / 1.e6, 0.7)) :
@@ -604,7 +608,11 @@ namespace {
                     n[Hep]);
         q.bremsstrahlung = 1.43e-27 * root * (1.1 + 0.34 * std::exp(-gaunt * gaunt / 3.)) * ne *
             (ionized + n[Hep] + (modernModel ? 4. : 1.) * n[Hepp]);
-        q.compton = 5.65e-36 * z * z * z * z * (t - 2.73 * z) * ne;
+        // Keep the CMB temperature adopted by the Anninos cooling model.
+        constexpr long double cmb = 2.73L;
+        constexpr double compton = static_cast<double>(PhysicalConstants::comptonEnergyExchange() *
+            cmb * cmb * cmb * cmb);
+        q.compton = compton * z * z * z * z * (t - static_cast<double>(cmb) * z) * ne;
 
         // Abel et al. sections 3, 5 and 6.1. Use the stated 1.83 eV for reaction
         // 10 and its event rate (the displayed formation expression omits k10).
