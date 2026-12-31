@@ -37,9 +37,19 @@ feedback, gas return and metal production. To spread that return over
 --starFormation.radiativeFeedback=true
 ```
 
-The default medium is transparent. Set `starFormation.uvOpacity` to a
-positive effective H I opacity for gas heating. Consider the radiation
-CFL cost before choosing a reduced speed of light.
+The default medium is transparent. For a fixed absorbing medium, set
+`starFormation.uvOpacity` to a positive value in code area per mass.
+For live hydrogen chemistry and radiation pressure, instead add
+
+```sh
+--starFormation.ionizationChemistry=true \
+--starFormation.initialIonizedFraction=0.02 --starFormation.heliumFraction=0.24 \
+--starFormation.radiationPressure=true
+```
+
+Use consistent physical density and velocity units. They determine the
+hydrogen number density, temperature and reaction time in seconds.
+Consider the radiation CFL cost before choosing a reduced speed of light.
 
 ## Prescription
 
@@ -198,9 +208,58 @@ per mass, default zero. Each transport substep attenuates both moments
 by $\exp(-\rho\kappa\hat c\,\Delta t)$ above the background.
 The [H I ionization threshold](https://ned.ipac.caltech.edu/level5/March19/Wise/Wise2.html)
 consumes 13.6 eV per absorbed photon. Add the remaining 7.4 eV to the
-gas and update its entropy tracer. This fixed-opacity model omits
-ionization evolution, radiation pressure, Moray ray tracing, quasar
-backgrounds and separate cosmic-ray or Type Ia feedback.
+gas and update its entropy tracer.
+
+### Live ionization and radiation pressure
+
+With `ionizationChemistry=true`, leave `uvOpacity` at zero. Gas owners
+use the advected neutral hydrogen density to absorb UV. The two initial
+fractions in the example default to zero (pure neutral hydrogen).
+`initialIonizedFraction` counts ions per H nucleus and `heliumFraction`
+is a mass fraction. The code selects `hydro.composition=H,H+` automatically
+and appends He for nonzero helium. An explicit composition must start
+with those species in that order. Additional tracers must be neutral
+and hydrogen-free, e.g. `H,H+,He,C` for a metal tracer. Helium contributes
+to the heat capacity but stays neutral. H+ supplies one electron per
+ion, so charge neutrality needs no separately transported electron field.
+The reaction transfers the same fraction of every donor mode to conserve
+the total H density polynomial.
+
+The model uses the hydrogen subset of [Enzo chemistry](https://enzo.readthedocs.io/en/latest/physics/chemistry.html)
+and its [atomic rates](https://github.com/enzo-project/enzo-dev/blob/ff0939231ba3900ef579244f2084c6749da1e817/src/enzo/calc_rates.F#L421-L490).
+At each radiation substep let $n$ count H nuclei per cubic centimeter,
+$q$ count available photons per nucleus above the background and
+$\tau=n\sigma\hat c\Delta t$. The [H I cross section](https://github.com/enzo-project/enzo-dev/blob/ff0939231ba3900ef579244f2084c6749da1e817/src/enzo/FindCrossSection.C#L41-L95)
+at 21 eV is $1.93017\times10^{-18}$ cm². Solve for the final ionized
+fraction $x$ and the fraction $f$ of photons absorbed together,
+
+$$
+f=1-\exp[-\tau(1-x)],\qquad
+x-x_0=q f+n\Delta t\left[k_1(T)x(1-x)-\alpha_B(T)x^2\right].
+$$
+
+This couples photon loss to actual ionizations even in optically thick
+cells (see [Deng et al., §6.2](https://arxiv.org/abs/2309.15900)).
+The collisional ionization and case B recombination terms use the
+final temperature. Case B assumes local reabsorption of recombinations
+directly to the ground state. The implicit thermal balance adds $7.4qf$
+eV per nucleus and subtracts excitation, collisional ionization,
+recombination and free-free cooling. Rate fits use temperatures from
+1 to $10^8$ K. Gas can recombine and cool before the first stars form.
+This local solve uses OctoII's M1 moments and does not implement Moray
+ray tracing, helium ionization or a molecular network.
+
+`radiationPressure` defaults to false and works with either absorption
+model. Following [Wise & Abel, §2.5.4](https://arxiv.org/abs/1012.2865),
+an absorbed directed photon gives the gas its energy divided by the
+physical speed of light in momentum. For M1, transfer $fr\mathbf H/c$
+per volume to gas momentum and attenuate $\mathbf H$ and $E$ above the
+background by the same fraction. Isotropic light heats without a kick.
+The momentum budget includes radiation when pressure is active.
+Gas total energy includes the kinetic change from the kick separately
+from photoheating, a nonrelativistic approximation that neglects
+order-$v/c$ corrections to the heating (see
+[Rosdahl & Teyssier, §2.3.3](https://arxiv.org/abs/1411.6440)).
 
 ## Distributed formation and feedback
 
@@ -258,6 +317,9 @@ Single-cell thermal runs with the default stencil use version 13, which
 also checks all three feedback coefficients. Nonzero stencil controls
 or stellar radiation select version 16. It records the stencil and
 radiation settings, including the reduced-speed ratio for UV runs.
+Enabling live ionization or radiation pressure selects version 17,
+which also checks both switches and the initial fractions. The existing
+gas species checkpoint stores the evolved H and H+ fields.
 `stellar_uv_moments` contains four doubles $(H_x,H_y,H_z,E)$ per gas
 cell, in patch order. Restart restores those moments before the next
 source interval. Particle rows store current masses. Birth records remain

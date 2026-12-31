@@ -340,7 +340,11 @@ inline bool form(auto &mesh, double length, double dt, star_formation::Model con
     d::Result &result, auto &gravity) {
     bool const created = create(mesh, length, dt, model, result, gravity);
     auto &store = *d::resident;
-    if (!model.feedback.active() || store.count == store.cold) return created;
+    if (!model.feedback.active()) return created;
+    if (store.count == store.cold) {
+        if (model.feedback.uv) advanceUV(mesh, length, dt, model.feedback, false);
+        return created;
+    }
 
     auto *light = model.feedback.uv ? &d::lightMesh(d::stellarLightKey()) : nullptr;
     auto const deposit = [&] {
@@ -360,7 +364,7 @@ inline bool form(auto &mesh, double length, double dt, star_formation::Model con
         deposit();
     else
         rebuild = vote([&](auto &flags) { flags[1] = deposit(); })[1] != 0;
-    if (light) advanceUV(mesh, length, dt, model.feedback.lightSpeed);
+    if (light) advanceUV(mesh, length, dt, model.feedback, true);
     return rebuild;
 }
 

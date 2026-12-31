@@ -157,10 +157,30 @@ bool depositFeedback(Mesh &mesh, double length, double time, double dt, Feedback
     return true;
 }
 
+// Stored M1 moments are H=F/c and E. With r=c/c_hat their momentum
+// density is r H/c. Absorb both moments together, and return the work
+// of the optional kick separately from photoelectron heating.
+inline double absorb(auto &fields, std::size_t i, auto &u, double fraction, double floor,
+    double momentumScale) {
+    double work = 0;
+    for (int d = 0; d < 3; ++d) {
+        if (momentumScale) {
+            auto &momentum = fields[d][0][i];
+            double const impulse = fraction * u[d] * momentumScale;
+            work += impulse * (momentum + .5 * impulse);
+            momentum += impulse;
+        }
+        u[d] *= 1 - fraction;
+    }
+    u[3] = floor + (1 - fraction) * (u[3] - floor);
+    return work / fields[3][0][i];
+}
+
 // Fixed effective H I opacity. Only the excess over 13.6 eV heats
 // the gas. Preserve the numerical background required by the closure.
 template <class Mesh>
-void photoheat(Mesh &mesh, auto &light, double column, double ratio, double floor) {
+void photoheat(Mesh &mesh, auto &light, double column, double ratio, double floor,
+    double momentumScale = 0) {
     constexpr double excess = (21. - 13.6) / 21.;
     for (std::size_t p = 0; p < mesh.size(); ++p) {
         if (!mesh.owns(p)) continue;
@@ -172,13 +192,12 @@ void photoheat(Mesh &mesh, auto &light, double column, double ratio, double floo
             double const rho = fields[3][0][i];
             double const fraction = -std::expm1(-column * rho);
             double const lost = fraction * (u[3] - floor);
-            for (int d = 0; d < 3; ++d) u[d] *= 1 - fraction;
-            u[3] = floor + (1 - fraction) * (u[3] - floor);
             typename Mesh::State gas;
             for (int f = 0; f < 6; ++f) gas[f] = fields[f][0][i];
             double const heat = excess * ratio * lost;
             double const internal = gas.recoverInternalEnergy(gas.energyResidual(1 / rho));
-            fields[4][0][i] += heat;
+            double const work = absorb(fields, i, u, fraction, floor, momentumScale);
+            fields[4][0][i] += heat + work;
             fields[5][0][i] = Mesh::State::entropyTracer(internal + heat);
         }
     }

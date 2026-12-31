@@ -18,6 +18,7 @@
 #include "amr_gravity.hpp"
 #include "amr_io.hpp"
 #include "amr_star_formation.hpp"
+#include "stellar_hydrogen.hpp"
 #ifdef OCTOII_CUDA
 #include "cuda_backend.hpp"
 #endif
@@ -493,6 +494,126 @@ TEST_F(StarFormation, PhotoheatingAndEmissionBelowGasCutoff) {
     double const heat = (21. - 13.6) / 21.;
     EXPECT_DOUBLE_EQ(mesh.state(0)[4][0][0], .006 + .03125 + heat);
     EXPECT_DOUBLE_EQ(mesh.state(0)[5][0][0], Mesh::State::entropyTracer(.006 + heat));
+}
+
+namespace hi = star_formation::hydrogen;
+
+TEST(CenOstriker, PhotonAndIonBalanceFromThinToSaturated) {
+    // Independent constant-opacity limits, followed by coupled residuals.
+    auto const thick = hi::balance(1., 0., 0., 0., 5., 1.e12);
+    EXPECT_NEAR(thick.ionized, 1., 3.e-13);
+    EXPECT_NEAR(thick.absorbed, .2, 1.e-13);
+    EXPECT_NEAR(thick.neutral * 1.e12, -std::log(.8), 1.e-13);
+    auto const thin = hi::balance(1., 0., 0., 0., .1, 1.e-20);
+    EXPECT_NEAR(thin.ionized, 1.e-21, 1.e-35);
+    auto const dark = hi::balance(0., 1., 0., 2., 0., 1.);
+    EXPECT_DOUBLE_EQ(dark.ionized, .5);
+    EXPECT_EQ(dark.absorbed, 0.);
+    for (double tau : {1.e-7, 1., 10., 1.e6}) {
+        for (double photons : {.001, 1., 20.}) {
+            auto const [z, x, loss] = hi::balance(.75, .25, .7, 1.5, photons, tau);
+            EXPECT_DOUBLE_EQ(x + z, 1.);
+            EXPECT_GE(z, 0.);
+            EXPECT_GE(x, 0.);
+            EXPECT_NEAR(loss, -std::expm1(-tau * z), 2.e-14);
+            EXPECT_NEAR(x - .25, photons * loss + .7 * z * x - 1.5 * x * x, 2.e-13);
+        }
+    }
+}
+
+TEST(CenOstriker, DarkRecombinationAndCollisionalCooling) {
+    EXPECT_NEAR(hi::rates(1.e4).recombination, 2.59e-13, 1.e-15);
+    double const energy = 3 * hi::boltzmann * 1.e4;
+    auto const dark = hi::evolve(0., 1., energy, 1., 2. / 3, 1.e13, 0., 1.e3);
+    EXPECT_GT(dark.fractions.neutral, .1);
+    EXPECT_EQ(dark.fractions.absorbed, 0.);
+    EXPECT_GT(dark.thermal, 0.);
+    EXPECT_LT(dark.thermal, energy);
+    auto const hot = hi::evolve(.9, .1, 100., 1., 2. / 3, 1.e10, 0., 1.);
+    EXPECT_GT(hot.fractions.ionized, .5);
+    EXPECT_LT(hot.thermal, 100.);
+    EXPECT_GT(hot.thermal, 0.);
+}
+
+TEST_F(StarFormation, LiveHydrogenTransfersMomentsHeatAndModes) {
+    Mesh mesh(4, 0);
+    mesh.initialize([](auto) { return Mesh::State({.5, 0., 0., 1., 1.125, 1.}); });
+    mesh.initializeSpecies(2, [](auto, auto x) { x[0] = 1.; x[1] = 0.; });
+    auto &field = mesh.speciesField(0);
+    auto const modes = field.higher.size() / field.density.size();
+    ASSERT_GT(modes, 0u);
+    field.higher[0] = .01;
+    field.higher[modes * field.cells] = 0.;
+    auto const composition = chemistry::Composition::parse("H,H+");
+    TestUV light;
+    auto &u = light.moments[0];
+    u = {.6, -.3, 0., 1.05};
+    auto const before = u;
+    star_formation::Feedback source;
+    source.hydrogenNumber = 1.;
+    source.seconds = 1. / (hi::crossSection * 2.99792458e10);
+    source.electronVolt = 1.;
+    source.lightSpeed = 10.;
+    hi::advance(mesh, light, source, composition, 1., 2., 1.e-100, true);
+    auto const &gas = mesh.state(0);
+    double const z = field.density[0], x = field.density[field.cells];
+    EXPECT_GT(x, 0.);
+    EXPECT_DOUBLE_EQ(z + x, 1.);
+    EXPECT_NEAR(field.higher[0], .01 * z, 1.e-15);
+    EXPECT_NEAR(field.higher[modes * field.cells], .01 * x, 1.e-15);
+    double const loss = -std::expm1(-.5 * z);
+    double kinetic = 0.;
+    for (int d = 0; d < 3; ++d) {
+        EXPECT_NEAR(u[d], before[d] * (1 - loss), 1.e-14);
+        EXPECT_NEAR(gas[d][0][0] + .2 * u[d], (d ? 0 : .5) + .2 * before[d], 1.e-14);
+        kinetic += .5 * gas[d][0][0] * gas[d][0][0];
+    }
+    EXPECT_NEAR(u[3], before[3] * (1 - loss), 1.e-14);
+    double const thermal = gas[4][0][0] - kinetic;
+    double const kelvin = thermal * Mesh::State::kGammaMinusOne / ((1 + x) * hi::boltzmann);
+    auto const k = hi::rates(kelvin);
+    double const cooling = source.seconds * x * (z * k.neutralCooling + x * k.ionCooling);
+    EXPECT_NEAR(x, .1 * loss + source.seconds * x * (k.collision * z - k.recombination * x), 1.e-13);
+    EXPECT_NEAR(thermal, 1. + .1 * loss * hi::excess - cooling, 1.e-12);
+    EXPECT_NEAR(gas[5][0][0], Mesh::State::entropyTracer(thermal), 1.e-14);
+}
+
+TEST_F(StarFormation, FixedOpacityPressureAndIsotropicAbsorption) {
+    Mesh mesh(4, 0);
+    initialize(mesh);
+    TestUV light;
+    light.moments[0] = {1., 0., 0., 1.};
+    light.moments[1] = {0., 0., 0., 1.};
+    star_formation::detail::photoheat(mesh, light, std::log(2.) / 4, 2., 1.e-100, .25);
+    auto const &gas = mesh.state(0);
+    EXPECT_DOUBLE_EQ(gas[0][0][0], .625);
+    EXPECT_NEAR(gas[4][0][0], .006 + hi::excess / hi::photon + .625 * .625 / 8, 1.e-15);
+    EXPECT_EQ(gas[0][0][1], 0.);
+    EXPECT_DOUBLE_EQ(light.moments[0][0], .5);
+}
+
+TEST_F(StarFormation, LiveUnitsAndIncompatibleModes) {
+    auto &s = globalOptions.starFormation;
+    s.ionizationChemistry = true;
+    EXPECT_THROW(s.validate(), std::invalid_argument);
+    s.feedback = s.radiativeFeedback = s.radiationPressure = true;
+    s.uvOpacity = .1;
+    EXPECT_THROW(s.validate(), std::invalid_argument);
+    s.uvOpacity = 0;
+    s.initialIonizedFraction = 1.1;
+    EXPECT_THROW(s.validate(), std::invalid_argument);
+    s.initialIonizedFraction = .1;
+    s.validate();
+    auto const cgs = getCgsConstants();
+    globalOptions.hydro.velocityUnit = 1.e5;
+    globalOptions.hydro.densityUnit = 1.e-24;
+    auto const local = star_formation::makeModel(globalOptions, 1., 1., false).feedback;
+    EXPECT_NEAR(local.hydrogenNumber, .597, .002);
+    EXPECT_NEAR(local.electronVolt, 95., 1.);
+    EXPECT_NEAR(local.seconds * std::sqrt(cgs.g * 1.e-24), 1., 1.e-14);
+    auto const cosmic = star_formation::makeModel(globalOptions, 1., 1., true).feedback;
+    EXPECT_NEAR(cosmic.seconds * cgs.c / (1.e6 * cgs.pc), 1., 1.e-14);
+    EXPECT_NEAR(cosmic.lightSpeed, 1., 1.e-14);
 }
 
 TEST_F(StarFormation, ExtendedFeedbackValidationAndRestart) {

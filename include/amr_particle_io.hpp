@@ -68,21 +68,23 @@ namespace detail {
     inline int stellarVersion(bool stellar) {
         if (!stellar) return 0;
         auto const &s = getOptions().starFormation;
-        return s.extendedFeedback() ? 16 : s.feedback ? 13 : 12;
+        return s.interacts() ? 17 : s.extendedFeedback() ? 16 : s.feedback ? 13 : 12;
     }
 
     inline void checkStellarFormat(H5::H5File &file, std::string const &path, bool writing,
         int format, int expected, bool light) {
-        bool const uv = expected == 16 && getOptions().starFormation.radiativeFeedback;
+        bool const uv = expected >= 16 && getOptions().starFormation.radiativeFeedback;
         if (uv != light) throw std::invalid_argument("Missing or unexpected stellar M1 mesh");
-        if ((format == 12 || format == 13 || format == 16) != bool(expected) ||
+        if ((format == 12 || format == 13 || format == 16 || format == 17) != bool(expected) ||
                 (!writing && !expected && (file.attrExists("star_count") ||
                     file.attrExists("star_reference_density") || file.nameExists("star_births"))))
             throw std::runtime_error("Incompatible AMR star formation in " + path);
         if ((expected && format != expected) || (!writing && (
                 (expected <= 12 && (file.attrExists("star_thermal_efficiency") ||
                     file.attrExists("star_ejection_fraction") || file.attrExists("star_metal_yield"))) ||
-                (expected != 16 && (file.attrExists("star_dist_radius") ||
+                (expected != 17 && (file.attrExists("star_ionization") || file.attrExists("star_pressure") ||
+                    file.attrExists("star_initial_hii") || file.attrExists("star_helium"))) ||
+                (expected < 16 && (file.attrExists("star_dist_radius") ||
                     file.attrExists("star_dist_step") || file.attrExists("star_radiative"))) ||
                 (!uv && (file.attrExists("star_uv_efficiency") || file.attrExists("star_uv_opacity") ||
                     file.attrExists("star_light_ratio"))) || file.nameExists("stellar_uv_moments") != uv)))
@@ -120,6 +122,12 @@ namespace detail {
                     require("star_uv_efficiency", s.stellarUV);
                     require("star_uv_opacity", s.uvOpacity);
                     require("star_light_ratio", opts.radiation.clightRsla);
+                    if (s.interacts()) {
+                        require("star_ionization", int(s.ionizationChemistry));
+                        require("star_pressure", int(s.radiationPressure));
+                        require("star_initial_hii", s.initialIonizedFraction);
+                        require("star_helium", s.heliumFraction);
+                    }
                 }
             }
             require("star_minimum_mass", s.minimumMass);

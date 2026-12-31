@@ -29,7 +29,7 @@ def command(args, distributed):
 
 
 def run(args, directory, distributed, *, restart=None, quiet=False, reject=False,
-        width=8, adaptive=False, suppress=False, feedback=True, uv=False, first_only=False):
+        width=8, adaptive=False, suppress=False, feedback=True, uv=False, first_only=False, live=False, pressure=True):
     directory.mkdir()
     # Eight octree blocks split the shock across owners. The smaller box leaves
     # a participant with no gas or particles, but still owning Poisson slabs.
@@ -41,7 +41,13 @@ def run(args, directory, distributed, *, restart=None, quiet=False, reject=False
            f"--starFormation.overdensityThreshold={100 if suppress else 0}",
            "--starFormation.useJeans=false",
            "--starFormation.minimumTime=0"]
-    if width > 4 and not suppress:
+    if live:
+        cmd += ["--starFormation.ionizationChemistry=true", "--hydro.densityUnit=1e-28",
+                "--starFormation.initialIonizedFraction=0.02",
+                "--starFormation.radiationPressure=" + ("true" if pressure and not reject else "false")]
+        if width > 4:
+            cmd += ["--hydro.composition=H,H+,He,C", "--starFormation.heliumFraction=0.24"]
+    elif width > 4 and not suppress:
         cmd.append("--hydro.composition=H,C")
     if feedback:
         cmd += ["--starFormation.feedback=true", "--starFormation.ejectionFraction=0.25",
@@ -50,8 +56,9 @@ def run(args, directory, distributed, *, restart=None, quiet=False, reject=False
     if uv:
         cmd += ["--starFormation.feedbackDistRadius=1", "--starFormation.feedbackDistCellStep=2",
                 "--starFormation.radiativeFeedback=true", "--radiation.clightRsla=30000",
-                "--starFormation.stellarUV=" + ("4e-14" if reject else "5e-14"),
-                "--starFormation.uvOpacity=" + ("0" if first_only else "1.25")]
+                "--starFormation.stellarUV=" + ("4e-14" if reject and not live else "5e-14")]
+        if not live:
+            cmd.append("--starFormation.uvOpacity=" + ("0" if first_only else "1.25"))
     if adaptive:
         cmd += ["--hydro.integrator=ader", "--amr.levels=1", "--amr.subcycle=true",
                 "--amr.regridInterval=1", "--amr.threshold=0.01",
@@ -68,7 +75,7 @@ def run(args, directory, distributed, *, restart=None, quiet=False, reject=False
                             text=True, errors="replace")
     output = result.stdout
     if reject:
-        key = "star_uv_efficiency" if uv else "star_thermal_efficiency"
+        key = "star_pressure" if live else "star_uv_efficiency" if uv else "star_thermal_efficiency"
         if result.returncode <= 0 or f"Incompatible {key}" not in output:
             raise RuntimeError(f"Expected incompatible {key}\n{output[-2000:]}")
         return
@@ -76,7 +83,7 @@ def run(args, directory, distributed, *, restart=None, quiet=False, reject=False
         raise RuntimeError(f"{directory.name} exited {result.returncode}\n{output[-2000:]}")
 
     fields = dict(re.findall(r"\b(\w+)=(\S+)", output))
-    if uv and not 0 < float(fields["stellar_uv_energy"]) < math.inf:
+    if uv and not suppress and not 0 < float(fields["stellar_uv_energy"]) < math.inf:
         raise RuntimeError(f"Invalid integrated M1 energy {fields}")
     stars, count = int(fields["stars"]), int(fields["particles"])
     if ((stars == 0) != suppress or count != COLD + stars or int(fields["dark_matter_particles"]) != COLD
@@ -86,7 +93,7 @@ def run(args, directory, distributed, *, restart=None, quiet=False, reject=False
     if distributed:
         remote = int(fields["remote_particle_steps"])
         if (int(fields["localities"]) != 2 or int(fields["resident_particles"]) != count
-                or (remote > 0) != (width > 4) or int(fields["remote_poisson_cells"]) <= 0):
+                or (remote > 0) != (width > 4 or adaptive) or int(fields["remote_poisson_cells"]) <= 0):
             raise RuntimeError(f"Unexpected particle or slab ownership in {directory.name}\n{output}")
     if adaptive and (fields["stepping"] != "subcycle" or int(fields["finest_level"]) == 0):
         raise RuntimeError(f"Missing subcycled refinement\n{output}")
@@ -214,6 +221,30 @@ def main():
             result = run(args, left, False, uv=True, **options)
             run(args, right, True, uv=True, **options)
             compare(args, left, right, int(result["steps"]))
+        # Live H I, H II, inert He and carbon share the transported mass
+        # and modal tables. The comparison includes these and the M1 fluxes.
+        gas, owners = root / "live", root / "live_owners"
+        chemistry = run(args, gas, False, uv=True, live=True)
+        run(args, owners, True, uv=True, live=True)
+        count = int(chemistry["steps"])
+        compare(args, gas, owners, count)
+        for origin, distributed in ((gas, True), (owners, False)):
+            resumed = root / f"from_{origin.name}"
+            run(args, resumed, distributed, restart=origin / seed, uv=True, live=True)
+            compare(args, gas, resumed, count, start=1)
+        run(args, root / "bad_pressure", True, restart=gas / seed, reject=True, uv=True, live=True)
+        passive = run(args, root / "no_kick", False, uv=True, live=True, pressure=False)
+        if all(chemistry[key] == passive[key] for key in ("energy", "stellar_mass", "particle_kinetic")):
+            raise RuntimeError("Pressure did not affect the gas or the subsequent stellar evolution")
+        for name, adaptive in (("live_idle", False), ("live_adaptive", True)):
+            left, right = root / f"{name}_local", root / f"{name}_remote"
+            result = run(args, left, False, width=4, uv=True, live=True, adaptive=adaptive)
+            run(args, right, True, width=4, uv=True, live=True, adaptive=adaptive)
+            compare(args, left, right, int(result["steps"]))
+        # No stars yet. The ionized gas must still react on idle owners.
+        dark = run(args, root / "dark", True, uv=True, live=True, suppress=True, width=4)
+        if float(dark["stellar_uv_energy"]) > 1.e-90:
+            raise RuntimeError("Ionized gas without stars created UV photons")
         # Exercise a version 12 restart without feedback or a star_births dataset.
         empty = root / "empty"
         control = run(args, empty, True, suppress=True, feedback=False)
@@ -224,7 +255,8 @@ def main():
                             rel_tol=1e-12):
             raise RuntimeError("The gas deficit does not match the stellar mass")
         print(f"Matched {last} steps and {ref['stars']} stars, stellar mass loss, both restart directions, "
-              "multi-cell and M1 feedback, empty restart, batched evolution, idle owner and subcycled ADER")
+              "multi-cell and M1 feedback, live ionization and pressure, empty restart, batched evolution, "
+              "idle owner and subcycled ADER")
 
 
 if __name__ == "__main__":
