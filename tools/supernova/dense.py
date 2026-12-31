@@ -13,7 +13,7 @@ from scipy.integrate import solve_ivp
 from scipy.interpolate import CubicSpline
 from scipy.sparse import bmat, csr_matrix
 
-from .network import _read, _replay_knot, network
+from .network import _read, _replay_knot, _widen, network
 
 
 _K = Boltzmann * 1.e7  # erg/K
@@ -243,6 +243,7 @@ def replay(history, initial, rtol=1.e-7, *, max_step=math.inf, freeze_cold=False
 
 def _replay(history, initial, rtol=1.e-7, max_step=math.inf, freeze_cold=False,
             *, screening=True, weak=True):
+    rtol = _widen(rtol)
     if not 1.e-10 <= rtol <= 1.e-4 or not max_step > 0:
         raise ValueError("Require 1e-10 <= rtol <= 1e-4 and positive max_step")
     model = _dense()
@@ -250,7 +251,7 @@ def _replay(history, initial, rtol=1.e-7, max_step=math.inf, freeze_cold=False,
     y0 = net.molar(initial)
     ye0 = net.z @ y0
     fuel = {name for name in initial if initial[name]}
-    if not fuel <= {"he4", "c12", "o16", "ne22"} or initial.get("ne22", 0.) > .025:
+    if not fuel <= {"he4", "c12", "o16", "ne22"} or _widen(initial.get("ne22", 0.)) > .025:
         raise ValueError("Dense replay requires initial He/C/O fuel with at most 2.5% Ne22")
     state = np.r_[y0, 0., 0.]
     frozen = hot = 0.
