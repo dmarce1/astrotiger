@@ -325,3 +325,74 @@ Configure `OCTOII_AMR_LAUNCHER` with a two-locality HPX launcher to
 enable the per-cell serial and distributed comparison. Set
 `OCTOII_FLD_THREE_LAUNCHER` for three-locality comparisons and restarts
 from two localities with the same band and gas checks.
+
+## Moving gray gas on a common leaf mesh
+
+The separate CPU library in [fld_euler.hpp](include/fld_euler.hpp) couples
+periodic 3D gamma-law DG gas to gray radiation on the unit cube. It is a
+module for a coupled stepper, built with the test targets. The stationary
+driver and its CUDA and multigroup paths are unchanged.
+
+The model uses the leading, optically thick, nonrelativistic pressure and
+enthalpy terms of [Zhang et al. (2011), equations 13–22](https://arxiv.org/pdf/1105.2466).
+For radiation energy density $E$, gas velocity $v$, and $P=E/3$,
+the additional gas force is $-\nabla P$. Its mechanical work is added to
+gas total energy and removed from radiation. Radiation also transports
+$(E+P)v$ and diffuses with the existing flux limiter. This is a
+first-order split approximation in time. It omits the velocity correction
+to thermal exchange and the anisotropic thin-limit force. Use it for thick
+gas with small $v/c$ and negligible frame corrections to the source.
+[Krumholz et al. (2007), sections 2–3](https://arxiv.org/abs/astro-ph/0611003)
+discuss the ordering and where neglected terms can become important.
+
+* Supply constant absorption and scattering `per unit length`, a positive
+  molecular weight, the gas initializer and radiation cell averages.
+  Use the same AMR ratio, level cap, units and options on every HPX site.
+  Radiation follows the gas partition, including owners with no cells.
+* Call `advance` once per requested interval and use the returned time
+  increment. The gas can subcycle internally. One face update and one
+  composite solve cover the accepted gas interval at synchronization.
+  The radiation sound speed bounds the proposed step in addition to
+  the gas CFL. The optional fixed-material mode holds the gas mechanically
+  still, retaining diffusion and the thermal exchange.
+* An external stepper can instead advance `candidateGas` once and pass
+  its accepted start and duration to `couple`. It owns the gas trial,
+  its step bound and its rollback. Never advance the same interval twice.
+  The standalone advance saves the owned gas coefficients for rollback.
+  A failed interval leaves radiation and its clock at the last acceptance.
+* Call `regrid` at synchronization. The gas projection and gray remap
+  share donor rows. Each unique remote donor contributes its DG modes
+  and one additional double per destination owner. Radiation uses constant
+  injection and volume restriction. The old state remains available
+  until the owners agree to publish.
+* `save` and `restore` use a separate versioned HDF5 checkpoint with
+  the mesh, clock, units, medium, solve settings, gas modes and radiation
+  averages. Only the console opens the file. At most 512 cell rows per
+  block pass through the console. The restart may change the owner count.
+
+Each coarse/fine subface uses one centered normal velocity, upwind
+radiation energy and centered pressure. Subtracting the constant cell
+pressure on each face makes a uniform field force-free. Opposite sides use
+the same area, each divided by its own cell volume. For momentum increment
+$\Delta m$, the work density is
+$(v+\Delta m/(2\rho))\cdot\Delta m$. The half-kick term accounts for
+the kinetic energy gained from rest. The gas polynomial receives a velocity
+boost. Cooling blends toward a cold flow at the final mean velocity while
+preserving mean momentum and density. The entropy tracer follows the heat
+ratio to the power $1/\gamma$.
+
+After the diffusion solve with total extinction, let $E_*$ be its
+result, $h$ the initial gas internal energy density and
+$q=c\Delta t\,\chi_a$. The positive backward Euler heat root satisfies
+$h'+q a_R T(h')^4/(1+q)=h+q E_* /(1+q)$, with
+$T(h')=(\gamma-1)\mu m_u h'/(\rho k_B)$. Reconstruct radiation from
+$(E_*+q a_R T(h')^4)/(1+q)$ to avoid subtracting nearly equal large
+reservoirs. No mechanical or thermal source is applied to the stationary
+comparison when fixed material has zero absorption.
+
+Build the `check_fld_euler` target and run CTest with the filter
+`FldEuler`. The serial case compares stationary diffusion, a moving
+thick pulse, a pressure tube and both signs of thermal exchange. It checks
+a failed interval, a vetoed remap, gas subcycling, restart and continuation.
+With `OCTOII_AMR_LAUNCHER` set, two HPX sites run the same checks and
+write a checkpoint that a one-site test reads and independently evolves.
