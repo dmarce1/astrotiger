@@ -320,6 +320,39 @@ TEST(CoordGeometry, AnnularHoleSmallerThanLogicalTolerance) {
     roundTrip(tube, {}, {-1., 0.75, 0.5});
 }
 
+TEST(CoordGeometry, SuppliedInnerRadiusSurvivesLargeRadiusRatio) {
+    constexpr double inner = 1.e-10;
+    auto const ring = Root<2>::annulus(0, inner, 1);
+    EXPECT_EQ(position(ring, {}, {-1., -1.})[0], inner);
+    auto const q = inverse(ring, {}, {inner, 0.});
+    ASSERT_TRUE(q);
+    EXPECT_EQ((*q)[0], -1.);
+    EXPECT_FALSE(inverse(ring, {}, {inner * (1 - 256 * eps), 0.}));
+    auto const tube = Root<3>::annulus(0, inner, 1, -1, 1);
+    EXPECT_EQ(position(tube, {}, {-1., -1., 0.})[0], inner);
+    EXPECT_TRUE(inverse(tube, {}, {inner, 0., 0.}));
+    EXPECT_FALSE(inverse(tube, {}, {inner / 2, 0., 0.}));
+}
+
+TEST(CoordGeometry, TinyWedgeInnerBoundaries) {
+    constexpr double inner = 0x1p-50;
+    auto const disk = Root<2>::disk(1, inner, 1);
+    auto const square = Root<2>::disk(0, inner, 1);
+    EXPECT_FALSE(inverse(disk, {}, {inner / 2, 0.}));
+    EXPECT_TRUE(inverse(square, {}, {inner / 2, 0.}));
+    EXPECT_TRUE(inverse(square, {}, {inner, 0.}));
+    EXPECT_TRUE(inverse(disk, {}, {inner, 0.}));
+    auto const cube = Root<3>::ball(0, inner, 1);
+    EXPECT_TRUE(inverse(cube, {}, {inner / 2, 0., 0.}));
+    EXPECT_TRUE(inverse(cube, {}, {inner, 0., 0.}));
+    for (auto const& wedge : {Root<3>::ball(1, inner, 1),
+             Root<3>::cylinder(1, inner, 1, -1, 1), Root<3>::shell(1, inner, 1, 1)}) {
+        EXPECT_FALSE(inverse(wedge, {}, {inner / 2, 0., 0.}));
+        EXPECT_TRUE(inverse(wedge, {}, {inner, 0., 0.}));
+        roundTrip(wedge, {}, {-1., 0.5, -0.75});
+    }
+}
+
 #ifndef NDEBUG
 TEST(CoordGeometry, DebugRejectsBadKernelArguments) {
     auto const disk = Root<2>::disk(1, 0.5, 2);

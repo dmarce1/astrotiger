@@ -1,5 +1,30 @@
 # Evidence for the mapped grid release matrix
 
+## Combined CPU checks on Sagan
+
+The root CMake build registers the geometry, forest and independent
+integral checks under `Coord.`. With GCC 15.2, Debug and Release passed the
+serial tests and the two-locality forest exchange. At each distributed
+stage the owners solved 374 and 322 tiles, then swapped those counts on
+migration. The idle-owner case solved all 696 tiles locally with zero
+traffic. These tests cover static topology and geometry. They do not
+qualify a mapped production solver.
+
+Two extra regressions failed before the precision correction. The annulus
+lost a supplied inner radius of 1e-10 through midpoint cancellation.
+The wedge inverse accepted points halfway inside a hole of radius
+2^-50. Both pass with the radial map anchored at the supplied inner
+radius and a physical inner-bound check in the wedge inverse.
+
+The first distributed Debug launch crashed before solver output. The
+test now uses the [same Open MPI setting as the tracers](distributed_tracers.md#controlled-cpu-results)
+to disable its memory patcher for that test. The unchanged executable
+then completed both localities but LeakSanitizer reported allocations
+during shutdown. The passing run kept leak detection enabled and used a
+local suppression file matching `libpmix.so`, `libopen-pal.so`, `libmpi.so`
+and `libhsa-runtime64.so`. These suppressions are not project defaults.
+Release ran without the Debug workaround.
+
 Use the [matrix](coord_release.md) to identify the exact route under review.
 A pilot on one backend establishes only the tested combination.
 

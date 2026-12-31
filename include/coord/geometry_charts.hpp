@@ -159,19 +159,21 @@ namespace geometry_detail {
 
     template <int D>
     struct Annulus {
-        Interval radius;
+        double inner;
+        double radialHalf;
         Interval z;
         static constexpr Chart kind = Chart::annulus;
 
         Sample<D> map(Point<D> const& q) const {
-            double const r = radius.map(q[0]);
+            // Anchor at the supplied inner radius to avoid cancellation at the hole.
+            double const r = inner + radialHalf * (1 + q[0]);
             double const c = -std::cos(pi * q[1]);
             double const s = sine(q[1]);
             Sample<D> result;
             result.x[0] = r * c;
             result.x[1] = r * s;
-            result.A[0][0] = radius.half * c;
-            result.A[1][0] = radius.half * s;
+            result.A[0][0] = radialHalf * c;
+            result.A[1][0] = radialHalf * s;
             result.A[0][1] = -pi * result.x[1];
             result.A[1][1] = pi * result.x[0];
             if constexpr (D == 3) {
@@ -185,11 +187,11 @@ namespace geometry_detail {
             // An absolute tolerance in q can span a small central hole. Check the
             // physical inner radius before the angle is evaluated on the axis.
             double const r = std::hypot(x[0], x[1]);
-            if (r < radius.map(-1) * (1 - tolerance)) {
+            if (r < inner * (1 - tolerance)) {
                 return std::nullopt;
             }
             Point<D> q;
-            q[0] = radius.unmap(r);
+            q[0] = (r - inner) / radialHalf - 1;
             q[1] = std::atan2(-x[1], -x[0]) / pi;
             if constexpr (D == 3) {
                 q[2] = z.unmap(x[2]);
@@ -266,6 +268,10 @@ namespace geometry_detail {
             }
             double const invNorm = 1 / std::sqrt(norm2);
             double const lo = kind == Chart::shell ? inner * invNorm : inner;
+            // Logical tolerance alone can admit points inside a small core or shell hole.
+            if (b < lo * (1 - tolerance)) {
+                return std::nullopt;
+            }
             q[0] = 2 * ((b - lo) / (outer * invNorm - lo)) - 1;
             if constexpr (D == 3) {
                 if (radialDimension == 2) {
@@ -399,11 +405,10 @@ private:
         checkScale(inner);
         checkScale(outer);
         checkScale(radius.half);
-        geometry_detail::require(radius.map(-1) > 0, "Polar axis is unsupported");
         if constexpr (D == 3) {
             checkScale(z.half);
         }
-        return {id, geometry_detail::Annulus<D>{radius, z}};
+        return {id, geometry_detail::Annulus<D>{inner, radius.half, z}};
     }
 
     static Root coreWedge(RootId id, double a, double radius, int axes, Interval z) {
