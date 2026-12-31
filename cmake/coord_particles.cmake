@@ -1,0 +1,7 @@
+if(BUILD_TESTING)
+  add_executable(coord_particles ${CMAKE_CURRENT_LIST_DIR}/../tests/coord_particles.cpp)
+  target_include_directories(coord_particles PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../include)
+  target_compile_features(coord_particles PRIVATE cxx_std_23)
+  target_compile_options(coord_particles PRIVATE ${CXX_FLAGS})
+  add_test(NAME Coord.Particles COMMAND coord_particles)
+endif()
