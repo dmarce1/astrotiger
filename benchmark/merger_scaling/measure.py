@@ -19,9 +19,10 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
-def digest(path, limit=None):
+def digest(path, limit=None, *, start=0):
     h = hashlib.sha256()
     with path.open("rb") as stream:
+        stream.seek(start)
         while limit is None or limit:
             block = stream.read(262144 if limit is None else min(limit, 262144))
             if not block:
@@ -101,9 +102,38 @@ def profile(path, sites):
     return steps, apex
 
 
+def base_width(levels):
+    """Collapse complete octets back to a power-of-two base cube."""
+    require(1 <= len(levels) <= 15 and all(type(n) is int and n >= 0 for n in levels),
+            "Invalid leaf histogram")
+    cells = 0
+    for n in reversed(levels):
+        require(cells % 8 == 0, "Incomplete sibling groups")
+        cells = n + cells//8
+    width = 1 << ((cells.bit_length()-1)//3) if cells else 0
+    require(width >= 2 and width**3 == cells, "Leaves do not cover a base cube")
+    return width
+
+
+def james_width(cells):
+    """Smallest power-of-two field width covering all active cells."""
+    return 1 << (((cells-1).bit_length()+2)//3)
+
+
+def subcycle_work(levels):
+    """Each occupied level advances twice as often as its parent."""
+    first = next(i for i, n in enumerate(levels) if n)
+    last = max(i for i, n in enumerate(levels) if n)
+    return sum(n << i for i, n in enumerate(levels[first:])), 1 << (last-first)
+
+
 def check_step(row, previous, current, cuda, compact, screen):
     owners = row["owners"]
     pair = len(owners) == 2
+    row["base_width"] = base_width(row["levels"])
+    width = int(current["poisson_width"])
+    require(width == james_width(int(current["cells"])) and
+            int(previous["poisson_width"]) == james_width(int(previous["cells"])), "Inconsistent James grid")
     require(row["cycle"] == int(current["cycle"]) and sum(row["levels"]) == int(current["cells"])
             and max(i for i, n in enumerate(row["levels"]) if n) == int(current["level"])
             and sum(x["cells"] for x in owners) == int(previous["cells"]), "Mesh disagreement")
@@ -111,7 +141,7 @@ def check_step(row, previous, current, cuda, compact, screen):
     require(row["regrid"] in (0, 1) and bool(row["regrid_hwm"]) == bool(row["regrid"])
             and row["rss"] >= row["regrid_hwm"] and row["rss"] > 0, "Invalid memory telemetry")
     require(row["advance_s"] > 0 and row["updates"] >= int(previous["cells"])
-            and row["fine_steps"] >= 1 and int(current["poisson_width"]) > 0, "No work")
+            and row["fine_steps"] >= 1, "No work")
     require(all(bool(row[k]) == pair for k in ("transfer_bytes", "transfer_packets", "gravity_packets")),
             "Missing or unexpected partition traffic")
     for x in owners:
@@ -126,8 +156,9 @@ def check_step(row, previous, current, cuda, compact, screen):
         if cuda and not x["retries"]:
             require(x["device_points"] == x["gpu_source_nodes"], "Incomplete CUDA source work")
     require(len({x["retries"] for x in owners}) == 1, "Owners disagree on rollbacks")
-    row.update(dt_s=float(current["time_s"])-float(previous["time_s"]),
-               poisson_width=int(current["poisson_width"]), dx_min_cm=float(current["dx_min_cm"]),
+    row.update(input_cells=int(previous["cells"]), input_poisson_width=int(previous["poisson_width"]),
+               dt_s=float(current["time_s"])-float(previous["time_s"]),
+               poisson_width=width, dx_min_cm=float(current["dx_min_cm"]),
                wall_s=sum(row[k] for k in PHASES), retries=owners[0]["retries"])
     for key in ("cells", "owner_s"):
         values = [x[key] for x in owners]
@@ -145,26 +176,37 @@ def summarize(steps, frame, csv_growth):
     wall, dt = total("wall_s"), total("dt_s")
     rss = [max(x["owners"][i]["rss"] for x in steps) for i in range(len(steps[0]["owners"]))]
     rss[0] = max(rss[0], max(x["rss"] for x in steps))
+    traffic = {}
+    for unit in ("bytes", "packets"):
+        logical = total("logical_" + unit)
+        dispatch = total("transfer_" + unit)
+        halo = sum(o["halo_" + unit] for x in steps for o in x["owners"])
+        traffic[unit] = dict(dispatch=dispatch, halo=halo, gravity=logical-dispatch-halo)
     return dict(accepted=len(steps), physical_s=dt, wall_s=wall, wall_per_physical=wall/dt,
                 interval_rates=spread([x["wall_s"]/x["dt_s"] for x in steps]),
                 updates_per_wall_s=total("updates")/wall, updates_per_physical_s=total("updates")/dt,
                 phase_wall_s={k: total(k) for k in PHASES}, retries=total("retries"),
                 regrids=total("regrid"), rss_bytes=rss,
                 regrid_hwm_bytes=max(x["regrid_hwm"] for x in steps) or None,
+                base_width=steps[0]["base_width"], logical_by_source=traffic,
+                peak_poisson_width=max(steps[0]["input_poisson_width"], max(x["poisson_width"] for x in steps)),
+                tracer_bytes=frame*len(steps), csv_bytes=csv_growth,
                 logical_bytes=total("logical_bytes"), logical_packets=total("logical_packets"),
                 history_bytes=frame*len(steps)+csv_growth, checkpoint_bytes=total("checkpoint_bytes"),
                 burn_points=sum(o["cpu_points"]+o["device_points"] for x in steps for o in x["owners"]),
-                peak_cells=max(sum(x["levels"]) for x in steps),
+                peak_cells=max(steps[0]["input_cells"], max(sum(x["levels"]) for x in steps)),
                 max_imbalance=max(x["owner_s_max_over_mean"] for x in steps))
 
 
 def collect(meta, config, seed, run, log):
     sites, backend = meta["localities"], meta["backend"]
-    require(meta["version"] == 1 and sites in (1, 2) and backend in ("cpu", "cuda")
+    require(meta["version"] == 1 and type(sites) is int and sites in (1, 2) and backend in ("cpu", "cuda")
             and meta["fixture_id"] in ("detached", "mixed_stream", "hot_front")
             and meta["origin"] in ("synthetic", "unseeded", "seeded")
             and meta["screen"] in ("off", "on") and meta["storage"] in ("full", "compact")
             and meta["machine"] and meta["allocation"] and meta["controls"], "Invalid run manifest")
+    threads = meta["controls"]["threads_per_site"]
+    require(type(threads) is int and threads > 0, "Invalid threads per site")
     for key, length in (("source_revision", 40), ("executable_sha256", 64), ("config_sha256", 64)):
         require(len(meta[key]) == length and all(c in "0123456789abcdef" for c in meta[key]),
                 f"Invalid {key}")
@@ -177,6 +219,15 @@ def collect(meta, config, seed, run, log):
     require(len(steps) == len(rows)-1, "Missing accepted interval")
     for step, a, b in zip(steps, rows[:-1], rows[1:], strict=True):
         check_step(step, a, b, backend == "cuda", compact, meta["screen"] == "on")
+    require(all((s["base_width"], len(s["levels"])) ==
+                (steps[0]["base_width"], len(steps[0]["levels"])) for s in steps),
+            "Base mesh or refinement cap changed")
+    require(steps[0]["base_width"] >= 64 or meta["origin"] == "synthetic",
+            "Restricted regression must be synthetic")
+    # Step i reports its output layout. Step i+1 subcycles on that input.
+    for before, after in zip(steps, steps[1:]):
+        require(subcycle_work(before["levels"]) == (after["updates"], after["fine_steps"]),
+                "Subcycle work does not match input layout")
     require(steps[-1]["checkpoint_bytes"] == (run / "restart.h5").stat().st_size > 0,
             "Missing final checkpoint")
     require(steps[-1]["cycle"] == meta["controls"]["steps"], "Truncated run")
@@ -192,17 +243,76 @@ def collect(meta, config, seed, run, log):
             f.readline()
         growth = (run / "binary.csv").stat().st_size - f.tell()
     summary = summarize(steps[warm:], frame, growth)
-    summary["peak_cells"] = max(summary["peak_cells"], int(rows[warm]["cells"]))
+    # A replay must reproduce the accepted trajectory, even when the wall clock differs.
+    # Hash only the new data. The prefix was matched to the seed above.
+    appended = {k: digest(run/k, start=(seed/k).stat().st_size) for k in ("binary.csv", "tracers.bin")}
+    summary["seed_checkpoint_bytes"] = (seed/"restart.h5").stat().st_size
+    summary["run_history_bytes"] = sum((run/k).stat().st_size-(seed/k).stat().st_size for k in appended)
     return dict(manifest=meta, config_sha256=digest(config), input_sha256=hashes,
                 checkpoint_sha256=hashes["restart.h5"], tracer_prefix_sha256=hashes["tracers.bin"],
                 log_sha256=digest(log), remote_apex_label=apex,
-                audit=audit, summary=summary, intervals=steps)
+                audit=audit, appended_sha256=appended, summary=summary, intervals=steps)
+
+
+def observer(report, path):
+    """Bind independently supervised process peaks and HPX counters to this run."""
+    data = path.read_bytes()
+    record = json.loads(data)
+    meta, summary = report["manifest"], report["summary"]
+    sites = meta["localities"]
+    rows = record["processes"]
+    period = record["period_ms"]
+    require(record["log_sha256"] == report["log_sha256"] and
+            type(period) in (int, float) and math.isfinite(period) and period > 0,
+            "Wrong observer log or cadence")
+    require(len(rows) == sites and [p["site"] for p in rows] == list(range(sites)) and
+            len({(p["host"], p["pid"]) for p in rows}) == sites, "Missing or duplicate locality")
+    for p, high in zip(rows, summary["rss_bytes"]):
+        require(p["host"] and type(p["pid"]) is int and p["pid"] > 0 and
+                type(p["exit"]) is int and p["exit"] == 0 and p["through_exit"] is True and
+                type(p["rss_bytes"]) is int and p["rss_bytes"] >= high,
+                "Incomplete process coverage")
+    result = dict(sha256=hashlib.sha256(data).hexdigest(), period_ms=period, log_sha256=record["log_sha256"],
+                  host_by_site=[p["host"] for p in rows], rss_bytes=[p["rss_bytes"] for p in rows])
+    # Only the console owns the James solve and the synchronized regrid.
+    for key in ("gravity_rss_bytes", "regrid_rss_bytes"):
+        peak = rows[0].get(key)
+        if peak is not None:
+            require(type(peak) is int and 0 < peak <= rows[0]["rss_bytes"] and
+                    (key != "regrid_rss_bytes" or summary["regrids"]), "Invalid phase peak")
+        result[key] = peak
+    if meta["backend"] == "cuda":
+        require(all(p["device"] and type(p["device_bytes"]) is int and p["device_bytes"] > 0
+                    for p in rows), "Missing device evidence")
+        result.update(device_by_site=[p["device"] for p in rows],
+                      device_bytes=[p["device_bytes"] for p in rows])
+    # Use sent deltas only, never add the corresponding receive counts.
+    if "hpx" in record:
+        hpx = record["hpx"]
+        steps = report["intervals"][meta["warmup"]:]
+        require([steps[0]["cycle"]-1, steps[-1]["cycle"]] == hpx["cycles"] and
+                hpx["parcelport"] and len(hpx["sent"]) == sites, "Wrong HPX sample window")
+        sent = {}
+        for kind in ("bytes", "messages", "parcels"):
+            total = 0
+            for site in hpx["sent"]:
+                start, end = site[kind]
+                require(type(start) is int and type(end) is int and 0 <= start <= end,
+                        "Invalid HPX counter delta")
+                total += end-start
+            require(total or sites == 1, "Missing HPX traffic")
+            sent[kind] = total
+        result.update(hpx_sent=sent, parcelport=hpx["parcelport"])
+    return result
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("manifest", "config", "seed", "run", "log"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--observer", type=Path)
     args = parser.parse_args()
-    print(json.dumps(collect(json.loads(args.manifest.read_text()), args.config, args.seed,
-                             args.run, args.log), indent=2, allow_nan=False))
+    report = collect(json.loads(args.manifest.read_text()), args.config, args.seed, args.run, args.log)
+    if args.observer:
+        report["observer"] = observer(report, args.observer)
+    print(json.dumps(report, indent=2, allow_nan=False))
