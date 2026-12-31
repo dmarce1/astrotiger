@@ -9,7 +9,7 @@ polynomials. Use `--order=1` to reproduce the cell-average regression.
 ```sh
 build=/var/tmp/octoii_build
 export TMPDIR=/var/tmp
-cmake --build "$build" --target relativistic_amr check_relativistic_amr check_amr_spacetime
+cmake --build "$build" --target relativistic_amr check_relativistic_amr check_amr_spacetime check_relativistic_bsk24
 ```
 
 For a second-order example with state-dependent regridding, run the
@@ -287,6 +287,71 @@ baryon mass by −8.09014e-11 on the refined mesh and −5.05026e-10 on the
 uniform mesh. Across all six runs the absolute mass change after subtracting
 `floor_mass` was below 1e-14 using the printed values. These comparisons
 do not establish stability over a rotation period.
+
+## BSk24 restriction and binary regression
+
+The [orbital benchmark](../benchmark/movie_review/stars/ADAPTIVE.md)
+supplies the binary initial data. The standalone driver examples above
+use a different stellar EOS. For BSk24 use
+`Grid<3, valencia::Coupled, 3>` explicitly, with `hybrid = true` and
+the thermal index 1.75. Omitting the third template argument selects
+the historical cell-average path.
+
+The EOS has a density-dependent lower energy bound
+([Kastaun et al., Eq. 12](https://arxiv.org/pdf/2005.01821#page=3)).
+Consider a static cold exterior with constant proper density. Averaging
+the volume factor $\exp(-3\log\phi)$ gives a larger value than evaluating
+it at the averaged log conformal factor. Thus the restricted densitized
+mass can imply a higher proper density without increasing the specific
+internal energy. Both the high-order projection and its constant fallback
+can fail ordinary recovery even though all donors are admissible.
+
+Before publishing a coarsening tag, the owner now tests the proposed
+hybrid transfer with the same metric projection, interpolation weights
+and summation order as the transfer itself. If neither representation
+recovers, the block stays fine. This is a local veto before sibling and
+balance closure. `rejectedCoarsenings()` counts such block decisions,
+which need not correspond one-to-one to final mesh changes. The decision
+does not repair material by adding energy.
+
+The DG transfer retains the usual unmagnetized atmosphere policy for
+positive projected mass at or below its unconditional reset cutoff.
+A trial on a copy checks that the reset works before accepting a sub-cold
+trace. Only the accepted transfer affects the budget. No threshold or
+cold-curve tolerance changes. Following the separation of atmosphere
+and transfer effects in
+[Dietrich et al., §III](https://arxiv.org/pdf/1504.01266#page=5),
+measure a remap by $\Delta M-\Delta M_{\mathrm{floor}}$.
+For a whole evolution, set `mesh.trackOutflow = true` before constructing
+the grid and check `M - M_initial - floorMass() + outwardMass()`.
+Outward mass uses the actual boundary predictor, tangential Lobatto
+weights and Gauss time integration. `floorEnergy()` reports the signed
+integral of atmosphere and cold-curve changes to densitized $\tau$.
+It excludes provisional predictor changes. These counters are local and
+reset on initialization.
+
+A single-locality regression used a box of length 48, base width 12, one
+refinement level, CTT half-width 24, CFL 0.55 and tagging every two steps.
+The equal-mass binary used separation 20 and opposite transverse momenta
+of magnitude 0.29. A separate isolated star used the same EOS and atmosphere.
+With a stateless density tagger, both orders one and three had failed
+at the first regrid. Holding the mesh fixed passed the same time steps.
+
+After the correction the binary DG3 run changed from 5,760 to 3,072
+elements at step two and reached $t=0.366662$ in six steps. The maximum
+sampled absolute baryon residual was $7.03\times10^{-14}$. The signed
+energy correction was $4.55\times10^{-6}$. Of 23,808 element updates,
+4,888 used subcells and 436 required the frozen predictor. Peak density
+went from 0.000959107 to 0.000959170 and the Hamiltonian RMS inside
+the central box of half-width 19 went from 0.000616 to 0.000606.
+The isolated DG3 control changed from 3,520 to 2,176 elements.
+This short test exercises transfer and subsequent evolution. It does
+not establish a physical merger or long-term stability.
+
+Run `ctest --test-dir "$build" -R '^RelativisticAMR[.]BSk24$' --output-on-failure`
+after building `check_relativistic_bsk24` to exercise the cold deficit,
+safe coarsening next to retained material, refinement, atmosphere
+budgets and open-boundary fluxes without requiring a movie run.
 
 ## Cell-average regression (order 1)
 

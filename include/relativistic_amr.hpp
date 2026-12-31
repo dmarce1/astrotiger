@@ -23,6 +23,7 @@ struct Mesh {
     int width = 8, levels = 1, block = 2;
     double length = 1;
     bool isolated = false, distributed = true;
+    bool trackOutflow = false;
 };
 
 template <int D, class Model, int N = 1>
@@ -67,7 +68,8 @@ private:
     Field equilibrium_;
     bool ready_ = false;
     std::size_t bytes_ = 0, packets_ = 0, changes_ = 0;
-    double floorMass_ = 0;
+    double floorMass_ = 0, floorEnergy_ = 0, outwardMass_ = 0, referenceFlux_ = 0;
+    std::size_t rejectedCoarsenings_ = 0;
     std::size_t updates_ = 0, limited_ = 0, retries_ = 0;
 
     bool owns(int p) const { return !peers_ || peers_->owns(p); }
@@ -160,9 +162,10 @@ private:
         if (!params_.fixedMetric) fo_ccz4::project(u.geometry);
         if constexpr (matter) {
             if (floor && params_.atmosphere.enabled()) {
-                double const old = u.fluid[valencia::mass];
+                double const old = u.fluid[valencia::mass], energy = u.fluid[valencia::tau];
                 valencia::applyAtmosphere(u.geometry, u.fluid, params_.eos(), params_.atmosphere);
                 floorMass_ += weight * (u.fluid[valencia::mass] - old);
+                floorEnergy_ += weight * (u.fluid[valencia::tau] - energy);
             }
             if (!valencia::admissible(u.geometry, u.fluid, params_.eos()))
                 throw std::domain_error("Inadmissible relativistic AMR fluid");
@@ -236,7 +239,8 @@ private:
             }
         }
     }
-    void residual() {
+    double residual() {
+        double out = 0;
         for (int p = 0; p < int(layout_.size()); ++p) {
             if (!owns(p)) continue;
             auto &b = blocks_[p];
@@ -250,10 +254,13 @@ private:
                     typename Model::Point const gas(u.geometry, u.fluid, params_.eos());
                     auto const f = gas.flux(u.geometry, u.fluid, d);
                     auto &b = blocks_[c.patch];
+                    if (mesh_.trackOutflow)
+                        out += sign * volume(c.patch) * b.invH * f[valencia::mass];
                     for (std::size_t i = 0; i < f.size(); ++i)
                         b.rate[c.index].fluid[i] -= sign * b.invH * f[i];
                 }
             });
+        return out;
     }
 
     void fill(Element &e, Field const &field, double invH, Index const &i) {
@@ -313,7 +320,7 @@ private:
         }
         sample(equilibrium_, true);
         halo();
-        collective([&] { residual(); });
+        collective([&] { referenceFlux_ = residual(); });
         for (auto &b : blocks_) {
             b.u.swap(b.balance);
             if (b.rate.empty()) std::vector<Element>().swap(b.balance);
@@ -321,9 +328,90 @@ private:
         }
     }
 
+    bool prepare(Element &e) const {
+        for (int n = 0; n < points; ++n) {
+            auto &u = node(e, n);
+            if (!params_.fixedMetric) fo_ccz4::project(u.geometry);
+            else (void)fo_ccz4::Metric(u.geometry);
+            if constexpr (matter) {
+                if (valencia::admissible(u.geometry, u.fluid, params_.eos())) continue;
+                // A positive, dilute DG trace can be sub-cold in the new
+                // metric. Only admit it if the existing atmosphere policy
+                // resets it unconditionally, before primitive recovery.
+                // Leave the actual update and its ledger to remap().
+                if (!params_.eos().hybrid || !params_.atmosphere.enabled() || magnetic) return false;
+                valencia::Point const frame(u.geometry, {}, params_.eos());
+                double const d = u.fluid[valencia::mass];
+                auto const &a = params_.atmosphere;
+                if (!(d > 0 && d <= frame.volume * (a.density * a.cutoff))) return false;
+                auto trial = u.fluid;
+                valencia::applyAtmosphere(u.geometry, trial, params_.eos(), a);
+            }
+        }
+        return true;
+    }
+
+    // Use exactly the same projection, operation order and conservative
+    // fallback for the coarsening decision and the accepted transfer.
+    bool restrictFamily(Element &out, Index const &i, bool reference, auto const &load) const {
+        if constexpr (N > 1) {
+            out = {};
+            for (int c = 0; c < (1 << D); ++c) {
+                auto v = load(childPoint(i, c), reference);
+                Transfer<N>::template transform<D, true>(v, c);
+                for (int n = 0; n < points; ++n)
+                    for (std::size_t f = 0; f < State::size(); ++f) out[n][f] += v[n][f];
+            }
+            if (prepare(out)) return true;
+        }
+        // Rebuild the mean from donors, before projection or cancellation
+        // between positive and negative L2 weights.
+        State avg{};
+        for (int c = 0; c < (1 << D); ++c) {
+            auto const &v = load(childPoint(i, c), reference);
+            for (int n = 0; n < points; ++n) {
+                double const w = weight(n) / (1 << D);
+                for (std::size_t f = 0; f < State::size(); ++f) avg[f] += w * node(v, n)[f];
+            }
+        }
+        if (!params_.fixedMetric) fo_ccz4::project(avg.geometry);
+        if constexpr (matter)
+            if (!valencia::admissible(avg.geometry, avg.fluid, params_.eos())) return false;
+        if constexpr (N == 1) out = avg;
+        else out.fill(avg);
+        return true;
+    }
+
+    // A mean of densitized cold states need not be admissible in the
+    // projected parent metric. Retain the donors instead of adding energy.
+    // Even blocks contain complete families, including at slab boundaries.
+    bool canCoarsen(int p) {
+        auto const &b = blocks_[p];
+        auto const &box = layout_[p].box;
+        bool ok = true;
+        forEach(box, [&](Index const &i) {
+            if (!ok || childIndex(i)) return;
+            Element candidate;
+            auto const check = [&](auto const &values) {
+                return restrictFamily(candidate, parent(i), false,
+                    [&](Index const &x, bool) -> Element const & { return values[box.flatten(x)]; });
+            };
+            ok = check(b.u);
+            if (!ok || !equilibrium_) return;
+            if constexpr (N > 1) ok = check(b.balance);
+            else if (!b.remapped.empty()) ok = check(b.remapped);
+            else ok = restrictFamily(candidate, parent(i), true, [&](Index const &x, bool) {
+                Element eq;
+                fill(eq, equilibrium_, b.invH, x);
+                return eq;
+            });
+        });
+        return ok;
+    }
+
     // One two-bit decision per owned block. All peers reconstruct identical
     // leaf order and identical sibling and one-level balance closures.
-    Layout tagged(auto const &target) const {
+    Layout tagged(auto const &target, bool transfer = false) {
         std::vector<int> depth(layout_.size());
         std::vector<std::uint32_t> bits;
         collective([&] {
@@ -335,11 +423,17 @@ private:
                 forEach(box, [&](Index const &i) {
                     auto const &b = blocks_[p];
                     auto const &e = b.u[box.flatten(i)];
-                    for (int j = 0; j < points && desired < level + 1; ++j) {
+                    for (int j = 0; j < points && (N == 1 || desired < level + 1); ++j) {
                         int const n = target(position(b.invH, i, j), node(e, j), level);
                         desired = std::max(desired, std::min({n, level + 1, mesh_.levels}));
                     }
                 });
+                if constexpr (matter) {
+                    if (transfer && desired < level && params_.eos().hybrid && !canCoarsen(p)) {
+                        desired = level;
+                        ++rejectedCoarsenings_;
+                    }
+                }
                 depth[p] = desired;
                 if (!peers_) continue;
                 if (!offset) bits.push_back(0);
@@ -427,14 +521,9 @@ private:
                         auto transferCell = [&](bool reference) {
                             if (l == level - 1) return load(parent(i), reference);
                             if (l != level + 1) throw std::logic_error("AMR transfer skipped a level");
-                            // Even blocks contain complete child families. Average
-                            // densitized fields directly, never primitive variables.
-                            State u{};
-                            for (int c = 0; c < (1 << D); ++c) {
-                                auto const v = load(childPoint(i, c), reference);
-                                for (std::size_t f = 0; f < State::size(); ++f) u[f] += v[f] / (1 << D);
-                            }
-                            project(u, false, 0);
+                            State u;
+                            if (!restrictFamily(u, i, reference, load))
+                                throw std::domain_error("Inadmissible relativistic AMR restriction");
                             return u;
                         };
                         auto const j = box.flatten(i);
@@ -457,15 +546,6 @@ private:
         auto &b = blocks_[p];
         auto const &box = layout_[p].box;
         auto &out = reference ? b.remapped : b.u;
-        auto prepare = [&](Element &u) {
-            for (auto &s : u) {
-                if (!params_.fixedMetric) fo_ccz4::project(s.geometry);
-                else (void)fo_ccz4::Metric(s.geometry);
-                if constexpr (matter)
-                    if (!valencia::admissible(s.geometry, s.fluid, params_.eos())) return false;
-            }
-            return true;
-        };
         auto constant = [&](Element const &u) {
             State avg{};
             for (int n = 0; n < points; ++n) {
@@ -480,10 +560,12 @@ private:
                 if (!params_.atmosphere.enabled()) return;
                 for (int n = 0; n < points; ++n) {
                     auto &v = u[n];
-                    double const before = v.fluid[valencia::mass];
+                    double const before = v.fluid[valencia::mass], energy = v.fluid[valencia::tau];
                     valencia::applyAtmosphere(v.geometry, v.fluid, params_.eos(), params_.atmosphere);
-                    if (!reference)
+                    if (!reference) {
                         floorMass_ += volume(p) * weight(n) * (v.fluid[valencia::mass] - before);
+                        floorEnergy_ += volume(p) * weight(n) * (v.fluid[valencia::tau] - energy);
+                    }
                 }
             }
         };
@@ -505,27 +587,8 @@ private:
         } else {
             if (delta != 1) throw std::logic_error("AMR transfer skipped a level");
             auto &u = out[box.flatten(i)];
-            u = {};
-            for (int c = 0; c < (1 << D); ++c) {
-                auto v = load(childPoint(i, c), reference);
-                Transfer<N>::template transform<D, true>(v, c);
-                for (int n = 0; n < points; ++n)
-                    for (std::size_t f = 0; f < State::size(); ++f) u[n][f] += v[n][f];
-            }
-            if (!prepare(u)) {
-                // Rebuild the mean from donors, before projection or
-                // cancellation between positive and negative L2 weights.
-                State avg{};
-                for (int c = 0; c < (1 << D); ++c) {
-                    auto const v = load(childPoint(i, c), reference);
-                    for (int n = 0; n < points; ++n) {
-                        double const w = weight(n) / (1 << D);
-                        for (std::size_t f = 0; f < State::size(); ++f) avg[f] += w * v[n][f];
-                    }
-                }
-                project(avg, false, 0);
-                u.fill(avg);
-            }
+            if (!restrictFamily(u, i, reference, load))
+                throw std::domain_error("Inadmissible relativistic AMR restriction");
             floor(u);
         }
     }
@@ -542,9 +605,11 @@ private:
                     auto &b = blocks_[p];
                     auto &limiter = b.limiter;
                     double const before = initial ? 0 : limiter.stats.massChange;
+                    double const energy = initial ? 0 : limiter.stats.energyChange;
                     limiter.finish(b.u, work, mesh_.block, params_, initial,
                         {mesh_.block / b.invH, false}, bool(equilibrium_));
                     floorMass_ += limiter.stats.massChange - before;
+                    floorEnergy_ += limiter.stats.energyChange - energy;
                 }
             });
         }
@@ -591,6 +656,29 @@ private:
         for (int a = D - 1; a > d; --a) stride *= mesh_.block;
         int const j = c.index / (mesh_.block * stride) * stride + c.index % stride;
         return blocks_[c.patch].rate[(2 * d + (sign > 0)) * area() + j];
+    }
+
+    // The isolated exterior trace equals the interior predictor. Integrate
+    // its physical flux with the same space-time weights as the volume term.
+    double boundaryMass(int p, double dt) {
+        using Time = DgNodal<double, 1, N, Quadrature::gaussLegendre>;
+        double out = 0;
+        plan_.forEachPhysicalFace(layout_, p, [&](Cell c, int d, int sign) {
+            auto const &trace = edge(c, d, sign);
+            auto flux = [&](State const &u) {
+                typename Model::Point const gas(u.geometry, u.fluid, params_.eos());
+                return gas.flux(u.geometry, u.fluid, d)[valencia::mass];
+            };
+            for (int a = 0; a < points / N; ++a) {
+                int const n = Faces<D, Model, N>::node(d, sign, a);
+                double const steady = equilibrium_ ? flux(blocks_[p].balance[c.index][n]) : 0.;
+                double sum = 0;
+                for (int t = 0; t < N; ++t)
+                    sum += Time::weights[t] * (flux(trace[a * N + t]) - steady);
+                out += sign * weight(n) * sum;
+            }
+        });
+        return dt * volume(p) * blocks_[p].invH * out / Space::weights[0];
     }
 
     void stepDG(double dt) {
@@ -650,6 +738,8 @@ private:
                         offset += stride;
                     }
                 }
+                if constexpr (matter)
+                    if (mesh_.isolated && mesh_.trackOutflow) outwardMass_ += boundaryMass(p, dt);
                 updates_ += b.u.size();
             }
             if constexpr (matter) {
@@ -724,6 +814,9 @@ public:
     std::size_t limited() const { return limited_; }
     std::size_t retries() const { return retries_; }
     double floorMass() const { return floorMass_; }
+    double floorEnergy() const { return floorEnergy_; }
+    double outwardMass() const { return outwardMass_; }
+    std::size_t rejectedCoarsenings() const { return rejectedCoarsenings_; }
     std::size_t cells() const { requireReady(); return layout_.size() * layout_.front().box.volume(); }
     std::size_t remoteMixed() const {
         return std::count_if(plan_.interfaces.begin(), plan_.interfaces.end(), [&](Interface const &f) {
@@ -733,7 +826,8 @@ public:
     void initialize(Field const &initial, auto const &target, Field equilibrium = {}) {
         ready_ = false;
         changes_ = bytes_ = packets_ = 0;
-        floorMass_ = 0;
+        floorMass_ = floorEnergy_ = outwardMass_ = referenceFlux_ = 0;
+        rejectedCoarsenings_ = 0;
         updates_ = limited_ = retries_ = 0;
         if constexpr (!matter && N > 1) {
             if (equilibrium) throw std::invalid_argument("Balanced DG requires a Valencia system");
@@ -753,7 +847,7 @@ public:
     }
     bool regrid(auto const &target) {
         requireReady();
-        return mesh_.levels && change(tagged(target), true);
+        return mesh_.levels && change(tagged(target, true), true);
     }
     void visit(auto const &observe) const {
         requireReady();
@@ -809,7 +903,7 @@ private:
     void stepFV(double dt) {
         halo();
         collective([&] {
-            residual();
+            outwardMass_ += dt * (residual() - referenceFlux_);
             for (int p = 0; p < int(layout_.size()); ++p) {
                 if (!owns(p)) continue;
                 auto &b = blocks_[p];
