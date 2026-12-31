@@ -5,7 +5,7 @@ from pathlib import Path
 from warnings import warn
 
 from .network import network
-from .transport import DAY, shell_densities
+from .transport import C, DAY, shell_densities
 
 
 def export(directory, edges, masses, isotopes, day=0.001):
@@ -28,7 +28,8 @@ def export(directory, edges, masses, isotopes, day=0.001):
     for i, (mass, shell) in enumerate(zip(masses, isotopes)):
         # ARTIS reads km/s and then multiplies by 10^5 before locating cells.
         outer = (float(edges[i+1]) / 1.e5) * 1.e5
-        if outer <= inner:
+        # A speed just below c can round up to c on this conversion.
+        if not inner < outer < C:
             raise ValueError("Unresolvable ARTIS velocity boundaries")
         # ARTIS v2026.11.9 grid.cc get_inputcellvolume subtracts the
         # rounded velocity cubes. Even increasing edges can corrupt mass.
