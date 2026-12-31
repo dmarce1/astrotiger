@@ -153,6 +153,65 @@ def hpx_command(args, total):
     return command
 
 
+def local_gpus(args, env, ids):
+    """Start one directly bound HPX process per GPU on this Linux host."""
+    if len(ids) < 2:
+        raise ValueError("--local-gpus requires at least two assigned GPUs")
+    # Slurm batch shells can export task zero without a step identifier.
+    # Reject ambiguous allocations and never fan out inside a parallel step.
+    if (any(env.get(k, "batch") != "batch" for k in ("SLURM_STEP_ID", "SLURM_STEPID"))
+            or any(k in env for k in ("SLURM_SRUN_COMM_HOST", "OMPI_COMM_WORLD_RANK",
+                                      "PMI_RANK", "PMIX_RANK"))
+            or any(env.get(k, "0") != "0" for k in ("SLURM_LOCALID", "SLURM_PROCID", "SLURM_NODEID"))):
+        raise ValueError("--local-gpus must run outside a parallel step")
+    if any(k.startswith("SLURM_") for k in env):
+        if (not env.get("SLURM_JOB_ID") or env.get("SLURM_JOB_NUM_NODES") != "1"
+                or env.get("SLURM_NNODES", "1") != "1" or not env.get("SLURM_CPUS_ON_NODE")
+                or any(k in env for k in ("SLURM_STEP_NUM_TASKS", "SLURM_STEP_TASKS_PER_NODE"))):
+            raise ValueError("--local-gpus requires an unambiguous single-node allocation")
+    if not hasattr(os, "sched_getaffinity"):
+        raise ValueError("--local-gpus requires Linux CPU affinity")
+    cpus = sorted(os.sched_getaffinity(0))
+    # With one core per rank, HPX service threads compete with the solver
+    # and CUDA startup. Reserve a progress CPU only for distributed runs.
+    width = args.threads + 1
+    limit = number(env.get("SLURM_CPUS_ON_NODE", str(len(cpus))), "CPU count", 1)
+    if min(limit, len(cpus)) < width * len(ids):
+        raise ValueError("insufficient assigned CPUs for --local-gpus")
+
+    command = hpx_command(args, len(ids))
+    if any(a.startswith(("--hpx:ini=hpx.parcel.mpi.enable=",
+                         "--hpx:ini=hpx.parcel.tcp.enable=",
+                         "--hpx:ini=hpx.parcel.bootstrap=")) for a in command[1:]):
+        raise ValueError("--local-gpus selects the HPX parcelport")
+    if "--hpx:use-process-mask" not in command:
+        command.append("--hpx:use-process-mask")
+
+    def task(index):
+        mask = cpus[index * width:(index + 1) * width]
+        return ["taskset", "-c", ",".join(map(str, mask)), *command]
+
+    # Launch HPX's MPI parcelport on this host only. All solver data
+    # exchanges remain HPX operations. Pass each mask before process startup.
+    launcher = env.get("MPIEXEC_EXECUTABLE") or "mpiexec"
+    version = subprocess.run([launcher, "--version"], env=env, text=True,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if version.returncode or not re.search(r"\(Open MPI\) 5\.", version.stdout):
+        raise ValueError("--local-gpus on multiple GPUs requires Open MPI 5")
+    child = env.copy()
+    child.setdefault("HWLOC_COMPONENTS", "linux,stop")
+    child.update(OMPI_MCA_pml="ob1", OMPI_MCA_btl="self,sm")
+    command.extend(["--hpx:ini=hpx.parcel.mpi.enable=1", "--hpx:ini=hpx.parcel.bootstrap=mpi"])
+    launch = [launcher, "--bind-to", "none", "--map-by", "slot", "--rank-by", "slot"]
+    if "SLURM_JOB_ID" not in env:
+        launch.extend(["--host", f"localhost:{len(ids)}"])
+    for i, device in enumerate(ids):
+        if i:
+            launch.append(":")
+        launch.extend(["-n", "1", "-x", f"CUDA_VISIBLE_DEVICES={device}", *task(i)])
+    return os.execvpe(launcher, launch, child)
+
+
 def launch(args, env):
     mode = env.get("OCTOII_CUDA") or "0"
     if mode not in ("0", "1", "auto"):
@@ -161,6 +220,11 @@ def launch(args, env):
     required = mode == "1" or args.bind_only
     if args.threads < 1:
         raise ValueError("--threads must be positive")
+
+    if args.local_gpus:
+        if not gpu:
+            raise ValueError("--local-gpus requires GPU mode")
+        return local_gpus(args, env, devices(env, True))
 
     if args.slurm is not None:
         if env.get("SLURM_STEP_ID", "").isdigit() and "SLURM_LOCALID" in env:
@@ -212,6 +276,8 @@ def main():
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--slurm", metavar="GPUS_PER_NODE",
                        help="start a uniform step with [TYPE:]COUNT or auto from SLURM_GPUS_PER_NODE")
+    group.add_argument("--local-gpus", action="store_true",
+                       help="2+ GPUs on one Linux host with Open MPI 5, reserve one extra CPU per locality")
     group.add_argument("--task", action="store_true", help="bind a task in an existing Slurm step")
     group.add_argument("--bound-task", action="store_true", help="Slurm already assigns one GPU per task")
     parser.add_argument("--threads", type=int, default=1, help="HPX threads per locality")
