@@ -2,7 +2,7 @@
 
 Three calculations address different questions.
 
-* A local **reactive OctoII mesh** can refine suspect regions and suppress
+* A **reactive OctoII mesh** can refine suspect regions and suppress
   or broaden burning at the grid scale. The controls are opt-in.
 * A **time-dependent planar problem** tests whether burning keeps up with
   a freely moving shock in fresh fuel after a finite initial perturbation.
@@ -61,9 +61,12 @@ Repeat tagging at synchronized step boundaries, including before the
 first step if more levels are needed. An empty layout means no change.
 Use the gravity object's regrid so the field follows the new mesh.
 Record the policy with run parameters and enable it again after restart.
-The existing CLI and checkpoint format are unchanged. The guarded path
-requires an unpartitioned mesh and a CPU network. It adds no HPX actions,
-wire data or network messages. It has no GPU burn implementation.
+The example uses a synchronized mesh. The
+[Double_Det driver](docs/distributed_reactive_gpu.md) also supports HPX
+patch owners and guarded aprox13 burning on CUDA. It exchanges pressure
+and velocity before evaluating shock vetoes on remote faces. Owners agree
+on retry decisions before proceeding to the next source or hydro stage.
+Tagging and regridding operate on the synchronized state.
 
 * Recover mean thermal energy by subtracting bulk kinetic energy. Use the
   cell's transported isotope densities in hydro order to recover temperature,

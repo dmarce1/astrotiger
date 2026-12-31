@@ -10,13 +10,19 @@
 #include <cuda_runtime.h>
 #include <helmholtz/device.hpp>
 
+#include "../helmholtz_inversion.hpp"
 #include "backend.hpp"
 #include "cuda_common.cuh"
+#include "detonation.hpp"
 #include "nuclear_gpu.hpp"
+#include "nuclear_gpu_helmholtz.hpp"
 #ifdef OCTOII_GPU_NET90
 #include "gpu90.cuh"
 #else
 #include "gpu_micro.cuh"
+#ifdef NEW_NETWORK_IMPLEMENTATION
+#include "cold_burn.hpp"
+#endif
 #endif
 
 // One cell or DG node per CUDA thread. Only kernel scratch is mutated until
@@ -44,8 +50,9 @@ __device__ inline bool mixture(Inventory const& ids, double const* x,
     return true;
 }
 
-__device__ int advance(helmholtz::TableView const& table, Inventory const& ids, Extra const& data,
-    Work& work, double* point, int stride, double seconds, Input input, Units units) {
+__device__ int advance(helmholtz::TableView const &table, Inventory const &ids, Extra const &data,
+    Work &work, double *point, int stride, double seconds, Input input, Units units,
+    Guard guard, double bound) {
     bool const conserved = input == Input::conserved;
     double const rho = point[0];
     double const thermal = point[stride];
@@ -95,39 +102,93 @@ __device__ int advance(helmholtz::TableView const& table, Inventory const& ids, 
     } else {
         if (conserved)
             e = thermal * (units.density * units.velocitySquared) / density;
-        if (helmholtz::temperature(table, density, e, mix, Variable::energy, Component::total,
-                temperature) != Status::success)
-            return 1;
+        // Only a table-range failure on the first half step is fatal.
+        // Preserve the host's retry for an unresolved Coulomb gap.
+        auto const status = helmholtz::temperature(table, density, e, mix, Variable::energy,
+            Component::total, temperature);
+        if (status != Status::success)
+            return status == Status::out_of_range ? 1 : 2;
     }
     if (!(temperature > helmholtz::minimum_temperature && temperature < 1.e11))
         return 1;
 
-    double heat = 0;
-    if (int const status = integrate(table, data, work, density, temperature, seconds, x, heat))
-        return status;
-    if (!mixture(ids, x, mix) || !(e + heat > 0 && isfinite(e + heat)))
-        return 2;
-    double const delta = conserved ? rho * (heat / units.velocitySquared) : heat;
-    if (conserved && units.maxHeatFraction > 0 && fabs(delta) > units.maxHeatFraction * thermal)
-        return 4;
-    double next;
-    if (helmholtz::temperature(table, density, e + heat, mix, Variable::energy, Component::total,
-            next, {}, temperature) != Status::success ||
-        !(next > helmholtz::minimum_temperature && next < 1.e11))
-        return 2;
-
-    point[0] = next;
-    point[stride] = delta;
-    for (int s = 0; s < count; ++s)
-        point[(s + 2) * stride] = conserved ? (density * x[s]) / units.density : x[s];
-    return 0;
+#ifdef NEW_NETWORK_IMPLEMENTATION
+    // Recover the same corrected partial as HydroBurnStep without retaining
+    // a second isotope array per lane. Original code units stay in point.
+    auto const initial = [&](int s) {
+        double value = fmax(0., point[(s + 2) * stride]) * units.density;
+        if (s == largest)
+            value += density - sum;
+        return value;
+    };
+    double const limit = guard.nodesPerCell ? fmin(units.maxHeatFraction, bound) :
+                                              units.maxHeatFraction;
+    bool screened = conserved && units.screenCold && detail::skipColdBurn(density, temperature,
+        seconds, e, mix.abar, mix.zbar, x, limit);
+    double duration = guard.dt;
+#else
+    constexpr bool screened = false;
+#endif
+    for (int attempt = 0; ; ++attempt) {
+        double heat = 0;
+        double next = temperature;
+        if (!screened) {
+            if (int const status = integrate(table, data, work, density, temperature, seconds, x, heat))
+                return status;
+            if (!mixture(ids, x, mix) || !(e + heat > 0 && isfinite(e + heat)))
+                return 2;
+            auto const status = helmholtz::temperature(table, density, e + heat, mix,
+                Variable::energy, Component::total, next, {}, temperature);
+            if (status != Status::success)
+                return status == Status::out_of_range ? 1 : 2;
+            if (!(next > helmholtz::minimum_temperature && next < 1.e11))
+                return 2;
+        }
+        double const delta = conserved ? rho * (heat / units.velocitySquared) : heat;
+        if (conserved) {
+#ifdef NEW_NETWORK_IMPLEMENTATION
+            double moved = 0;
+            for (int s = 0; s < count; ++s) {
+                x[s] = (screened ? initial(s) : density * x[s]) / units.density;
+                if (guard.nodesPerCell)
+                    moved += fabs(x[s] - point[(s + 2) * stride]);
+            }
+            if (guard.nodesPerCell &&
+                !detonation::acceptBurn(bound, rho, thermal, delta, moved, duration)) {
+                if (!(duration > 0) || attempt + 1 == detonation::maxBurnAttempts)
+                    return 5;
+                seconds = duration * guard.timeUnit;
+                if (!(seconds > 0))
+                    return 1;
+                screened = false;
+                for (int s = 0; s < count; ++s)
+                    x[s] = initial(s) / density;
+                continue;
+            }
+#else
+            for (double &value : x)
+                value = (density * value) / units.density;
+#endif
+            // Apply the hydro rejection to the accepted duration only.
+            if (units.maxHeatFraction > 0 && fabs(delta) > units.maxHeatFraction * thermal)
+                return 4;
+        }
+        point[0] = next;
+        point[stride] = delta;
+        for (int s = 0; s < count; ++s)
+            point[(s + 2) * stride] = x[s];
+        return 0;
+    }
 }
 
 __global__ void burn(helmholtz::TableView table, Inventory ids, Extra data, Work* work,
-    double* points, int n, double seconds, Input input, Units units) {
+    double *points, int n, double seconds, Input input, Units units, Guard guard) {
     int const lane = threadIdx.x + blockIdx.x * blockDim.x;
     for (int i = lane; i < n; i += blockDim.x * gridDim.x) {
-        int const status = advance(table, ids, data, work[lane], points + i, n, seconds, input, units);
+        double const bound = guard.nodesPerCell ?
+            points[(count + 2) * n + i / guard.nodesPerCell] : 0.;
+        int const status = advance(table, ids, data, work[lane], points + i, n, seconds,
+            input, units, guard, bound);
         if (status)
             points[i] = -status;
     }
@@ -197,12 +258,20 @@ namespace {
 
 }    // namespace
 
+#include "gpu_helmholtz.cuh"
+
 std::size_t completed() noexcept {
     return successful.load(std::memory_order_relaxed);
 }
 
-void solve(std::span<double> buffer, std::size_t points, double seconds, Input input, Units units) {
-    if (!points || points > batchSize || buffer.size() != points * (count + 2))
+void solve(std::span<double> buffer, std::size_t points, double seconds, Input input,
+    Units units, Guard guard) {
+    if (guard.nodesPerCell && (name != "aprox13" || input != Input::conserved ||
+            guard.nodesPerCell < 0 || points % guard.nodesPerCell ||
+            !(guard.dt > 0 && guard.timeUnit > 0 && guard.dt * guard.timeUnit == seconds)))
+        throw std::invalid_argument("Invalid guarded aprox13 GPU batch");
+    auto const bounds = guard.nodesPerCell ? points / guard.nodesPerCell : 0;
+    if (!points || points > batchSize || buffer.size() != points * (count + 2) + bounds)
         throw std::invalid_argument("Invalid nuclear GPU batch size");
     if (!(seconds > 0 && std::isfinite(seconds)))
         throw std::out_of_range("Burn duration outside floating point range");
@@ -219,9 +288,9 @@ void solve(std::span<double> buffer, std::size_t points, double seconds, Input i
         c.scratch.reserve(blocks * blockSize);
         c.points.upload(buffer.data(), buffer.size());
         burn<<<blocks, blockSize>>>(c.table, c.ids, c.data, c.scratch.data(), c.points.data(),
-            int(points), seconds, input, units);
+            int(points), seconds, input, units, guard);
         astro_cuda::check(cudaGetLastError(), "Nuclear CUDA burn");
-        c.points.download(buffer.data(), buffer.size());
+        c.points.download(buffer.data(), buffer.size() - bounds);
     }
 
     for (double t : buffer.first(points)) {
@@ -231,6 +300,8 @@ void solve(std::span<double> buffer, std::size_t points, double seconds, Input i
             throw Rejected("Inadmissible GPU burn state");
         if (t == -4.)
             throw Rejected("Nuclear heat exceeds burn.maxEnergyFraction");
+        if (t == -5.)
+            throw Rejected("Nuclear source could not satisfy sound crossing limit");
         if (!(t > helmholtz::minimum_temperature && t < 1.e11))
             throw Rejected("GPU burn integration failed");
     }

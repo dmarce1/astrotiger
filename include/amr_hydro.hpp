@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -11,6 +12,7 @@
 #include <span>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "ader.hpp"
@@ -73,9 +75,11 @@ public:
     // Defined in amr_shadow.hpp. Keep one coarsened patch per active leaf.
     struct ShadowSeed {};
     HydroImpl(HydroImpl const &fine, ShadowSeed) requires(hasTracer);
-    // An owner stores complete patches and compact remote boundary strips.
+    // Select physical faces before partitioning the exchange plan. An owner
+    // stores complete patches and compact remote boundary strips.
     HydroImpl(int width, int levels, Layout const &layout, std::vector<size_t> owners,
-        Options::Grid::Omega omega = {}, cosmology::ScaleFactor scale = {}, bool keepIndex = false);
+        Options::Grid::Omega omega = {}, cosmology::ScaleFactor scale = {},
+        bool keepIndex = false, bool diode = false);
     size_t leafAt(Point const &finestCell) const {
         return exchange_.index.locate(layout_, levels_, finestCell);
     }
@@ -182,10 +186,16 @@ public:
         return !next.empty() && tryRegrid(next);
     }
     bool adapt(double threshold);
-    // Local stationary 3D Helmholtz RK. This setting survives regrids and
-    // restore(). Enable before advancing a fresh or restarted mesh.
+    bool takeLimitedGravity() requires(isHelmholtz && D == 3) {
+        return std::exchange(diode_.limited, false);
+    }
+    bool diodeEnabled() const requires(isHelmholtz && D == 3) {
+        return diode_.enabled;
+    }
+    // Local meshes retain this setting across regrid and restore. Owners
+    // must select it in the constructor, before planning remote traces.
     void enableDiode() requires(isHelmholtz && D == 3);
-    // Signed outward integrals on the unit cube over the last accepted
+    // Owner-local signed outward integrals on the unit cube over the last accepted
     // step: momentum, mass, gas energy, and potential carried by lost mass.
     std::array<double, 6> lastOutflow() const requires(isHelmholtz && D == 3) {
         return diode_.loss;
@@ -249,7 +259,7 @@ public:
         }
     }
     void clearMassFluxes();
-    void exchangeGravityPotential(std::vector<std::vector<double>> &phi);
+    void exchangeGravityPotential(std::vector<std::vector<double>> &phi, bool endpoint = false);
     // A gravitational energy debit can cross the cold EOS curve even
     // while internal energy remains positive. Limit gas and species
     // together, preserving all means, after settling the face work.
@@ -260,6 +270,9 @@ public:
             [&](auto, auto const &) { limited = true; });
         // checkPlasma already handles local mixtures. Passive tracers
         // and a sole species must also follow a flattened gas density.
+        if constexpr (D == 3)
+            if (limited && diode_.enabled)
+                std::atomic_ref(diode_.limited).store(true, std::memory_order_relaxed);
         if (limited && speciesCount_ && (speciesCount_ == 1 || !getOptions().hydro.localPlasma()))
             grid.species_.template limit<D, order, Degree::total>(speciesCount_, grid.np1State_.getDensity());
     }
@@ -300,17 +313,22 @@ public:
         return Grid::reacting();
     }
 #ifdef OCTOII_REACTIVE_HYDRO
-    // Library opt-in on a synchronized local mesh, including after restart.
+    // Enable identically on all owners, including after restart or repartition.
     void enableDetonation(detonation::Policy const &policy = {}) requires(isHelmholtz) {
         policy.validate();
-        if (partition_ || !reacting())
-            throw std::invalid_argument("Detonation requires local reacting AMR");
+        if (!reacting())
+            throw std::invalid_argument("Detonation requires reacting AMR");
         crossingFraction_ = policy.fraction;
+    }
+    // Collective on partitioned meshes. Remote patches have empty rows.
+    auto detonationRates() requires(isHelmholtz) {
+        return guardedRates({}, 0.);
     }
     double lastNuclearHeat() const requires(isHelmholtz) {
         return lastSourceHeat();
     }
 #endif
+    // Owner contribution, summed once in the interval replies.
     double lastSourceHeat() const requires(Grid::kReactive) {
         double heat = 0;
         for (size_t p = 0; p < size(); ++p) {
@@ -325,6 +343,7 @@ public:
 private:
     struct Diode {
         bool enabled = false;
+        alignas(std::atomic_ref<bool>::required_alignment) bool limited = false;
         double angular = 0;
         std::array<double, 6> loss{};
         // One entry per boundary patch. Reconstruct faces in plan order.
@@ -352,6 +371,8 @@ private:
     void diodeFlux(Cell c, int axis, int sign, double *transfer, double dt, int stage)
         requires(isHelmholtz && D == 3);
 #ifdef OCTOII_REACTIVE_HYDRO
+    std::vector<std::vector<double>> guardedRates(Kick const &kick, double half)
+        requires(isHelmholtz);
     struct NoDetonation {};
     [[no_unique_address]] std::conditional_t<isHelmholtz, double, NoDetonation> crossingFraction_{};
 #endif

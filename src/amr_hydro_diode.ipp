@@ -4,10 +4,10 @@ namespace amr {
 
 template <typename I, int D, template <typename, int> class Model>
 void HydroImpl<I, D, Model>::enableDiode() requires(isHelmholtz && D == 3) {
-    if (partition_)
-        throw std::invalid_argument("Diode hydro requires a local mesh");
     if (diode_.enabled)
         return;
+    if (partition_)
+        throw std::invalid_argument("Select diode hydro before partitioning the mesh");
     diode_.enabled = true;
     // Physical plans extrapolate the interior halo and omit the opposite
     // neighbor from fluxes, shock detection, work and the gravity limiter.
@@ -23,6 +23,7 @@ void HydroImpl<I, D, Model>::indexDiode() requires(isHelmholtz && D == 3) {
     diode_.strips.clear();
     diode_.faces = 0;
     for (int p = 0; p < int(size()); ++p) {
+        if (!owns(p)) continue;
         auto const &[level, box] = layout_[p];
         int const n = width_ * refinementPower(level);
         size_t const first = diode_.faces;

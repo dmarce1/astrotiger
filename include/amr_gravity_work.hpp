@@ -140,8 +140,8 @@ template <typename Mesh>
 void apply(Mesh &mesh, std::vector<std::vector<double>> &work) {
     using Field = std::vector<std::vector<double>>;
     bool const limitNodes = [&] {
-        if constexpr (requires { mesh.lastOutflowJz(); mesh.limitGravityWork(0); })
-            return !mesh.partitioned() && mesh.spatialIndex().topology().physical[0];
+        if constexpr (requires { mesh.diodeEnabled(); mesh.limitGravityWork(0); })
+            return mesh.diodeEnabled();
         return false;
     }();
     Field balance, share;

@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <span>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 #ifdef OCTOII_NUCLEAR_CUDA
@@ -53,8 +54,8 @@ double react(auto& gas, species::Block& species, double dt, bool before,
     std::size_t capacity = 1;
 #ifdef OCTOII_NUCLEAR_CUDA
     bool const device = astro_cuda::enabled(species.cells * Q);
-    if (guarded && device)
-        throw std::invalid_argument("Detonation guards require CPU burning");
+    if (guarded && device && std::string_view(hydroNetwork()) != "aprox13")
+        throw std::invalid_argument("Guarded CUDA burning requires aprox13");
     if (device) {
         static_assert(Q <= gpu::batchSize);
         capacity = std::min<std::size_t>(species.cells, gpu::batchSize / Q);
@@ -73,22 +74,35 @@ double react(auto& gas, species::Block& species, double dt, bool before,
             throw Reject(error.what());
         }
     }();
-    std::vector<double> buffer((n + 2) * Q * capacity + (guarded ? n : 0));
+    // CPU scratch holds the original composition. CUDA appends one bound per
+    // active cell to the existing upload, independent of the number of nodes.
+    std::vector<double> buffer((n + 2) * Q * capacity + (guarded ? (device ? capacity : n) : 0));
     double heat = 0;
     for (std::size_t start = 0; start < species.cells; start += capacity) {
-        // A guarded sweep is one whole CPU cell per batch. Leave even the
-        // higher modes untouched in a numerically broadened shock.
-        if (guarded && guard.rates[start] == 0)
+        auto const cells = std::min(capacity, species.cells - start);
+        auto const skipped = guarded ? std::ranges::count(guard.rates.subspan(start, cells), 0.) : 0;
+        auto const active = cells - skipped;
+        if (!active)
             continue;
-        auto const end = start + std::min(capacity, species.cells - start);
-        auto const points = (end - start) * Q;
+        // Apply the same compaction in both directions without an index map.
+        // Vetoed cells never reach the network or the composition limiter.
+        auto const each = [&](auto &&visit) {
+            std::size_t slot = 0;
+            for (auto i = start; i < start + cells; ++i)
+                if (!skipped || guard.rates[i] != 0)
+                    visit(i, slot++);
+        };
+        auto const points = active * Q;
         auto const fieldStride = device ? points : 1;
         auto const pointStride = device ? 1 : n + 2;
         auto const field = [&](std::size_t f, std::size_t p) -> double& {
             return buffer[f * fieldStride + p * pointStride];
         };
-        for (std::size_t i = start; i < end; ++i) {
-            auto const first = (i - start) * Q;
+        each([&](std::size_t i, std::size_t slot) {
+            auto const first = slot * Q;
+            if (device && guarded)
+                buffer[(n + 2) * points + slot] =
+                    detonation::burnBound(dt * guard.rates[i], guard.fraction);
             auto const evaluate = [&](int f) {
                 return dgSynthesize<double, D, P, rule, G>(cell_simd::load<double>(gas[f], i));
             };
@@ -113,14 +127,15 @@ double react(auto& gas, species::Block& species, double dt, bool before,
                 for (int q = 0; q < Q; ++q)
                     field(s + 2, first + q) = x[q];
             }
-        }
+        });
         try {
 #ifdef OCTOII_NUCLEAR_CUDA
             if (device) {
-                auto const& h = getOptions().hydro;
-                gpu::solve(std::span(buffer).first((n + 2) * points), points, step.seconds,
+                auto const &h = getOptions().hydro;
+                auto const size = (n + 2) * points + (guarded ? active : 0);
+                gpu::solve(std::span(buffer).first(size), points, step.seconds,
                     gpu::Input::conserved, {h.densityUnit, h.velocityUnit * h.velocityUnit,
-                        0.5 * b.maxEnergyFraction});
+                        0.5 * b.maxEnergyFraction, ScreenCold}, {guarded ? Q : 0, dt, b.timeUnit});
             } else
 #endif
             {
@@ -129,7 +144,7 @@ double react(auto& gas, species::Block& species, double dt, bool before,
                 double const crossings = guarded ? dt * guard.rates[start] : 0;
                 double const maxHeat = 0.5 * b.maxEnergyFraction;
                 double const limit = !ScreenCold ? 0 : guarded ?
-                    std::min(maxHeat, guard.fraction * std::min(1., crossings)) : maxHeat;
+                    std::min(maxHeat, detonation::burnBound(crossings, guard.fraction)) : maxHeat;
                 for (std::size_t q = 0; q < points; ++q) {
                     auto const rho = field(0, q), internal = field(1, q);
                     std::span<double> const values{&field(2, q), n};
@@ -164,11 +179,11 @@ double react(auto& gas, species::Block& species, double dt, bool before,
                 throw;
             throw Reject(error.what());
         }
-        for (std::size_t i = start; i < end; ++i) {
+        each([&](std::size_t i, std::size_t slot) {
             auto const project = [&](std::size_t f) {
                 std::array<double, Q> values;
                 for (int q = 0; q < Q; ++q)
-                    values[q] = field(f, (i - start) * Q + q);
+                    values[q] = field(f, slot * Q + q);
                 return dgAnalyze<double, D, P, rule, G>(values);
             };
             auto const change = project(1);
@@ -177,9 +192,9 @@ double react(auto& gas, species::Block& species, double dt, bool before,
             heat += change[0];
             for (std::size_t s = 0; s < n; ++s)
                 species.store(b.slot[s], i, project(s + 2));
-        }
-        if (guarded)
-            species.limitCells<D, P, G>(species.count, gas.getDensity(), start, end);
+            if (guarded)
+                species.limitCells<D, P, G>(species.count, gas.getDensity(), i, i + 1);
+        });
     }
     if (!guarded)
         species.limit<D, P, G>(species.count, gas.getDensity());

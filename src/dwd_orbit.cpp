@@ -185,10 +185,10 @@ namespace {
     }
 
     void drive(Orbit& o, OrbitMesh& mesh, Field const& field,
-        binary_components::Partition const& owner, double dt) {
+        binary_components::Partition const& owner, double dt, double shrinkCmS) {
         // A circular orbit has J_orb ∝ sqrt(a). Target its finite change
-        // at da/dt = -100 km/s without constraining radial flow or stellar spin.
-        double const da = -1.e7 * dt / getOptions().hydro.velocityUnit;
+        // at da/dt = -shrinkCmS without constraining radial flow or stellar spin.
+        double const da = -shrinkCmS * dt / getOptions().hydro.velocityUnit;
         double const q = da / o.separation;
         if (!(q > -1))
             throw std::runtime_error("DWD driving step exceeds the binary separation");
@@ -241,7 +241,7 @@ Orbit initialOrbit(scf::Model const& model) {
 }
 
 void updateOrbit(Orbit& o, OrbitMesh& mesh, Field const& field, double time, double dt,
-    double cutoff, bool allowPointMass) {
+    double cutoff, bool allowPointMass, double shrinkCmS) {
     auto const owner = o.mass[0] && o.mass[1] ? partition(o, dt) : binary_components::Partition{};
     measure(o, mesh, field, owner);
     o.l1Valid = saddle(o, mesh, field, allowPointMass);
@@ -249,11 +249,11 @@ void updateOrbit(Orbit& o, OrbitMesh& mesh, Field const& field, double time, dou
         return;
     if (!o.l1Valid)
         throw std::runtime_error("DWD lost the inner saddle during active inspiral");
-    if (o.l1Density >= cutoff) {
+    if (shrinkCmS == 0 || o.l1Density >= cutoff) {
         o.driving = false;
         o.switchTime = time;
     } else if (dt > 0) {
-        drive(o, mesh, field, owner, dt);
+        drive(o, mesh, field, owner, dt, shrinkCmS);
     }
 }
 

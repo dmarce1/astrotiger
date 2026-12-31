@@ -1,5 +1,5 @@
-// Local periodic AMR, including the composition field installed by
-// white_dwarf::initialize. Work on synchronized, disjoint leaves only.
+// AMR detonation controls on synchronized, disjoint leaves. Layout tagging
+// requires a complete mesh. Burning can use compact owner halos.
 #pragma once
 
 #include <algorithm>
@@ -30,47 +30,66 @@ auto coordinate(Mesh const &mesh, amr::Cell cell) {
     return x;
 }
 
+template <typename Mesh>
+void checkMixture(Mesh const &mesh) {
+    static_assert(Mesh::isHelmholtz);
+    auto const &h = getOptions().hydro;
+    if (mesh.baseWidth() < 2 || !getOptions().burn.hydro ||
+        h.species <= 0 || mesh.speciesCount() != h.species)
+        throw std::invalid_argument("Detonation controls require reacting Helmholtz AMR");
+}
+
 // Each EOS recovery sees the cell's own species in hydro transport order.
 // Cache pressure once across all subfaces, including mixed-level contacts.
 template <typename Mesh>
-void inspect(Mesh const &mesh, auto const &cell, auto const &face) {
-    static_assert(Mesh::isHelmholtz);
+void inspectPatch(Mesh const &mesh, std::size_t p, auto &pressure, auto const &cell) {
     constexpr int D = Mesh::dimensions;
     auto const &h = getOptions().hydro;
-    if (mesh.partitioned() || mesh.baseWidth() < 2 || !getOptions().burn.hydro ||
-        h.species <= 0 || mesh.speciesCount() != h.species)
-        throw std::invalid_argument("Detonation controls require local reacting Helmholtz AMR");
-    std::vector<std::vector<double>> pressure(mesh.size());
-    for (std::size_t p = 0; p < mesh.size(); ++p) {
-        auto const &u = mesh.state(p);
-        auto const partial = mesh.species(p);
-        int const count = mesh.region(p).box.volume();
-        pressure[p].resize(count);
-        for (int i = 0; i < count; ++i) {
-            double const rho = u[D][0][i];
-            double energy = u[D + 1][0][i];
-            for (int d = 0; d < D; ++d)
-                energy -= 0.5 * u[d][0][i] * (u[d][0][i] / rho);
-            auto const gas = stellar_eos::fromEnergy(rho, energy / rho,
-                h.composition.plasma(partial, i));
-            if (!(gas.sound > 0 && gas.pressure > 0))
-                throw typename Mesh::Grid::InvalidMean("Detonation sensor failed EOS inversion");
-            pressure[p][i] = gas.pressure;
-            cell(amr::Cell{int(p), i}, gas, rho, partial, count);
-        }
+    auto const &u = mesh.state(p);
+    auto const partial = mesh.species(p);
+    int const count = mesh.region(p).box.volume();
+    for (int i = 0; i < count; ++i) {
+        double const rho = u[D][0][i];
+        double energy = u[D + 1][0][i];
+        for (int d = 0; d < D; ++d)
+            energy -= 0.5 * u[d][0][i] * (u[d][0][i] / rho);
+        auto const gas = stellar_eos::fromEnergy(rho, energy / rho,
+            h.composition.plasma(partial, i));
+        if (!(gas.sound > 0 && gas.pressure > 0))
+            throw typename Mesh::Grid::InvalidMean("Detonation sensor failed EOS inversion");
+        pressure[i] = gas.pressure;
+        cell(amr::Cell{int(p), i}, gas, rho, partial, count);
     }
+}
+
+template <typename Mesh>
+double velocity(Mesh const &mesh, amr::Cell c, int axis) {
+    auto const &u = mesh.state(c.patch);
+    return u[axis][0][c.index] / u[Mesh::dimensions][0][c.index];
+}
+
+template <typename Mesh>
+void inspectFaces(Mesh const &mesh, auto const &pressure, auto const &speed, auto const &face) {
     mesh.visitNeighborFaces([&](amr::Cell a, amr::Cell b, int axis) {
-        double const pl = pressure[a.patch][a.index], pr = pressure[b.patch][b.index];
-        bool blocked = false;
-        if (3 * std::abs(pr - pl) > std::min(pl, pr)) {
-            auto const speed = [&](amr::Cell c) {
-                auto const &u = mesh.state(c.patch);
-                return u[axis][0][c.index] / u[D][0][c.index];
-            };
-            blocked = shock(pl, pr, speed(a), speed(b));
-        }
+        double const pl = pressure(a), pr = pressure(b);
+        bool const blocked = 3 * std::abs(pr - pl) > std::min(pl, pr) &&
+            shock(pl, pr, speed(a, axis), speed(b, axis));
         face(a, b, blocked);
     });
+}
+
+template <typename Mesh>
+void inspect(Mesh const &mesh, auto const &cell, auto const &face) {
+    if (mesh.partitioned())
+        throw std::invalid_argument("Detonation inspection requires a complete mesh");
+    checkMixture(mesh);
+    Rates pressure(mesh.size());
+    for (std::size_t p = 0; p < mesh.size(); ++p) {
+        pressure[p].resize(mesh.region(p).box.volume());
+        inspectPatch(mesh, p, pressure[p], cell);
+    }
+    inspectFaces(mesh, [&](amr::Cell c) { return pressure[c.patch][c.index]; },
+        [&](amr::Cell c, int axis) { return velocity(mesh, c, axis); }, face);
 }
 
 }    // namespace detail
@@ -79,6 +98,8 @@ void inspect(Mesh const &mesh, auto const &cell, auto const &face) {
 // Rebuild on the complete pre-source state before either Strang half.
 template <typename Mesh>
 Rates crossingRates(Mesh const &mesh) {
+    if (mesh.partitioned())
+        throw std::invalid_argument("Detonation halo exchange requires a mutable owner mesh");
     Rates rates(mesh.size());
     for (std::size_t p = 0; p < mesh.size(); ++p)
         rates[p].resize(mesh.region(p).box.volume());
@@ -92,6 +113,12 @@ Rates crossingRates(Mesh const &mesh) {
                 rates[a.patch][a.index] = rates[b.patch][b.index] = 0;
         });
     return rates;
+}
+
+template <typename Mesh>
+    requires requires(Mesh &mesh) { mesh.detonationRates(); }
+Rates crossingRates(Mesh &mesh) {
+    return mesh.detonationRates();
 }
 
 // Keep the density/energy jump and half-threshold retention rule of

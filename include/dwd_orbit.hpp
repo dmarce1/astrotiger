@@ -34,6 +34,7 @@ Orbit initialOrbit(scf::Model const& model);
 // Call with dt=0 on the freshly mapped pair, then after each accepted
 // synchronized step. Restore Orbit together with the mesh on continuation.
 void updateOrbit(Orbit& orbit, OrbitMesh& mesh, amr::PeriodicGravity<OrbitMesh> const& gravity,
-    double time, double dt, double cutoff = 1.e4, bool allowPointMass = false);
+    double time, double dt, double cutoff = 1.e4, bool allowPointMass = false,
+    double shrinkCmS = 1.e7);
 
 }    // namespace dwd

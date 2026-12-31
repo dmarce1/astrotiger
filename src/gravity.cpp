@@ -830,6 +830,9 @@ struct Solver::Impl {
 #endif
         STELLAR_REGION(poisson);
         result.final = run();
+#ifdef OCTOII_CUDA
+        result.gpuScalar = gpu && result.final.cycles;
+#endif
         restoreUnits(physicalScale);
         return result;
     }
