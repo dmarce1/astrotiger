@@ -48,6 +48,8 @@ namespace geometry_detail {
         double center;
         double half;
 
+        bool operator==(Interval const& other) const = default;
+
         double map(double t) const {
             return center + half * t;
         }
@@ -76,6 +78,8 @@ namespace geometry_detail {
         std::array<Interval, D> axes;
         static constexpr Chart kind = Chart::affine;
 
+        bool operator==(Affine const& other) const = default;
+
         Sample<D> map(Point<D> const& q) const {
             Sample<D> result;
             for (int i = 0; i < D; ++i) {
@@ -98,6 +102,8 @@ namespace geometry_detail {
         Interval axis;
         double bend;
         static constexpr Chart kind = Chart::stretch;
+
+        bool operator==(Stretch const& other) const = default;
 
         Sample<1> map(Point<1> const& q) const {
             double const t = q[0];
@@ -123,6 +129,8 @@ namespace geometry_detail {
     struct Warp {
         double amplitude;
         static constexpr Chart kind = Chart::warp;
+
+        bool operator==(Warp const& other) const = default;
 
         Sample<2> map(Point<2> const& q) const {
             double const sx = sine(q[0]);
@@ -163,6 +171,8 @@ namespace geometry_detail {
         double radialHalf;
         Interval z;
         static constexpr Chart kind = Chart::annulus;
+
+        bool operator==(Annulus const& other) const = default;
 
         Sample<D> map(Point<D> const& q) const {
             // Anchor at the supplied inner radius to avoid cancellation at the hole.
@@ -213,6 +223,8 @@ namespace geometry_detail {
         std::uint8_t orientation;
         int radialDimension;
         Chart kind;
+
+        bool operator==(Wedge const& other) const = default;
 
         Sample<D> map(Point<D> const& q) const {
             auto const& frame = frames[orientation];
@@ -297,6 +309,8 @@ class Root {
 
 public:
     static constexpr unsigned version = 1;
+
+    bool operator==(Root const& other) const = default;
 
     static Root affine(RootId id, Point<D> const& lower, Point<D> const& upper) {
         geometry_detail::Affine<D> map;
