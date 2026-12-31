@@ -121,6 +121,21 @@ class Transport(unittest.TestCase):
         for flux, expected in zip(bins, [5/32, 11/32, 11/32, 5/32]):
             self.assertAlmostEqual(flux/rate, expected, places=10)
 
+    def test_847_adjacent_bins(self):
+        # For a transparent uniform sphere the normalized profile is
+        # 3/4 (1 - x**2) in x = v_z/V. Here x**2 is below 1e-28.
+        grid = ([0., V], [SUN], [{"co56": SUN}])
+        step = math.ulp(847.)
+        edges = [847. + i*step for i in range(-2, 3)]
+        rate = SUN * math.exp(-rt.DAY/rt.TAU_CO) * rt.NUCLEI_PER_GRAM / rt.TAU_CO
+        expected = rate * .75 * (step/847.) * (rt.C/V)
+        bins = rt.line_847(*grid, 1., edges, order=1, kappa_line=0.)
+        for i, flux in enumerate(bins):
+            with self.subTest(bin=i):
+                self.assertAlmostEqual(flux/expected, 1., places=13)
+        center, = rt.line_847(*grid, 1., edges[1::2], order=1, kappa_line=0.)
+        self.assertAlmostEqual(center/expected, 2., places=13)
+
     def numpy(self):
         try:
             import numpy as np
