@@ -152,7 +152,7 @@ def remap(times, traces, edges, *, explosion_s=0., origin=(0., 0., 0.), bulk=(0.
             change += m
         if energy <= 0:
             remnant += m
-            if energy + row[8] > 0:
+            if energy + float(row[8]) > 0:
                 uncertain += m
             _deposit(bound, m, x)
             continue
@@ -171,7 +171,7 @@ def remap(times, traces, edges, *, explosion_s=0., origin=(0., 0., 0.), bulk=(0.
         error += m*float(dv @ dv)
         dv = v - v0
         drift += m*float(dv @ dv)
-        dilution += m*abs(float(row[6]/old[6])*(age/prior)**3 - 1.)
+        dilution += m*abs((float(row[6])/float(old[6]))*(age/prior)**3 - 1.)
 
     mass = fsum(masses)
     if not kinetic or not mass:

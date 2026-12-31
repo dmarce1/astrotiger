@@ -150,6 +150,36 @@ class Pipeline(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "free expansion"):
             remap(*args, freeze_cold=True)
 
+    def test_fixed_width_binding(self):
+        # Internal energy cancels the potential. The positive kinetic term
+        # disappears if the sum rounds back to the precision of the row.
+        rows = np.zeros((2, 10), dtype=np.float32)
+        rows[:, 6], rows[:, 7] = [8., 1.], 1.e6
+        rows[:, 0], rows[:, 3] = [2.**26, 2.**27], 2.**26
+        bound = rows.copy()
+        bound[:, 0], bound[:, 3] = [2.**14, 2.**15], 2.**14
+        bound[:, 8:] = 2.**56, -2.**56
+        for dtype in (float, np.float32):
+            with self.subTest(dtype=dtype):
+                traces = [Trace(i, 1., {"o16": 1.}, r.astype(dtype)) for i, r in enumerate((rows, bound))]
+                args = ([1., 2.], traces, [0., 2.**26])
+                model = remap(*args, tolerance=.75, freeze_cold=True)
+                self.assertEqual(model.diagnostics["ambiguous_fraction"], .5)
+                with self.assertRaisesRegex(ValueError, "free expansion"):
+                    remap(*args, freeze_cold=True)
+
+    def test_fixed_width_dilution(self):
+        # All samples are exact in float32, but the intermediate 1/27 is not.
+        speed = 2.**26
+        rows = np.zeros((2, 10), dtype=np.float32)
+        rows[:, 0], rows[:, 3] = [speed, 3*speed], speed
+        rows[:, 6], rows[:, 7] = [27., 1.], 1.e6
+        for dtype in (float, np.float32):
+            with self.subTest(dtype=dtype):
+                trace = Trace(0, 1., {"o16": 1.}, rows.astype(dtype))
+                model = remap([1., 3.], [trace], [0., speed], tolerance=1.e-10, freeze_cold=True)
+                self.assertEqual(model.diagnostics["density_scaling_error"], 0.)
+
     def test_thin_shell_energy(self):
         rows = np.zeros((2, 10))
         rows[:, 0], rows[:, 3] = [1.e9, 2.e9], 1.e9
