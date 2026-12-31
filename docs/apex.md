@@ -37,6 +37,73 @@ advances coupled M1 and standalone dark matter, round-trips gas and particle
 checkpoints, and checks that Silo output is nonempty. The two-locality case
 exercises particle migration and a remote HPX action.
 
+## APEX CSV shutdown with floating-point traps
+
+HPX 2.0 builds that fetch [APEX `hpx_v1.11.0`](https://github.com/STEllAR-GROUP/apex/tree/hpx_v1.11.0)
+can raise `SIGFPE` in [the flat CSV writer](https://github.com/STEllAR-GROUP/apex/blob/hpx_v1.11.0/src/apex/profile_reducer.cpp#L453-L477)
+during finalization. A [yield](https://github.com/STEllAR-GROUP/apex/blob/hpx_v1.11.0/src/apex/profiler_listener.cpp#L2006-L2009)
+records time but no completed call. Both the mean and variance divide by
+the number of calls. A reset also leaves the minimum at the largest finite
+`double`, outside the range of `llround`.
+
+[The dependency patch](../tools/apex/zero_call_csv.patch) keeps the CSV
+schema and actual call and yield counts. A row with no completed calls has
+zero mean and standard deviation. A timer that has only yielded keeps its
+measured extrema and elapsed time. With no stops, the minimum is zero.
+Other rows use the original arithmetic. This fix belongs in `libhpx_apex`.
+Rebuilding OctoII alone leaves the faulty code in place.
+
+For a private HPX build with the matching fetched APEX source, set
+`HPX_BUILD` to the HPX build directory and run from the OctoII checkout.
+Use the original HPX configuration and a private build tree. The checksum
+checks that the original reducer matches the tested source.
+
+```sh
+set -eu
+export TMPDIR=/var/tmp
+apex_src="$HPX_BUILD/_deps/apex-src"
+reducer="$apex_src/src/apex/profile_reducer.cpp"
+printf '%s  %s\n' 7ac7984a5588b966c3bf1a7ddd0ec2f47996a71aa234a6004002ee47590ba6d9 "$reducer" | sha256sum -c -
+git -C "$apex_src" apply "$PWD/tools/apex/zero_call_csv.patch"
+cmake --build "$HPX_BUILD" --target apex --parallel 1
+```
+
+Keep the patched source when reconfiguring HPX. For a fresh build, point
+`FETCHCONTENT_SOURCE_DIR_APEX` at the patched checkout and enable
+`HPX_WITH_APEX` and `HPX_WITH_FETCH_APEX`.
+
+### Standalone backend check on Linux
+
+Set `HPX_PREFIX` to the matching HPX installation and `APEX_LIB` to the
+directory containing the rebuilt `libhpx_apex.so.2` and its target.
+Use the same library search path on every locality in a solver run.
+
+```sh
+export TMPDIR=/var/tmp
+export LD_LIBRARY_PATH="$APEX_LIB:$HPX_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+work=$(mktemp -d "$TMPDIR/octoII_csv.XXXXXXXX")
+g++ -std=c++20 -O2 -UNDEBUG -fno-fast-math -ffp-contract=off \
+    -I"$HPX_PREFIX/include" tests/check_apex_csv.cpp -L"$HPX_PREFIX/lib" \
+    -Wl,-rpath,"$HPX_PREFIX/lib" -lhpx_apex -pthread -o "$work/check_apex_csv"
+python3 tests/check_apex_csv.py "$work/check_apex_csv"
+```
+
+The check requires successful shutdown with CSV and screen output enabled,
+the solver's invalid, divide-by-zero and overflow traps still enabled, and
+the expected CSV statistics for a yielded timer, a reset counter and two
+ordinary samples. It runs directly against the backend without a solver or
+distributed launcher.
+
+On MrCharlie, a yield-only reproducer with the original HPX 2.0.0 library
+raised `FPE_FLTDIV` at `reduce_flat_profiles + 0x2bd` and exited 136.
+Recompiling just the patched reducer with the original Release flags and
+relinking the other 30 objects produced a private library with the same
+dependencies, SONAME and 2,779 exported symbol names and types. With that
+library the strict backend check exited 0. The CSV retained the single yield
+and its duration. Samples 2 and 6 gave mean 4 and standard deviation 2.
+This result covers the backend. Check the loaded library on each locality
+and compare solver outputs separately for distributed runs.
+
 ## Reading the results
 
 Counter names have the form `octoII.<phase>.us`. The first table lists
