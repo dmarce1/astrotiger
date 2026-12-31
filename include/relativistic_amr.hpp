@@ -542,7 +542,7 @@ private:
     }
 
     // A whole dyadic family fits in one even block. On a failed
-    // prolongation reduce the *whole family* to its conservative mean.
+    // prolongation limit the fluid across the whole family together.
     void remap(int p, Index const &i, int delta, bool reference, auto const &load) {
         auto &b = blocks_[p];
         auto const &box = layout_[p].box;
@@ -575,15 +575,8 @@ private:
             auto const x = parent(i);
             auto const u = load(x, reference);
             auto child = [&](int c) -> Element & { return out[box.flatten(childPoint(x, c))]; };
-            for (int c = 0; c < (1 << D); ++c) {
-                auto &v = child(c);
-                v = u;
-                Transfer<N>::template transform<D, false>(v, c);
-                if (prepare(v)) continue;
-                auto const mean = constant(u);
-                for (int j = 0; j < (1 << D); ++j) child(j).fill(mean);
-                break;
-            }
+            Transfer<N>::template prolong<D>(u, child, [&](Element &v) { return prepare(v); },
+                constant, separateGeometry<Model>(params_));
             for (int c = 0; c < (1 << D); ++c) floor(child(c));
         } else {
             if (delta != 1) throw std::logic_error("AMR transfer skipped a level");

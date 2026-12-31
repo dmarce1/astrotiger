@@ -26,6 +26,14 @@ struct Vacuum {
     }
 };
 
+// A failed BSk24 recovery need not invalidate an independent spacetime
+// polynomial. Keep the original coupled fallback for other systems.
+template <class Model>
+bool separateGeometry(typename Model::Parameters const &p) {
+    if constexpr (std::is_same_v<Model, valencia::Coupled>) return p.hybrid && !p.fixedMetric;
+    else return false;
+}
+
 template <int D, class Model, int N>
 class Faces {
     using State = typename Model::State;
@@ -41,14 +49,18 @@ class Faces {
     // a mortar return the signed numerical flux instead. The correct
     // physical flux to subtract is the one differentiated in the volume.
     struct Pair { State left, right; };
-    Pair solve(State const &l, State const &r, int d, int coarse, bool *troubled) const {
+    Pair solve(State const &left, State const &right, int d, int coarse, bool *troubled,
+        State const *donor = nullptr) const {
         Pair result{};
         if (!params_.fixedMetric) {
-            auto const f = fo_ccz4::fluctuations(l.geometry, r.geometry, d, params_.gravity);
+            auto const f = fo_ccz4::fluctuations(left.geometry, right.geometry, d, params_.gravity);
             result.left.geometry = f.left;
             result.right.geometry = f.right;
         }
         if constexpr (matter) {
+            // Recovery, speeds and both fluxes must use the donor's own metric.
+            auto const &l = donor && coarse < 0 ? *donor : left;
+            auto const &r = donor && coarse > 0 ? *donor : right;
             typename Model::Point const x(l.geometry, l.fluid, params_.eos());
             typename Model::Point const y(r.geometry, r.fluid, params_.eos());
             if (troubled) {
@@ -74,7 +86,7 @@ class Faces {
     // Evaluate on one fine subface. If interpolation at a stellar
     // surface leaves the admissible set, use a donor trace at that
     // quadrature point. The *same* Riemann solve still serves both sides.
-    State interpolate(auto const &trace, auto const &row) const {
+    State interpolate(auto const &trace, auto const &row, State const *&donor) const {
         int const anchor = int(std::max_element(row.begin(), row.end()) - row.begin());
         auto const &base = trace(anchor);
         auto u = base;
@@ -84,8 +96,15 @@ class Faces {
             for (std::size_t f = 0; f < State::size(); ++f)
                 u[f] += row[i] * (other[f] - base[f]);
         }
-        if constexpr (matter)
-            if (!valencia::admissible(u.geometry, u.fluid, params_.eos())) return base;
+        if constexpr (matter) {
+            if (!valencia::admissible(u.geometry, u.fluid, params_.eos())) {
+                // Empty matter checks the interpolated metric, lapse and volume
+                // through the normal Valencia frame construction.
+                if (!separateGeometry<Model>(params_) ||
+                    !valencia::admissible(u.geometry, valencia::Conserved{}, params_.eos())) return base;
+                donor = &base;
+            }
+        }
         return u;
     }
 
@@ -113,9 +132,15 @@ public:
             auto *flag = params_.limiter && !ref && !t ? &troubled : nullptr;
             auto low = [&](int j) -> State const & { return ref ? (*el)[node(d, 1, j)] : l[j * N + t]; };
             auto high = [&](int j) -> State const & { return ref ? (*er)[node(d, -1, j)] : r[j * N + t]; };
-            if (coarse < 0) return solve(interpolate(low, maps[half][i].interpolate), high(i), d, coarse, flag);
-            if (coarse > 0) return solve(low(i), interpolate(high, maps[half][i].interpolate), d, coarse, flag);
-            return solve(low(i), high(i), d, coarse, flag);
+            if (!coarse) return solve(low(i), high(i), d, 0, flag);
+            State const *donor = nullptr;
+            auto const &row = maps[half][i].interpolate;
+            if (coarse < 0) {
+                auto const u = interpolate(low, row, donor);
+                return solve(u, high(i), d, coarse, flag, donor);
+            }
+            auto const u = interpolate(high, row, donor);
+            return solve(low(i), u, d, coarse, flag, donor);
         };
         // Sum_i R_ji (F*_i - F_c,j). The row sums over all subfaces
         // equal one. Projecting F(Pu) here would break conservation.
