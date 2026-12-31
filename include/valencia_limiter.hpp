@@ -6,7 +6,9 @@
 #include <cmath>
 #include <cstddef>
 #include <functional>
+#include <limits>
 #include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 #include "dg/dg_layout.hpp"
@@ -23,6 +25,28 @@ struct Statistics {
 };
 
 namespace detail {
+
+// Minimum densitized tau for a given D and S_i. The zero-internal-energy
+// kinetic bound is a lower bracket, not a new admissibility threshold.
+// The hybrid recovery then solves its exact cold branch at fixed D and S_i.
+inline double coldEnergy(fo_ccz4::State const &g, Conserved v, Eos eos, double cutoff) {
+    Point const frame(g, {}, eos);
+    double const d = v[mass];
+    if (!(d > frame.volume * cutoff && v[tau] > 0 && std::isfinite(v[tau]))) return 0;
+    double q2 = 0;
+    for (int i = 0; i < 3; ++i) {
+        auto const &r = frame.metric.inv[i];
+        q2 += (v[i] / d) * ((r[0] * v[0] + r[1] * v[1] + r[2] * v[2]) / d);
+    }
+    q2 *= frame.phi2;
+    if (q2 == 0) return d * cold(d / frame.volume).epsilon;
+    if (!(q2 > 0 && std::isfinite(q2))) return 0;
+    v[tau] = d * (q2 / (1 + std::sqrt(1 + q2)));
+    double energy;
+    Point const gas(g, v, eos, &energy);
+    if (!(gas.primitive.rho > cutoff)) return 0;
+    return energy;
+}
 
 struct Bounds {
     double lower, upper;
@@ -302,7 +326,8 @@ public:
                 // mass and momentum. Check the repaired state strictly.
                 if (recover(eos.hybrid && params.atmosphere.enabled())) {
                     check = false;
-                } else if (rescale(u, eos, eos.hybrid && params.atmosphere.enabled())) {
+                } else if (rescale(u, eos, eos.hybrid && params.atmosphere.enabled())
+                    || redistributeEnergy(u, eos, params.atmosphere)) {
                     ++stats.rescaledCells;
                     flags_[cell] = 1;
                 } else if (!params.atmosphere.enabled() || !positiveMeanMass(u)) {
@@ -329,6 +354,50 @@ public:
             if (detect) {
                 detectJumps(elements, scratch, cells, cell, pressure, params.shockThreshold, box, facesOnly || eos.hybrid);
             }
+        }
+    }
+
+    // A common mean can lie outside the admissible set in just one
+    // nodal metric. After contraction fails, pay the cold energy deficits
+    // from this element's thermal surplus. No baryons or momentum move.
+    static bool redistributeEnergy(auto &u, Eos eos, Atmosphere const &atmosphere) {
+        if constexpr (!std::is_same_v<Fields, Conserved>) {
+            return false;
+        } else {
+            if (!eos.hybrid || !atmosphere.enabled()) return false;
+            double const cutoff = atmosphere.density * atmosphere.cutoff;
+            std::array<double, points> energy;
+            long double need = 0, spare = 0;
+            try {
+                for (int p = 0; p < points; ++p) {
+                    auto const &node = u[p];
+                    auto const &g = metric(node.geometry);
+                    energy[p] = coldEnergy(g, node.fluid, eos, cutoff);
+                    if (!(energy[p] > 0 && std::isfinite(energy[p]))) return false;
+                    long double const delta = weights[p] * (static_cast<long double>(node.fluid[tau]) - energy[p]);
+                    if (delta < 0) need -= delta;
+                    else spare += delta;
+                }
+            } catch (std::domain_error const &) {
+                return false;
+            } catch (std::runtime_error const &) {
+                return false;
+            }
+            if (!(need > 0 && spare >= need)) return false;
+            double const fraction = double(need / spare);
+            long double error = 0, total = 0;
+            for (int p = 0; p < points; ++p) {
+                auto v = u[p].fluid;
+                double const old = v[tau];
+                if (old > energy[p]) energy[p] = std::lerp(old, energy[p], fraction);
+                v[tau] = energy[p];
+                if (!admissible(metric(u[p].geometry), v, eos)) return false;
+                error += weights[p] * (static_cast<long double>(v[tau]) - old);
+                total += weights[p] * old;
+            }
+            if (std::abs(error) > 16 * std::numeric_limits<double>::epsilon() * total) return false;
+            for (int p = 0; p < points; ++p) u[p].fluid[tau] = energy[p];
+            return true;
         }
     }
 

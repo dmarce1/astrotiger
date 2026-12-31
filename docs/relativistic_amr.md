@@ -348,6 +348,51 @@ The isolated DG3 control changed from 3,520 to 2,176 elements.
 This short test exercises transfer and subsequent evolution. It does
 not establish a physical merger or long-term stability.
 
+### An inadmissible node during evolution
+
+A separate failure occurred in the completed ADER-DG update at step
+1,083, between regrids, on the padded binary run with base width 8,
+four refinement levels, length 384, CTT half-width 28 and CFL 0.55.
+Restoring the full step-1,076 state reproduced step 1,082 and the
+exception exactly. One of 27 nodes failed primitive recovery even with
+the standard cold correction enabled. The conservative mean also failed
+in that node's metric. This dependence on the local metric is discussed
+by [Wu](https://arxiv.org/abs/1610.06274).
+
+For unmagnetized BSk24 matter with atmosphere enabled, if ordinary
+contraction fails in the completed update, the limiter tries a local
+energy transfer. Each node retains its geometry, densitized mass and
+three momentum components. Let $q^2=\gamma^{ij}S_i S_j/D^2$. The
+kinetic lower bound $D q^2/(1+\sqrt{1+q^2})$ seeds the existing cold
+primitive solve at fixed mass and momentum. At rest the minimum is
+$D\epsilon_{\mathrm{cold}}$. The physical bound uses the local metric
+and EOS at every node.
+
+With Lobatto weights $w_i$ and cold minima $c_i$, the deficit is
+$L=\sum_i w_i\max(c_i-\tau_i,0)$ and the surplus is
+$U=\sum_i w_i\max(\tau_i-c_i,0)$. For $0<L\le U$ donors give up
+the fraction $L/U$ of their surplus. Deficient nodes receive exactly
+their shortfall. The candidate must pass ordinary recovery everywhere
+and conserve the element's integrated energy to roundoff before any
+write. A failed attempt leaves all inputs intact for the existing
+atmosphere and rejection checks. The subsequent atmosphere budget is
+separate. The procedure leaves the predictor and mesh transfer unchanged.
+
+[Liu, Buzzard and Zhang](https://arxiv.org/abs/2402.15645) treated an
+energy-only correction of DG cell averages in compressible Navier–Stokes.
+Here the redistribution stays within one relativistic element and uses
+the BSk24 cold branch. A direct replay of the failed element recovered
+all 27 nodes with relative energy residual $1.49\times10^{-17}$,
+unchanged mass and momentum, and no atmosphere resets.
+
+In a 12-thread check, restoring either step 1,076 or 1,082 reproduced
+the original trajectory up to the fault with no early redistribution.
+The corrected runs matched each other byte for byte at steps 1,083
+and 1,114, including full fields and limiter state. Across 120 affected
+element updates the largest relative energy residual was
+$3.69\times10^{-17}$. This checks a short continuation. The growing
+spacetime constraint residuals require separate stability assessment.
+
 ### Local CPU predictors
 
 For the standalone binary calculation, set `mesh.distributed = false`
