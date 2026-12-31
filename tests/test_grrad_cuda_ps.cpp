@@ -8,6 +8,7 @@
 
 #include <gtest/gtest.h>
 
+#include "physical_constants.hpp"
 #include "compton_gas.hpp"
 #include "constants.hpp"
 #include "grrad_cuda_exchange.hpp"
@@ -264,7 +265,7 @@ TEST(GrRadCudaPs, FiniteStepParaDecayConservesEnergy) {
     auto reference = z;
     std::array<Solver<1>::Moments, 4> u{};
     std::array<double, 16> packed{};
-    double const dt = 125.e-12 * getUnits().s2code();
+    double const dt = PhysicalConstants::paraPositroniumLifetime<double>() * getUnits().s2code();
     exchangeSpectrum(Frame(cells[0].geometry), solver, u, gas, mu, adiabatic, dt, reference);
     ASSERT_GT(gpu::exchangeSpectrum(cells, packed, solver, mu, adiabatic, dt, z), 0);
     EXPECT_NEAR(z[1], .5 * seed, 3.e-12);

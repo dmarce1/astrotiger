@@ -89,7 +89,7 @@ TEST(CenOstriker, DefaultsUnitsAndValidation) {
     double const mpc = 1.e6 * c.pc;
     EXPECT_DOUBLE_EQ(model.densityThreshold, 3.e-5);
     EXPECT_NEAR(model.minimumMass / (1.e9 * c.msol * c.g / (mpc * c.c * c.c)), 1., 1.e-14);
-    EXPECT_NEAR(model.minimumTime / (3.15e13 * c.c / mpc), 1., 1.e-14);
+    EXPECT_NEAR(model.minimumTime / (1.e6 * PhysicalConstants::julianYear<double>() * c.c / mpc), 1., 1.e-14);
     EXPECT_EQ(model.efficiency, 1.);
     EXPECT_TRUE(model.useJeans);
     EXPECT_EQ(model.temperatureThreshold, 11000.);

@@ -32,6 +32,8 @@ geometric length uses the nominal mass parameter directly.
 | `hydrogenIonization` | 2.1787094174619687763068E-11 | erg, evaluated from 13.598434599702 eV | [NIST ASD v5.12](https://doi.org/10.18434/T4W30F) |
 | `deuteriumIonization` | 2.1793022287232933728746E-11 | erg, evaluated from 13.602134636569 eV | [NIST ASD v5.12](https://doi.org/10.18434/T4W30F) |
 | `helium4RelativeMass` | 4.002603254130 | dimensionless, evaluated | [AME2020 Table I](https://doi.org/10.1088/1674-1137/abddaf) |
+| `paraPositroniumLifetime` | 125 × 10⁻¹² | s, evaluated vacuum lifetime | [Cooke et al. (2015), Sec. I](https://arxiv.org/abs/1503.05755) |
+| `orthoPositroniumLifetime` | 142.05 × 10⁻⁹ | s, evaluated vacuum lifetime | [Cooke et al. (2015), Sec. I](https://arxiv.org/abs/1503.05755) |
 
 | Derived accessor | Unit | Definition |
 | --- | --- | --- |
@@ -132,6 +134,7 @@ per million (ppm). It uses the prior values in the named module at commit
 | Helmholtz radiation energy density divided by T⁴ | −4.511 |
 | net90 heat conversion per MeV per particle | −0.0162 |
 | net90 Coulomb coefficient e² | +0.1925 |
+| Positronium nonrelativistic 2P→1S rate | −203.75 |
 
 ## Restart compatibility
 

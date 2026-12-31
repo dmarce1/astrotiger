@@ -616,7 +616,8 @@ TYPED_TEST(PairExchange, BoundVacuumLifetimeMultiplicityAndBulkDilation) {
     double const unit = this->rho * sqr(this->c.c);
     double const mass = seed * this->b * (2 - sqr(alpha) / 4);
     for (int k : {1, 2}) {
-        double const life = (k == 1 ? 125e-12 : 142.05e-9) * getUnits().s2code();
+        double const life = (k == 1 ? PhysicalConstants::paraPositroniumLifetime<double>() :
+            PhysicalConstants::orthoPositroniumLifetime<double>()) * getUnits().s2code();
         double const w = 1 / std::sqrt(1 - beta * beta);
         auto gas = this->gasAt(0, beta);
         gas[0] += unit * mass * w * beta / this->c.c;
@@ -848,7 +849,9 @@ TYPED_TEST(PairExchange, ExcitedCaptureAndSpinConservingCascade) {
         bool const cascade = k >= 5;
         int const spin = (k - 1) % 2;
         double const life = getUnits().s2code() *
-            (cascade ? 3.19e-9 : spin == 0 ? 8 * 125e-12 : 8 * 142.05e-9);
+            (cascade ? radiation::angular::pairs::ps::decay_rates::twoPLifetime :
+                8 * (spin == 0 ? PhysicalConstants::paraPositroniumLifetime<double>() :
+                                PhysicalConstants::orthoPositroniumLifetime<double>()));
         gas = this->gasAt(0);
         gas[3] += unit * seed * radiation::excitedPsMass;
         z = {};

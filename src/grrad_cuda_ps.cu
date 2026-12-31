@@ -13,9 +13,13 @@
 #include "grrad_cuda_ps_capture.cuh"
 #include "grrad_cuda_ps_match.cuh"
 #include "grrad_cuda_ps_projection.cuh"
+#include "positronium_decay.hpp"
 
 namespace grrad::gpu::collisions {
 namespace ps {
+namespace rates = ::radiation::angular::pairs::ps::decay_rates;
+using ::radiation::angular::pairs::ps::orthoSeconds;
+using ::radiation::angular::pairs::ps::paraSeconds;
 
 __device__ bool capture(Model const &m, Zone &a, int k) {
     if (m.chi == 0) {
@@ -78,17 +82,17 @@ __device__ bool decay(Model const &m, Zone &a, int k) {
     };
     switch (state.orbital()) {
     case 2: // 2P to 1S
-        cascade(0, 1 / 3.19e-9);
+        cascade(0, rates::twoPToGround);
         break;
     case 4: // 3P to 1S or 2S
-        cascade(0, 8.367190534e7);
-        cascade(1, 1.123025303e7);
+        cascade(0, rates::threePToGround);
+        cascade(1, rates::threePToTwoS);
         break;
     case 5: // 3D to 2P
-        cascade(2, 3.234312873e7);
+        cascade(2, rates::threeDToTwoP);
         break;
     case 3: // 3S competes with direct annihilation.
-        cascade(2, 3.158508665e6);
+        cascade(2, rates::threeSToTwoP);
         break;
     }
     if (state.level.l == 0) {
@@ -100,9 +104,9 @@ __device__ bool decay(Model const &m, Zone &a, int k) {
             lifetimeScale *= state.level.contact / m.ps->levels[0].contact;
         }
         if (!state.ortho()) {
-            leptons::photon(m, a, k, .5 * mass, lifetimeScale / 125.e-12);
+            leptons::photon(m, a, k, .5 * mass, lifetimeScale / paraSeconds);
         } else {
-            double const rate = lifetimeScale / 142.05e-9;
+            double const rate = lifetimeScale / orthoSeconds;
             a.extra[k] += .5 * rate;
             for (int i = 0; i < 128; ++i) {
                 leptons::photon(m, a, k, .5 * mass * i / 127, 1.5 * rate * m.ps->marginal[i]);

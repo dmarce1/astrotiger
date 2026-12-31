@@ -67,6 +67,13 @@ class PhysicalConstants {
     // dimensionless, evaluated. AME2020 Table I, https://doi.org/10.1088/1674-1137/abddaf
     static constexpr long double helium4RelativeMassValue = 4.002603254130L;
 
+    // s, evaluated vacuum lifetime (para 1S). Cooke et al. (2015), Sec. I,
+    // https://arxiv.org/abs/1503.05755, citing the vacuum measurement and QED.
+    static constexpr long double paraPositroniumLifetimeValue = 125.e-12L;
+    // s, evaluated vacuum lifetime (ortho 1S). Cooke et al. (2015), Sec. I,
+    // https://arxiv.org/abs/1503.05755, citing the vacuum measurements.
+    static constexpr long double orthoPositroniumLifetimeValue = 142.05e-9L;
+
 public:
     template <class T = long double>
     static consteval T speedOfLight() { return convert<T>(speedOfLightValue); }
@@ -106,6 +113,11 @@ public:
     static consteval T deuteriumIonization() { return convert<T>(deuteriumIonizationValue); }
     template <class T = long double>
     static consteval T helium4RelativeMass() { return convert<T>(helium4RelativeMassValue); }
+
+    template <class T = long double>
+    static consteval T paraPositroniumLifetime() { return convert<T>(paraPositroniumLifetimeValue); }
+    template <class T = long double>
+    static consteval T orthoPositroniumLifetime() { return convert<T>(orthoPositroniumLifetimeValue); }
 
     // π.
     template <class T = long double>
