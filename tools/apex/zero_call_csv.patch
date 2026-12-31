@@ -1,0 +1,38 @@
+APEX: handle yielded and reset profiles in flat CSV output
+
+Source: https://github.com/STEllAR-GROUP/apex/blob/hpx_v1.11.0/src/apex/profile_reducer.cpp
+SHA-256: 7ac7984a5588b966c3bf1a7ddd0ec2f47996a71aa234a6004002ee47590ba6d9
+
+/*
+ * Copyright (c) 2014-2021 Kevin Huck
+ * Copyright (c) 2014-2021 University of Oregon
+ *
+ * Distributed under the Boost Software License, Version 1.0. (See accompanying
+ * file LICENSE_1_0.txt or copy at http://www.boost.org/LICENSE_1_0.txt)
+ */
+
+--- a/src/apex/profile_reducer.cpp
++++ b/src/apex/profile_reducer.cpp
+@@ -460,13 +460,16 @@
+             } else {
+                 csv_output << "\"counter\",";
+             }
+-            csv_output << llround(p->get_calls()) << ",";
+-            csv_output << llround(p->get_stops() - p->get_calls()) << ",";
+-            // add all the extra columns for counter and timer data
+-            csv_output << std::llround(p->get_minimum()) << ",";
+-            csv_output << std::llround(p->get_mean()) << ",";
++            auto const calls = p->get_calls();
++            auto const stops = p->get_stops();
++            csv_output << llround(calls) << ",";
++            csv_output << llround(stops - calls) << ",";
++            // A yield records a duration but no completed call. Keep its
++            // extrema and total. A reset leaves an unrepresentable minimum.
++            csv_output << (stops == 0 ? 0LL : std::llround(p->get_minimum())) << ",";
++            csv_output << (calls == 0 ? 0LL : std::llround(p->get_mean())) << ",";
+             csv_output << std::llround(p->get_maximum()) << ",";
+-            csv_output << std::llround(p->get_stddev()) << ",";
++            csv_output << (calls == 0 ? 0LL : std::llround(p->get_stddev())) << ",";
+             csv_output << std::llround(p->get_accumulated()) << ",";
+             if (p->get_type() == APEX_TIMER) {
+                 csv_output << std::llround(p->get_inclusive_accumulated()) << ",";
