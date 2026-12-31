@@ -5,7 +5,7 @@ namespace amr {
 template <typename I, int D, template <typename, int> class Model>
 HydroImpl<I, D, Model>::HydroImpl(int width, int levels, Layout const &layout,
     std::vector<size_t> owners, Options::Grid::Omega omega, cosmology::ScaleFactor scale,
-    bool keepIndex)
+    bool keepIndex, bool diode)
   : width_(width), levels_(levels), mode_(LayoutMode::patch), blockSize_(4),
     omega_(omega), scale_(scale) {
     if (owners.size() != layout.size() || width < 2 || levels < 0 || levels > 14 ||
@@ -14,6 +14,10 @@ HydroImpl<I, D, Model>::HydroImpl(int width, int levels, Layout const &layout,
         throw std::invalid_argument("Invalid distributed AMR decomposition");
     }
     checkFrame();
+    if constexpr (isHelmholtz && D == 3)
+        diode_.enabled = diode;
+    else if (diode)
+        throw std::invalid_argument("Diode hydro requires 3D Helmholtz RK");
     auto plan = planFor(layout);
     // Only workers routing moving particles need spatial lookup after setup.
     if (!keepIndex) {
@@ -169,7 +173,7 @@ void HydroImpl<I, D, Model>::exchangeTraces(
 }
 
 template <typename I, int D, template <typename, int> class Model>
-void HydroImpl<I, D, Model>::exchangeGravityPotential(std::vector<std::vector<double>> &phi) {
+void HydroImpl<I, D, Model>::exchangeGravityPotential(std::vector<std::vector<double>> &phi, bool endpoint) {
     if (!partition_) {
         return;
     }
@@ -180,9 +184,17 @@ void HydroImpl<I, D, Model>::exchangeGravityPotential(std::vector<std::vector<do
     }
     // Reuse the patch trace ordering, including the compact mortar
     // indices. Idle owners participate with an empty exchange.
-    partition_->template halos<distributed::HaloStencil::interfaces>(0, layout_, 1, 0, [&](Cell c, bool, auto const &transfer) {
-        transfer(phi[c.patch][c.index]);
-    });
+    // Only the midpoint potential needs the density. Balance and share
+    // sweeps during thermal settlement remain one scalar per donor.
+    bool weighted = false;
+    if constexpr (isHelmholtz && D == 3)
+        weighted = endpoint && diode_.enabled;
+    partition_->template halos<distributed::HaloStencil::interfaces>(0, layout_, 1 + weighted, 0,
+        [&](Cell c, bool, auto const &transfer) {
+            transfer(phi[c.patch][c.index]);
+            if constexpr (isHelmholtz && D == 3)
+                if (weighted) transfer(grids_[c.patch].np1State_[D][0][c.index]);
+        });
 }
 
 template <typename I, int D, template <typename, int> class Model>

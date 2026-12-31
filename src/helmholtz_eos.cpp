@@ -8,49 +8,12 @@
 #include <helmholtz/device.hpp>
 #include <helmholtz/eos.hpp>
 
+#include "helmholtz_inversion.hpp"
 #include "helmholtz_state.hpp"
 #include "saha.hpp"
 
 namespace stellar_eos {
 namespace {
-
-    // A short Newton iteration suffices in the smooth, weakly coupled regime.
-    // The separate ideal-particle and photon estimates only seed the iteration.
-    // Keep the library's bracket, Coulomb branch search and noise handling for
-    // difficult states. The answer must never depend on the previous cell.
-    bool solve(helmholtz::TableView const& table, double rho, double target,
-        helmholtz::Variable variable, double& t, helmholtz::Result& result,
-        chemistry::Plasma<double> plasma) {
-        using namespace helmholtz;
-        constexpr double gasConstant = 8.314462618e7, radiationConstant = 7.5657e-15;
-        bool const energy = variable == Variable::energy;
-        double const specific = energy ? target : target / rho;
-        // mu = abar / (1 + zbar). Keep the fixed-composition operation order.
-        double const ideal =
-            specific * plasma.abar / ((energy ? 1.5 : 1.0) * gasConstant * (1 + plasma.zbar));
-        double const radiation =
-            std::sqrt(std::sqrt((energy ? rho * target : 3.0 * target) / radiationConstant));
-        t = std::min(ideal, radiation);
-        for (int i = 0; i < 8; ++i) {
-            if (evaluate(table, {t, rho, plasma.abar, plasma.zbar}, result) != Status::success ||
-                result.coulomb_suppressed || result.plasma_coupling >= 1) {
-                break;
-            }
-            auto const& q = energy ? result.total.energy : result.total.pressure;
-            if (!(q.d_temperature > 0)) {
-                break;
-            }
-            double const residual = q.value - target;
-            double const step = residual / q.d_temperature;
-            if (std::abs(residual) <= 1e-13 * target && std::abs(step) <= 1e-12 * t) {
-                return true;
-            }
-            t -= step;
-        }
-        return temperature(table, rho, target, {plasma.abar, plasma.zbar}, variable, Component::total, t) ==
-            Status::success &&
-            evaluate(table, {t, rho, plasma.abar, plasma.zbar}, result) == Status::success;
-    }
 
     Thermal invert(double rho, double target, helmholtz::Variable variable,
         chemistry::Plasma<double> plasma) {
@@ -98,7 +61,7 @@ namespace {
                     state.ch2Fraction, state.chdFraction, state.cd2Fraction,
                     state.ch2PlusFraction, state.chdPlusFraction, state.cd2PlusFraction};
             }
-        } else if (solve(table, density, target, variable, t, result, plasma) &&
+        } else if (solve(table, density, target, variable, t, result, {plasma.abar, plasma.zbar}) &&
             validate(result, Component::total) == Status::success) {
             gas.pressure = result.total.pressure.value / pressureUnit;
             gas.sound = result.response.newtonian_sound_speed / h.velocityUnit;

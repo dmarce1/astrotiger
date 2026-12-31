@@ -627,6 +627,12 @@ private:
 #ifdef OCTOII_CUDA
         beginSpeciesTransport();
 #endif
+#ifdef OCTOII_NUCLEAR_CUDA
+        auto const recovered = deviceClosures();
+        auto const *device = recovered.get();
+#else
+        [[maybe_unused]] constexpr double const *device = nullptr;
+#endif
         auto const strides = interior.strides();
         ShockControl shocks;
         if constexpr (kShockControl) {
@@ -654,7 +660,7 @@ private:
                         // used by species volume terms, faces and AMR traces.
                         return plasmaClosures<V>(trial, stage, stageSpecies(), i, nodes,
                             species_.count > 1 && getOptions().hydro.localPlasma() ?
-                                &species_.trial : nullptr);
+                                &species_.trial : nullptr, device);
                     } else if constexpr (kGray) {
                         constexpr int count = kModeCount == 1 ? 1 : kNodeVolume;
                         std::array<typename State<V>::Closure, count> values;

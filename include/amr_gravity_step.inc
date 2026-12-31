@@ -95,7 +95,7 @@
                 }
             }
         });
-        mesh_.exchangeGravityPotential(mid);
+        mesh_.exchangeGravityPotential(mid, true);
         if constexpr (Mesh::isHelmholtz)
             mesh_.outflowPotential(mid);
         mesh_.visitMassFluxes([&](Cell l, Cell r, double dl, double dr) {
@@ -103,16 +103,8 @@
             // own volumes. A fine mortar replaces the coarse flux.
             double const difference = mid[l.patch][l.index] - mid[r.patch][r.index];
             if constexpr (Mesh::isHelmholtz) {
-                if (mesh_.spatialIndex().topology().physical[0]) {
-                    // At a stellar surface a half share can charge the
-                    // atmosphere more than its entire internal energy.
-                    // Split the same integrated work by adjacent density,
-                    // equivalent to moving Phi_face toward the tenuous side.
-                    double const a = mesh_.state(l.patch)[3][0][l.index];
-                    double const b = mesh_.state(r.patch)[3][0][r.index];
-                    double const scale = difference / (a + b);
-                    work_[l.patch][l.index] += dl * (scale * a);
-                    work_[r.patch][r.index] += dr * (scale * b);
+                if (mesh_.diodeEnabled()) {
+                    diodeWork(l, r, dl, dr, difference);
                     return;
                 }
             }
@@ -126,5 +118,6 @@
         });
         mesh_.clearMassFluxes();
         gravity_work::apply(mesh_, work_);
+        if constexpr (Mesh::isHelmholtz) refitIsolated();
         return physical;
     }

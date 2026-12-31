@@ -12,7 +12,11 @@ the detached binary, earlier than the start of the FLASH calculation.
 Use the [normal dependencies](README.md), FFTW3, HPX, and the
 [pinned nuclear source](NUCLEAR.md). The focused executable and the
 `octoII --run.problem=dwd_merger` entry call the same evolution function.
-Use one HPX locality. The focused executable avoids building unrelated problems.
+The focused executable avoids building unrelated problems. The example
+below runs on one HPX locality. For multiple localities or GPU execution,
+see [distributed evolution](docs/distributed_reactive_gpu.md). The driver
+partitions the mesh using the HPX locality count. Set `OCTOII_CUDA=1` on
+each worker with a CUDA build and an assigned visible GPU.
 Pass the input with `--run.configFile`. Explicit options override file values.
 Only `run.problem`, `run.configFile`, `run.finalTime` and `dwd.*` apply.
 
@@ -102,7 +106,7 @@ exact combination of radial relaxation, binary SCF, reactive DG and James gravit
 
 Code density and velocity units are 10⁶ g/cm³ and 10⁸ cm/s. With side
 length L cm the time unit is L/10⁸ s, so G in the solver is
-6.67430 × 10⁻⁸ × 10⁶ × (L/10⁸)². The local subcycled RK DG hydro uses the
+6.67430 × 10⁻⁸ × 10⁶ × (L/10⁸)². The subcycled RK DG hydro uses the
 [Helmholtz aprox13 coupling](NUCLEAR.md), isolated James multigrid gravity
 and conservative face work. The [diode](src/amr_hydro_diode.ipp) disconnects
 opposite faces and admits outward flux only. An inward state exerts normal
@@ -119,7 +123,7 @@ stellar surface. I found no exact precedent for this split. Equal shares
 at the abrupt gas–atmosphere transition exhausted the local energy in
 the coarse test. A bound using the sum of the absolute modal amplitudes
 can also report zero available heat in cells with positive mean thermal
-energy. On this local diode mesh only, allow a debit up to half the mean
+energy. On this diode mesh only, allow a debit up to half the mean
 internal energy, less a roundoff margin, before requesting help from
 neighbors. This is a transfer budget, not an EOS guarantee. Check the
 actual Helmholtz mean and limit inadmissible gas and isotope modes together
@@ -194,7 +198,10 @@ heat and fuel conversion (`dwd.fraction=0.1`).
   timestep, regrid interval, crossing limit and domain. Check several
   dynamical times before trusting mass transfer. The initial stellar radii
   must each span ≥4 base cells. Increasing L alone eventually fails this check.
-* Budget for a large **single-locality** simulation. Even one 18-field,
+* Budget for a full synchronized mesh on the console, even with multiple
+  localities. The console also hosts the isolated gravity hierarchy, orbit
+  diagnostics and checkpoint buffers. Remote owners exchange gas and species
+  modes with it once in each direction per coarse step. Even one 18-field,
   ten-mode binary64 state costs 1440 bytes per cell before work arrays,
   stages, halos and gravity. A billion cells need 1.44 TB for that state.
   The multigrid mesh uses a power-of-two width chosen from active cell

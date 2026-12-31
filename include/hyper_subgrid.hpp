@@ -8,6 +8,7 @@
 #include <experimental/simd>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -38,6 +39,9 @@
 #include "face.hpp"
 #ifdef OCTOII_REACTIVE_HYDRO
 #include "nuclear_dg.hpp"
+#endif
+#ifdef OCTOII_NUCLEAR_CUDA
+#include "nuclear_gpu_helmholtz.hpp"
 #endif
 #include "runge_kutta.hpp"
 #include "silo_output.hpp"

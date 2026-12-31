@@ -12,6 +12,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <valarray>
 #include <vector>
@@ -19,6 +20,7 @@
 #include "amr_apex.hpp"
 #include "amr_binding_remap.hpp"
 #include "amr_collectives.hpp"
+#include "amr_console.hpp"
 #include "amr_field_work.hpp"
 #include "amr_gravity_work.hpp"
 #include "amr_hydro.hpp"
@@ -54,7 +56,7 @@ class PeriodicGravity {
     gravity::Method method_;
     bool isolated_;
     int width_ = 0;
-    std::unique_ptr<gravity::Solver> solver_;    // Single-locality path only.
+    std::unique_ptr<gravity::Solver> solver_;    // Local or console James solve.
 #ifdef OCTOII_CUDA
     std::unique_ptr<astro_cuda::hydro::EulerCycle> device_;
     bool pendingGas_ = false, pendingParticles_ = false;
@@ -90,6 +92,7 @@ class PeriodicGravity {
     bool periodicResidual() const { return !isolated_ && method_ == gravity::Method::multigrid; }
 
 #include "amr_gravity_p3m.inc"
+#include "amr_gravity_isolated.inc"
 #include "amr_gravity_local.inc"
 #ifdef OCTOII_CUDA
 #include "amr_gravity_device.inc"
@@ -161,9 +164,9 @@ class PeriodicGravity {
             OCTOII_APEX_PHASE(fieldTime, "gravity.deposit");
             project(dt, impulse, initial);
             OCTOII_APEX_NEXT(fieldTime, "gravity.solve");
-            residual_ = solver_->solve(solver_->scalarSource()).final.relativeResidual;
+            residual_ = solveScalarGravity();
             OCTOII_APEX_NEXT(fieldTime, "gravity.interpolate");
-            interpolate(dt > 0, previous);
+            interpolate(dt > 0 && !isolated_, previous);
             return;
         }
 
@@ -289,31 +292,6 @@ class PeriodicGravity {
         });
     }
 
-    // The acceleration acts on every density mode. For P1 basis functions
-    // <xi P1(xi)> = 1/3, so the lever arm includes h rho_1 / (6 rho_0).
-    // Recompute it on the second pass instead of caching three more fields.
-    void visitForces(size_t p, auto const &visit) {
-        using Table = DgModeTable<double, 3, Mesh::order, Degree::total>;
-        auto const &[level, box] = mesh_.region(p);
-        double const h = length_ / (mesh_.baseWidth() * amr::refinementPower(level));
-        double const volume = h * h * h;
-        auto const &rho = mesh_.state(p).getDensity();
-        forEach(box, [&](auto const &x) {
-            size_t const i = box.flatten(x);
-            double const mean = rho[0][i];
-            if (mean == 0) {
-                return;
-            }
-            Vector center;
-            for (int d = 0; d < 3; ++d) {
-                double const slope = rho[Table::pairs[d][0].high][i];
-                center[d] = h * (x[d] + 0.5 + (slope / mean) / 6.);
-            }
-            double *const g = acceleration_.data() + 3 * (offsets_[p] + i);
-            visit(center, volume * mean, Vector{g[0], g[1], g[2]}, g);
-        });
-    }
-
     // The field solve spans one accepted drift, with distinct old/new force
     // integrals. Zero clocks only refresh the field (initialization or regrid).
     struct GravityStep {
@@ -324,10 +302,20 @@ class PeriodicGravity {
     void solve(GravityStep clocks, std::span<dark_matter::Particle> initial = {}) {
         OCTOII_APEX_PHASE(fieldTime, "gravity.field");
         double const dt = clocks.drift;
+        if constexpr (Mesh::isHelmholtz)
+            if (shared_) {
+                distributeIsolated(dt > 0);
+                return;
+            }
         gather(dt, clocks.before, initial);
+        finishField(clocks);
+    }
+
+    void finishField(GravityStep clocks) {
         // The force reply carries the potential and (on a step) the
         // projected field and particle work before any particle forces.
         size_t const n = counts_[traffic_ ? distributed::rank() : 0];
+        bool const work = clocks.drift && !isolated_;
         phi_.resize(mesh_.size());
         using Moments = gravity::KickMoments;
         using Sums = Moments::Sums;
@@ -344,7 +332,7 @@ class PeriodicGravity {
             auto const first = acceleration_.begin() + 3 * n + offsets_[p];
             phi_[p].assign(first, first + cells);
             int const width = mesh_.baseWidth() * amr::refinementPower(mesh_.region(p).level);
-            auto const &means = mesh_.state(p).getDensity()[0];
+            auto const *means = densityModes(p)[0];
             long double energy = 0;
             for (size_t i = 0; i < cells; ++i) {
                 energy += means[i] * first[i];
@@ -359,14 +347,14 @@ class PeriodicGravity {
                 part.add(x, mass, g);
             });
             gravity_work::storeRow(rows, j, total, part.pack(), binding);
-            if (dt) {
+            if (work) {
                 for (size_t i = 0; i < cells; ++i) {
                     work_[p][i] += clocks.weight * first[n + i];
                 }
             }
         });
-        acceleration_.erase(acceleration_.begin() + 3 * n, acceleration_.begin() + (dt ? 5 : 4) * n);
-        if (poisson_) {
+        acceleration_.erase(acceleration_.begin() + 3 * n, acceleration_.begin() + (work ? 5 : 4) * n);
+        if (counts_.size() > 1) {
             maximum = distributed::maximum(maximum);
         }
         maximum_ = maximum[0] + maximum[1] + maximum[2];
@@ -633,6 +621,7 @@ class PeriodicGravity {
         if (mixed_) particleBindings(next);
         materializePotential();
         previous.apply(mesh_, length_, bodies_, old, next, phi_, work_, frameScale_);
+        if constexpr (Mesh::isHelmholtz) refitIsolated();
 #ifdef OCTOII_CUDA
         if constexpr (Mesh::hasTracer) {
             if (device_) {
@@ -664,7 +653,8 @@ public:
     PeriodicGravity(Mesh &mesh, double length, double constant,
         distributed::Result *traffic, std::span<dark_matter::Particle> particles, bool mixed,
         std::vector<distributed::Body> *owned = nullptr,
-        gravity::Method method = gravity::Method::multigrid, bool isolated = false)
+        gravity::Method method = gravity::Method::multigrid, bool isolated = false,
+        std::optional<PeriodicGravity *> console = std::nullopt)
       : mesh_(mesh)
       , length_(length)
       , constant_(constant)
@@ -674,19 +664,20 @@ public:
       , mixed_(mixed)
       , bodies_(particles) {
         if (isolated && (!Mesh::isHelmholtz || method != gravity::Method::multigrid))
-            throw std::invalid_argument("Isolated AMR gravity requires local Helmholtz multigrid");
+            throw std::invalid_argument("Isolated AMR gravity requires Helmholtz multigrid");
         if constexpr (Mesh::isHelmholtz) {
-            if (mixed || traffic || mesh.partitioned() || (Mesh::reacting() && length != 1))
-                throw std::invalid_argument("Helmholtz gravity requires local gas and a unit box for burning");
+            if (mixed || !particles.empty() || owned || (Mesh::reacting() && length != 1))
+                throw std::invalid_argument("Helmholtz gravity requires gas only and a unit box for burning");
         }
         if (!mixed_ && method_ == gravity::Method::treepm)
             throw std::invalid_argument("TreePM requires dark matter particles");
-        if (traffic) distributed::PeriodicPoisson::checkMethod(gravity::meshMethod(method_));
+        if (traffic && !isolated) distributed::PeriodicPoisson::checkMethod(gravity::meshMethod(method_));
         if (mesh.omega().rotating() || (mesh.scale().enabled() &&
                 (isolated || (mixed ? getOptions().run.mode != "2lpt" :
                     length != 1. || !getOptions().abel.hydro)))) {
             throw std::invalid_argument("Expanding gravity requires periodic 2LPT or unit-cube Abel gas");
         }
+        configureIsolated(console);
         if (owned) {
             batch_.emplace(*owned, length_, particles);
         }
@@ -841,6 +832,9 @@ public:
     // the next event requiring an observable host state.
     distributed::Result advanceBatch(double time, double end, int cycles, TimeStepping stepping,
         bool publishEnd = true) {
+        if constexpr (Mesh::isHelmholtz)
+            if (shared_ && cycles > 1)
+                throw std::invalid_argument("Shared James gravity requires one synchronized cycle");
         distributed::Result result{time};
         result.initialPotential = binding_;
         expansionWork_ = 0.;
@@ -851,6 +845,8 @@ public:
                 ++result.cycles;
                 result.fineSteps += mesh_.lastFineSteps();
                 result.updates += mesh_.lastCellUpdates();
+                if constexpr (Mesh::isHelmholtz)
+                    if (!shared_) accountScalar(result);
                 if constexpr (requires { mesh_.lastSourceHeat(); })
                     if (Mesh::reacting()) result.sourceHeat += mesh_.lastSourceHeat();
             }
