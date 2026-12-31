@@ -106,6 +106,7 @@ struct Result {
     Convergence final;                // Cycle counts and residuals are zero for FMM, FFT and P3M.
     Convergence screening;            // Zero unless using James screening.
     bool outsideExpansion = false;    // Mass outside the innermost evaluation sphere.
+    bool gpuScalar = false;           // Completed scalar Poisson cycles on the device.
 };
 
 // Cell-centered cloud-in-cell support. Visit all eight corners in the

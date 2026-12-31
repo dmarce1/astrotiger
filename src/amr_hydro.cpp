@@ -55,6 +55,62 @@
 
 namespace amr {
 
+#ifdef OCTOII_REACTIVE_HYDRO
+template <typename I, int D, template <typename, int> class Model>
+std::vector<std::vector<double>> HydroImpl<I, D, Model>::guardedRates(
+    Kick const &kick, double half) requires(isHelmholtz) {
+    // At each synchronized burn boundary the RK start buffer is scratch.
+    // The unsplit state for retries lives separately in rollback_.
+    detonation::Rates rates;
+    checkedPhase([&] {
+        detonation::detail::checkMixture(*this);
+        rates.resize(size());
+        if (half && kick.apply)
+            onOwners([&](size_t p) { kick.apply(p, state(p), half); });
+        onOwners([&](size_t p) {
+            auto &row = rates[p];
+            row.resize(region(p).box.volume());
+            int const scale = refinementPower(region(p).level);
+            detonation::detail::inspectPatch(*this, p, sourceScratch(p)[D][0],
+                [&](Cell c, auto const &gas, double, auto, int) {
+                    row[c.index] = gas.sound * width_ * scale;
+                });
+        });
+    });
+    // Every owner, including an idle one, has passed the kick and EOS vote.
+    // Send one pressure and one velocity vector per distinct mortar donor.
+    // Both sides test the same oriented subface without a second mask halo.
+    auto const pressure = [&](Cell c) -> double & {
+        return sourceScratch(c.patch)[D][0][c.index];
+    };
+    if (partition_)
+        partition_->template halos<distributed::HaloStencil::interfaces>(0, layout_, D + 1, 0,
+            [&](Cell c, bool, auto const &transfer) {
+                transfer(pressure(c));
+                if (owns(c.patch)) {
+                    for (int d = 0; d < D; ++d) {
+                        double v = detonation::detail::velocity(*this, c, d);
+                        transfer(v);
+                    }
+                } else {
+                    for (int d = 0; d < D; ++d)
+                        transfer(sourceScratch(c.patch)[d][0][c.index]);
+                }
+            });
+    detonation::detail::inspectFaces(*this, pressure,
+        [&](Cell c, int d) {
+            return owns(c.patch) ? detonation::detail::velocity(*this, c, d) :
+                                   sourceScratch(c.patch)[d][0][c.index];
+        },
+        [&](Cell a, Cell b, bool blocked) {
+            if (!blocked) return;
+            if (owns(a.patch)) rates[a.patch][a.index] = 0;
+            if (owns(b.patch)) rates[b.patch][b.index] = 0;
+        });
+    return rates;
+}
+#endif
+
 template <typename I, int D, template <typename, int> class Model>
 double HydroImpl<I, D, Model>::advance(
     double time, double finalTime, TimeStepping stepping, Kick const &kick) {
@@ -101,6 +157,9 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
         interfaceMass_.assign(exchange_.interfaces.size(), 0.);
         // Allocate within the first checked phase. An owner that cannot fit
         // its mixture must fail collectively before any neighbor enters a halo.
+        if constexpr (isHelmholtz && D == 3)
+            if (partition_ && diode_.enabled)
+                diode_.transfer.reserve(diode_.faces * (1 + size_t(speciesCount_)));
         if (speciesCount_ > 1) {
             if (interfaceMass_.size() > speciesMass_.max_size() / speciesCount_)
                 throw std::length_error("Invalid species interface count");
@@ -137,11 +196,11 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
     }();
     // Build each mask from a single synchronized snapshot. No owner may
     // start changing abundances while another is still reading neighbors.
-    auto const reactionRates = [&]() -> std::vector<std::vector<double>> {
+    auto const reactionRates = [&]([[maybe_unused]] double half = 0.) -> std::vector<std::vector<double>> {
 #ifdef OCTOII_REACTIVE_HYDRO
         if constexpr (isHelmholtz)
             if (fraction)
-                return detonation::crossingRates(*this);
+                return guardedRates(kick, half);
 #endif
         return {};
     };
@@ -340,6 +399,11 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
         }
     }
     auto const restore = [&] {
+        if constexpr (isHelmholtz && D == 3)
+            if (diode_.enabled) {
+                diode_.loss = {};
+                diode_.angular = 0.;
+            }
         if (saveFluxes) {
             beginMassFluxes();
         }
@@ -373,9 +437,7 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
                 // Split about the full synchronization interval. The transport
                 // subcycles share one conservative species reflux and commit.
                 checkedPhase([&] {
-                    if (fraction && kick.apply)
-                        onOwners([&](size_t p) { kick.apply(p, state(p), firstKick); });
-                    auto const field = reactionRates();
+                    auto const field = reactionRates(firstKick);
                     onOwners([&](size_t p) {
                         if (!fraction && kick.apply)
                             kick.apply(p, state(p), firstKick);

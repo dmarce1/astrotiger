@@ -604,7 +604,7 @@ void run(Options const& options) {
             options.grid.omega.rotating() || options.grid.scale.enabled() ||
             options.hydro.integrator != "rk" || options.hydro.reconstruction != "modal" ||
             options.reacting() || options.gravity.darkMatter || !options.checkpoint.restart.empty())
-            throw std::invalid_argument("Use dwd.* settings for the local Double_Det driver");
+            throw std::invalid_argument("Use dwd.* settings for the Double_Det driver");
         auto const &p = *findProblem(name);
         return p.solve({name, options.run.finalTime ? options.run.finalTime : p.finalTime,
             dwd::input.width, kHydro.order, true, 0, options.checkpoint.restart, dwd::input.checkpoint});

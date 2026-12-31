@@ -45,7 +45,7 @@
             auto const &[level, box] = mesh_.region(p);
             int const n = mesh_.baseWidth() * amr::refinementPower(level);
             double const invVolume = 1. / (double(n) * n * n);
-            auto const *means = std::begin(mesh_.state(p).getDensity()[0]);
+            auto const *means = densityModes(p)[0];
             forEach(box, [&](auto x) {
                 double const coefficient = means[box.flatten(x)] * invVolume;
                 overlaps(x, n, [&](int i, int j, int k, double volume) {

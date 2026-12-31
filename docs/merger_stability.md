@@ -64,6 +64,55 @@ per physical second. Check the actual layouts. To isolate hydro timestep
 sensitivity from changes in tagging cadence, repeat with matched physical
 tagging times. Neither pilot reaches a useful fraction of an orbit.
 
+### Local CPU comparisons
+
+The comparison driver uses the published CPU solver from `669c1982`
+with the stability changes in this branch. Use a single locality. The
+default run retains the reference drive, reactions and version 1 restart.
+Set `--dwd.comparison=true` to opt into these controls.
+
+| Driver option | Effect |
+| --- | --- |
+| `--dwd.driveKmS=0` | Disable the inspiral impulse starting at cycle zero. Keep measuring L1. |
+| `--dwd.driveKmS=50` | Halve the reference shrink rate until release. |
+| `--dwd.burning=false` | Evolve the same species with no reaction source or burn timestep constraint. |
+| `--dwd.testL1Cutoff=0.002` | Exercise a synthetic release on the regression mesh only. |
+
+The speed is a nonnegative magnitude up to 100 km/s. The default is
+100 km/s with burning on. [Pakmor et al. §§3.2–3.3](https://pure.uva.nl/ws/files/69085302/Thermonuclear_explosion_of_a_massive_hybrid_HeCO_white_dwarf.pdf#page=4)
+used 50 km/s for a different binary. Here it tests sensitivity to forcing.
+Prepare identical isotope slots, equilibrium,
+mapped cells and tracer seeds before selecting passive evolution. On
+restart select the evolution mode before validating the Helmholtz state.
+Comparison files use version 2 and record the burn mode, signed drive
+speed and release density. Keep those settings fixed on continuation.
+Zero drive has no physical switch event.
+
+The focused test expects independently built Release and Debug executables
+and the Python environment above, including the Microphysics source.
+Use a fresh directory. Keep its first-step and synthetic switch prefixes
+intact for the Debug continuations.
+
+```sh
+cases=$(mktemp -d "$TMPDIR/dwd_controls.XXXXXXXX")
+export APEX_DISABLE=1 OCTOII_CUDA=0
+python3 -B tests/check_merger_controls.py "$release/dwd_merger" "$cases"
+python3 -B tests/check_merger_controls.py "$debug/dwd_merger" "$cases" --mode debug
+python3 -B tests/check_merger_controls.py "$release/dwd_merger" "$cases" --mode separation
+python3 -B tests/check_merger_controls.py "$release/dwd_merger" "$cases" --mode mesh
+```
+
+Each case keeps its own log and output directory. A completed audit writes
+a sibling JSON file. Compare `passive` with `active` to isolate reactions,
+then `active`, `slow` and `reference` to isolate forcing. Each ends at 20 µs.
+The regression trigger was chosen between the densities measured at the
+first two endpoints of the previous pilot. Compare `before`, `at_release`
+and `after` with `uninterrupted` to test the latch and restart through 30 µs.
+Only this regression sequence uses the lower threshold. The separate
+separation case changes the SCF input from 28,800 to 30,000 km. The mesh
+case doubles the base width to 16. The Poisson width is inferred from
+the leaf count, so this last test can change both gravity and hydro.
+
 ## Isolated and mapped stars
 
 [Zingale et al. §2.1](https://arxiv.org/pdf/astro-ph/0208031#page=5) discuss
@@ -277,3 +326,62 @@ cumulative drive torque integral.
 Neither the excess angular momentum loss nor the heating disappears
 with timestep reduction on this mesh. No run reached release or impact.
 These tests establish neither orbital stability nor ignition convergence.
+
+### CPU comparison results on the 669c1982 base
+
+The private controls used GCC 15.2 with the strict Release flags above,
+one HPX worker, the 64³ equilibrium solve and two 10 µs steps. The reference
+reproduced the earlier 20 µs pilot in both profiles, CSV, tracer history
+and all checkpoint attribute and dataset values. The initial CSV fields
+other than drive state and switch time agreed exactly in the four cases
+below. All recorded zero nuclear heat.
+
+| Reactions | Drive (km/s) | Δa (cm) | Drive ΔJz (10⁴³ g cm²/s) | Max absolute Jz residual (same units) | Max tracer ΔT (MK) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Off | 0 | 35.347 | 0 | 16.323 | 35.227 |
+| On | 0 | 35.347 | 0 | 16.323 | 35.227 |
+| On | 50 | 35.347 | −1.0144 | 16.323 | 35.227 |
+| On | 100 | 35.347 | −2.0288 | 16.323 | 35.227 |
+
+The angular momentum residual also appears without forcing. With both
+sources off, tracer 11 rose from 10.000 to 45.227 MK as its density rose
+from 72.15 to 78.59 g/cm³. The source of the temperature excursion remains
+unresolved. The passive and reacting unforced runs each covered only
+2.48 × 10⁻⁷ turns. Each gave maximum relative mass and energy residuals
+of 5.44 × 10⁻¹⁶ and 2.09 × 10⁻¹⁵ after accounting for outflow.
+
+The two additional passive, unforced starts show sensitivity to mapping.
+The helium column counts the fraction of primary-side helium seed mass
+initially in helium-dominated cells.
+
+| SCF target (km) | Base / Poisson widths | Leaves | He fraction | Peak L1 density (g/cm³) | Max absolute Jz residual (10⁴³ g cm²/s) | Max tracer ΔT (MK) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 28,800 | 8 / 16 | 1,184 | 14.98% | 0.0026992 | 16.323 | 35.227 |
+| 30,000 | 8 / 16 | 1,184 | 2.28% | 318.07 | 19.680 | 44.422 |
+| 28,800 | 16 / 32 | 5,216 | 24.61% | 0.000010087 | 3.536 | 42.932 |
+
+At the wider separation the measured distance between component centers
+fell from 30,179.82 to 29,710.27 km in the **first** 10 µs. Assigned donor
+mass increased by 0.00715 solar masses with no donor tracer crossing L1.
+The partition is recomputed at each endpoint. Treat this jump as a failed
+center-tracking control and inspect the assignment before inferring motion.
+Even at 2,500 km spacing the 662 km shell is unresolved. Doubling the base
+and Poisson widths reduced the angular momentum defect, while the largest
+tracer temperature rise increased. Separate three-dimensional gravity,
+base and shell refinement tests are still required.
+
+Both unforced restarts matched their own continuous endpoints exactly.
+For the **synthetic** trigger, L1 density rose from 0.0013541 at 10 µs
+to 0.0026992 g/cm³ at 20 µs. Driving stopped at cycle 2. Cumulative drive
+ΔJz stayed at −1.0144 × 10⁴³ g cm²/s from cycle 1 through cycle 3.
+Restarting before and again at the switch reproduced the continuous 30 µs
+result. The physical threshold of 10⁴ g/cm³ was never reached. There was
+no detected tracer crossing or impact in any case. These checks leave
+the detached orbit, real switch, free transfer and impact tests open.
+
+The strict Debug build used `-O0 -g0` with ASan and UBSan on the linked
+hydro code. It advanced the saved Release first steps for both unforced
+cases and the synthetic switch through cycle 2. All three matched Release
+bit for bit in both histories, both profiles and the HDF5 data and
+metadata. Debug reused the equilibrium and first step. It did not repeat
+the fresh starts, the wider and finer cases or the entire trajectory.

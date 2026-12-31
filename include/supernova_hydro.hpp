@@ -1,4 +1,4 @@
-// Adapter for the stationary, local, reacting Helmholtz unit cube.
+// Adapter for the stationary, local Helmholtz unit cube.
 #pragma once
 
 #include <array>
@@ -18,17 +18,17 @@ inline Units hydroUnits() {
     return {o.hydro.densityUnit, o.hydro.velocityUnit, o.burn.timeUnit};
 }
 
-inline void checkMesh(Tracers const &tracers, auto const &mesh, int growth = 0) {
+inline void checkMesh(Tracers const &tracers, auto const &mesh, int growth = 0, bool burning = true) {
     auto const &o = getOptions();
     auto const u = tracers.units();
     if (mesh.dimensions != 3 || !mesh.isHelmholtz || mesh.partitioned() ||
         mesh.omega().rotating() || mesh.scale().enabled() ||
-        mesh.speciesCount() != int(nuclear::count) || !o.burn.hydro ||
+        mesh.speciesCount() != int(nuclear::count) || o.burn.hydro != burning ||
         o.burn.slot.size() != nuclear::count || !o.gravity.isolated ||
         u.density != o.hydro.densityUnit || u.velocity != o.hydro.velocityUnit ||
         growth < 0 || growth > 15 || !std::isnormal(o.burn.timeUnit * u.velocity) ||
         std::ldexp(u.seconds, growth) != o.burn.timeUnit)
-        throw std::invalid_argument("Expected local reacting 3D hydro with isolated gravity and matching units");
+        throw std::invalid_argument("Expected local 3D hydro with isolated gravity and matching units and burn mode");
 }
 
 // One tracer per selected leaf cell. Return the explicitly excluded mass in grams.
@@ -77,8 +77,8 @@ inline double seedLeaves(Tracers &tracers, auto const &mesh, double excludeThrou
 // growth counts box doublings since seeding. Keep the original file header
 // and all physical samples unchanged, including across a restart.
 inline void captureHydro(Tracers &tracers, auto const &mesh, auto const &gravity, double codeTime,
-    int growth = 0) {
-    checkMesh(tracers, mesh, growth);
+    int growth = 0, bool burning = true) {
+    checkMesh(tracers, mesh, growth, burning);
     auto const u = hydroUnits();
     int const level = mesh.maxLevel();
     int const width = mesh.baseWidth() * amr::refinementPower(level);

@@ -46,6 +46,26 @@ struct Patch {
     double fraction = 0;
 };
 
+inline constexpr int maxBurnAttempts = 32;
+
+inline double burnBound(double crossings, double fraction) {
+    return fraction * std::min(1., crossings);
+}
+
+// Trials are measured against the original conserved partial densities,
+// including any repair of roundoff in empty slots. Shorten only on failure.
+#ifdef __CUDACC__
+__host__ __device__
+#endif
+inline bool acceptBurn(double bound, double rho, double internal, double heat, double moved,
+    double &duration) {
+    double const change = std::max(std::abs(heat) / internal, 0.5 * moved / rho);
+    if (change <= bound)
+        return true;
+    duration *= std::min(0.8, 0.95 * bound / change);
+    return false;
+}
+
 // Solve the complete network for a shorter duration if necessary. A single
 // accepted solve supplies both heat and species. The callback may throw
 // to request the hydro solver's usual rollback. Composition sums to rho.
@@ -57,19 +77,17 @@ BurnResult burn(double dt, double crossings, double fraction, bool shocked, doub
         return {};
     if (scratch.size() != composition.size())
         throw std::invalid_argument("Incorrect nuclear scratch size");
-    double const bound = fraction * std::min(1., crossings);
+    double const bound = burnBound(crossings, fraction);
     std::ranges::copy(composition, scratch.begin());
     double duration = dt;
-    for (int attempt = 0; attempt < 32; ++attempt) {
+    for (int attempt = 0; attempt < maxBurnAttempts; ++attempt) {
         double const heat = solve(duration, composition);
         double moved = 0;
         for (std::size_t i = 0; i < composition.size(); ++i)
             moved += std::abs(composition[i] - scratch[i]);
-        double const change = std::max(std::abs(heat) / internal, 0.5 * moved / rho);
-        if (change <= bound)
+        if (acceptBurn(bound, rho, internal, heat, moved, duration))
             return {heat, duration};
         std::ranges::copy(scratch, composition.begin());
-        duration *= std::min(0.8, 0.95 * bound / change);
         if (!(duration > 0))
             break;
     }

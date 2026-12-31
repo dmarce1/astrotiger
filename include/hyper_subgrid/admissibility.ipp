@@ -232,16 +232,25 @@ private:
         return false;
     }
 
+#include "cuda_helmholtz.ipp"
+
     // A non-null trial requests the admissibility check in the consumer's
     // pass. Keep the recovered pressure and sound speed in this pack only.
     template <typename V, bool endpoint = false>
     static auto plasmaClosures(Subgrid *trial, Subgrid const &saved,
-        species::Field const &field, size_t i, auto &nodes, species::Field *partial) requires(kHelmholtz)
+        species::Field const &field, size_t i, auto &nodes, species::Field *partial,
+        [[maybe_unused]] double const *device = nullptr) requires(kHelmholtz)
     {
         constexpr int count = kModeCount == 1 ? 1 : kNodeVolume;
         std::array<typename State<V>::Closure, count> gas;
-        auto const plasma = plasmaNodes<V>(field, i);
-        if (!trial) {
+        auto const plasma = [&] {
+#ifdef OCTOII_NUCLEAR_CUDA
+            if constexpr (!endpoint)
+                if (device) return decltype(plasmaNodes<V>(field, i)){};
+#endif
+            return plasmaNodes<V>(field, i);
+        }();
+        if (!trial && !device) {
             for (int q = 0; q < count; ++q)
                 gas[q] = nodeState(nodes, q).close(plasma[q]);
             return gas;
@@ -250,10 +259,17 @@ private:
         using Mask = decltype(V{} > kZero);
         Mask valid(true);
         for (int q = 0; q < count; ++q) {
-            gas[q] = nodeState(nodes, q).recover(plasma[q]);
+#ifdef OCTOII_NUCLEAR_CUDA
+            if (device) {
+                auto const *in = device + field.cells * q + i;
+                gas[q] = {cell_simd::load<V>(in), cell_simd::load<V>(in + count * field.cells)};
+            } else
+#endif
+                gas[q] = nodeState(nodes, q).recover(plasma[q]);
             valid = valid && gas[q].pressure > kZero;
         }
         if (!std::experimental::all_of(valid)) {
+            if (!trial) throw std::domain_error("Inadmissible Helmholtz flux state");
             // A single bad node resets the entire cell. Both the transport
             // state and its closure must follow the same per-lane decision.
             State<V> mean;
