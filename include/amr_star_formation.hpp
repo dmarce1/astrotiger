@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <numbers>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -47,6 +48,15 @@ inline Model makeModel(Options const &opts, double gravity, double referenceDens
     if (s.feedback) {
         long double const c = cgs.c / speed;
         model.feedback = {s.ejectionFraction, s.metalYield, checked(s.thermalEfficiency * c * c)};
+        model.feedback.radius = std::min(s.feedbackDistRadius, s.feedbackDistCellStep);
+        model.feedback.cellStep = s.feedbackDistCellStep;
+        if (s.radiativeFeedback) {
+            // Enzo NormalStar luminosity integrated over the accepted step.
+            // The conserved M1 energy is (c/c_hat) E in the reduced-speed system.
+            model.feedback.lightSpeed = checked(c);
+            model.feedback.uv = checked(4 * std::numbers::pi_v<long double> * s.stellarUV *
+                c * c / opts.radiation.clightRsla);
+        }
         detail::configureMetals(model.feedback, opts.hydro.composition);
     }
     return model;
@@ -234,10 +244,10 @@ namespace detail {
 
 // Evaluate an entire accepted step from the same state. In particular, new
 // particles never shorten a later cell's free-fall time during this pass.
-template <typename Mesh>
+template <typename Mesh, typename Light = std::nullptr_t>
 bool form(Mesh &mesh, double length, double time, double dt, Model const &model,
     Population &stars, std::vector<dark_matter::Particle> &particles, auto releaseGravity,
-    auto coolingTime) {
+    auto coolingTime, Light light = nullptr) {
     bool created = false;
     if (model.efficiency) {
         auto const events = detail::select(std::as_const(mesh), length, dt, model, coolingTime,
@@ -259,7 +269,7 @@ bool form(Mesh &mesh, double length, double time, double dt, Model const &model,
     if (model.feedback.active()) {
         auto const bodies = std::span(particles).last(stars.births.size());
         for (std::size_t i = 0; i < bodies.size(); ++i)
-            returned |= detail::depositFeedback(mesh, length, time, dt, model.feedback, bodies[i], stars.births[i]);
+            returned |= detail::depositFeedback(mesh, length, time, dt, model.feedback, bodies[i], stars.births[i], light);
         if (returned && !created) releaseGravity();
     }
     return created || returned;

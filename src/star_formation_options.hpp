@@ -20,7 +20,12 @@ inline void addStarFormationOptions(auto &group, star_formation::Parameters &s, 
         ("starFormation.feedback", withDefault(s.feedback), "enable Enzo thermal feedback and mass return")
         ("starFormation.ejectionFraction", withDefault(s.ejectionFraction), "fraction of formed mass returned as gas")
         ("starFormation.metalYield", withDefault(s.metalYield), "new metal mass per unit formed primordial mass")
-        ("starFormation.thermalEfficiency", withDefault(s.thermalEfficiency), "thermal energy per unit formed rest energy");
+        ("starFormation.thermalEfficiency", withDefault(s.thermalEfficiency), "thermal energy per unit formed rest energy")
+        ("starFormation.feedbackDistRadius", withDefault(s.feedbackDistRadius), "Enzo stencil half-width in cells")
+        ("starFormation.feedbackDistCellStep", withDefault(s.feedbackDistCellStep), "maximum face steps from stencil center")
+        ("starFormation.radiativeFeedback", withDefault(s.radiativeFeedback), "emit normal-star UV into M1")
+        ("starFormation.stellarUV", withDefault(s.stellarUV), "Enzo StarEnergyToStellarUV efficiency")
+        ("starFormation.uvOpacity", withDefault(s.uvOpacity), "effective H I mass opacity in code area per mass");
 }
 
 inline void checkStarFormationOptions(Options const &opts, auto const &values, std::string const &problem) {
@@ -32,9 +37,15 @@ inline void checkStarFormationOptions(Options const &opts, auto const &values, s
     }
     if (!opts.starFormation.feedback) {
         for (auto const &key : {"starFormation.ejectionFraction", "starFormation.metalYield",
-                                "starFormation.thermalEfficiency"})
+                                "starFormation.thermalEfficiency", "starFormation.feedbackDistRadius",
+                                "starFormation.feedbackDistCellStep", "starFormation.radiativeFeedback"})
             if (values.count(key) && !values.at(key).defaulted())
                 throw std::invalid_argument(std::string(key) + " requires --starFormation.feedback=true");
+    }
+    if (!opts.starFormation.radiativeFeedback) {
+        for (auto const &key : {"starFormation.stellarUV", "starFormation.uvOpacity"})
+            if (values.count(key) && !values.at(key).defaulted())
+                throw std::invalid_argument(std::string(key) + " requires --starFormation.radiativeFeedback=true");
     }
     opts.starFormation.validate();
     if (!opts.gravity.darkMatter || opts.hydro.eos != "ideal" ||

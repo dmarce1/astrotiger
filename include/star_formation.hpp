@@ -25,6 +25,16 @@ struct Parameters {
     double metalYield = 0.02;
     double thermalEfficiency = 1.e-5;
 
+    int feedbackDistRadius = 0;
+    int feedbackDistCellStep = 0;
+    bool radiativeFeedback = false;
+    double stellarUV = 3.e-6;
+    double uvOpacity = 0;    // Effective neutral hydrogen mass opacity in code units
+
+    bool extendedFeedback() const {
+        return feedback && (feedbackDistRadius || feedbackDistCellStep || radiativeFeedback);
+    }
+
     void validate() const {
         auto const nonnegative = [](double x) { return x >= 0 && std::isfinite(x); };
         if (!(nonnegative(overdensityThreshold) && efficiency >= 0 && efficiency <= 1 &&
@@ -37,6 +47,11 @@ struct Parameters {
                 metalYield >= 0 && metalYield <= ejectionFraction &&
                 thermalEfficiency >= 0 && thermalEfficiency <= 1))
             throw std::invalid_argument("Invalid stellar ejection fraction, metal yield or thermal efficiency");
+        if (feedbackDistRadius < 0 || feedbackDistCellStep < 0 ||
+                (!feedback && (feedbackDistRadius || feedbackDistCellStep || radiativeFeedback)))
+            throw std::invalid_argument("Invalid stellar feedback stencil or disabled feedback");
+        if (radiativeFeedback && !(stellarUV > 0 && stellarUV <= 1 && nonnegative(uvOpacity)))
+            throw std::invalid_argument("Invalid stellar UV efficiency or opacity");
     }
 
     void serialize(auto &ar, unsigned) {
@@ -44,7 +59,11 @@ struct Parameters {
         if (enabled) {
             ar & useJeans & overdensityThreshold & efficiency & minimumMass & minimumTime &
                 temperatureThreshold & coolingTime & feedback;
-            if (feedback) ar & ejectionFraction & metalYield & thermalEfficiency;
+            if (feedback) {
+                ar & ejectionFraction & metalYield & thermalEfficiency & feedbackDistRadius &
+                    feedbackDistCellStep & radiativeFeedback;
+                if (radiativeFeedback) ar & stellarUV & uvOpacity;
+            }
         }
     }
 };
@@ -73,7 +92,11 @@ struct Feedback {
     std::vector<double> metallicity{};
     std::size_t poor = 0, rich = 0;
 
-    bool active() const { return ejection > 0 || heat > 0; }
+    int radius = 0, cellStep = 0;
+    double uv = 0, lightSpeed = 0;    // Integrated M1 source per formed mass, physical c in code units
+
+    bool gas() const { return ejection > 0 || heat > 0; }
+    bool active() const { return gas() || uv > 0; }
 
     double formedMass(Birth const &birth, double mass, double time, double dt) const {
         double const age = time - birth.time;

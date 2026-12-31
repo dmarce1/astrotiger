@@ -17,7 +17,7 @@ namespace amr::detail {
 
 template <bool writing, class Light>
 void transferLight(Light &light, std::vector<PatchBox<3>> const &layout, hsize_t total,
-    auto const &dataset) {
+    auto const &dataset, char const *name = "radiation_moments") {
     constexpr auto fields = distributed::ResidentLight::fields;
     constexpr auto limit = distributed::ResidentLight::maxCells;
     auto count = layout.size();
@@ -40,7 +40,7 @@ void transferLight(Light &light, std::vector<PatchBox<3>> const &layout, hsize_t
     auto const buffer = std::make_unique_for_overwrite<double[]>(capacity * fields);
     auto const &type = checkpoint::dataType<double>();
     hsize_t const dims[]{total, fields};
-    auto data = dataset("radiation_moments", type, H5::DataSpace(2, dims));
+    auto data = dataset(name, type, H5::DataSpace(2, dims));
     auto space = data.getSpace();
     if constexpr (!writing) light.beginLightRead(layout);
     hsize_t offset[]{0, 0};

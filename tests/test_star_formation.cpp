@@ -416,6 +416,109 @@ TEST_F(StarFormation, FeedbackUsesContainingLeafAndSkipsTinySources) {
     EXPECT_EQ(mesh.state(0)[3][0][0], 1.);
 }
 
+TEST(CenOstriker, EnzoStencilSizesAndNarrowShiftedPatch) {
+    auto const check = [](amr::Region<3> box, int radius, int step, int expected) {
+        std::vector<double> cells(box.volume());
+        star_formation::detail::spread(box, {6, 7, 8}, radius, step, 2.,
+            [&](auto i, double share) { cells.at(i) += share; });
+        EXPECT_EQ(std::count(cells.begin(), cells.end(), 2. / expected), expected);
+        EXPECT_EQ(std::count(cells.begin(), cells.end(), 0.), box.volume() - expected);
+    };
+    amr::Region<3> const full({6, 7, 8}, {11, 12, 13});
+    check(full, 1, 1, 7);
+    check(full, 1, 2, 19);
+    check(full, 1, 3, 27);
+    check(full, 2, 2, 25);
+    check({{6, 7, 8}, {8, 10, 13}}, 2, 6, 15);
+    check({{6, 7, 8}, {7, 8, 9}}, 1, 1, 1);
+}
+
+struct TestUV {
+    std::array<std::array<double, 4>, 64> moments{};
+    bool owns(std::size_t p) const { return p == 0; }
+    auto &state(std::size_t) { return moments; }
+};
+
+TEST_F(StarFormation, EnzoCornerGasAndNormalStarRadiation) {
+    globalOptions.hydro.composition = chemistry::Composition::parse("H,C");
+    auto &s = globalOptions.starFormation;
+    s.feedback = s.radiativeFeedback = true;
+    s.feedbackDistRadius = 2;
+    s.feedbackDistCellStep = 1;
+    globalOptions.radiation.clightRsla = 4;
+    auto const source = star_formation::makeModel(globalOptions, 1., 1., true).feedback;
+    ASSERT_EQ(source.radius, 1);
+    ASSERT_EQ(source.lightSpeed, 1.);
+    Mesh mesh(4, 0);
+    mesh.initialize([](auto) { return Mesh::State({0., 0., 0., 1., 1., 1.}); });
+    mesh.initializeSpecies(2, [](auto, auto x) { x[0] = .75; x[1] = .25; });
+    TestUV light;
+    Particle star{{.01, .01, .01}, {.5, 0., 0.}, 1. / 64};
+    ASSERT_TRUE(star_formation::detail::depositFeedback(mesh, 1., 1., 1., source,
+        star, {1., 1., .1}, &light));
+    double const formed = 1 - 2 / std::exp(1.);
+    EXPECT_DOUBLE_EQ(star.mass, (1 - .25 * formed) / 64);
+    auto const &u = mesh.state(0);
+    auto const &tracers = mesh.speciesField(0);
+    auto const &box = mesh.region(0).box;
+    for (int x = 0; x < 4; ++x) for (int y = 0; y < 4; ++y) for (int z = 0; z < 4; ++z) {
+        auto const i = box.flatten({x, y, z});
+        double const share = std::abs(x - 1) + std::abs(y - 1) + std::abs(z - 1) <= 1 ? formed / 7 : 0.;
+        double const dp = .125 * share;
+        EXPECT_DOUBLE_EQ(u[3][0][i], 1 + .25 * share);
+        EXPECT_DOUBLE_EQ(u[0][0][i], dp);
+        EXPECT_DOUBLE_EQ(u[4][0][i], 1 + 1.e-5 * share + .5 * dp * dp / (1 + .25 * share));
+        EXPECT_DOUBLE_EQ(tracers.density[tracers.cells + i], .25 + (.02 * .9 + .25 * .1) * share);
+        auto const &m = light.moments[i];
+        for (int d = 0; d < 3; ++d) EXPECT_EQ(m[d], 0.);
+        EXPECT_DOUBLE_EQ(4 * m[3], i == 0 ? 4 * std::numbers::pi * 3.e-6 * formed : 0.);
+    }
+}
+
+TEST_F(StarFormation, PhotoheatingAndEmissionBelowGasCutoff) {
+    Mesh mesh(4, 0);
+    initialize(mesh);
+    TestUV light;
+    Particle star{{.125, .125, .125}, {}, 1.e-15};
+    star_formation::Feedback source{.25, 0., 0.};
+    source.uv = .5;
+    EXPECT_FALSE(star_formation::detail::depositFeedback(mesh, 1., 1., 1., source,
+        star, {1., 1., 0.}, &light));
+    EXPECT_EQ(star.mass, 1.e-15);
+    EXPECT_DOUBLE_EQ(light.moments[0][3], 32.e-15 * (1 - 2 / std::exp(1.)));
+    light.moments[0] = {.5, 0., 0., 1.};
+    star_formation::detail::photoheat(mesh, light, std::log(2.) / 4, 2., 1.e-100);
+    EXPECT_DOUBLE_EQ(light.moments[0][0], .25);
+    EXPECT_DOUBLE_EQ(light.moments[0][3], .5);
+    double const heat = (21. - 13.6) / 21.;
+    EXPECT_DOUBLE_EQ(mesh.state(0)[4][0][0], .006 + .03125 + heat);
+    EXPECT_DOUBLE_EQ(mesh.state(0)[5][0][0], Mesh::State::entropyTracer(.006 + heat));
+}
+
+TEST_F(StarFormation, ExtendedFeedbackValidationAndRestart) {
+    auto &s = globalOptions.starFormation;
+    s.feedbackDistRadius = 1;
+    EXPECT_THROW(s.validate(), std::invalid_argument);
+    s.feedback = true;
+    s.feedbackDistCellStep = -1;
+    EXPECT_THROW(s.validate(), std::invalid_argument);
+    s.feedbackDistCellStep = 2;
+    Mesh mesh(4, 0);
+    initialize(mesh);
+    amr::writeCheckpoint(mesh, path, 0, 0., metadata());
+    amr::readCheckpoint(mesh, path, 1., metadata());
+    s.feedbackDistCellStep = 3;
+    EXPECT_THROW(amr::readCheckpoint(mesh, path, 1., metadata()), std::runtime_error);
+    s.feedbackDistRadius = s.feedbackDistCellStep = 0;
+    EXPECT_THROW(amr::readCheckpoint(mesh, path, 1., metadata()), std::runtime_error);
+    s.radiativeFeedback = true;
+    s.uvOpacity = -1;
+    EXPECT_THROW(s.validate(), std::invalid_argument);
+    s.uvOpacity = 0;
+    s.stellarUV = infinity;
+    EXPECT_THROW(s.validate(), std::invalid_argument);
+}
+
 TEST_F(StarFormation, FeedbackMetadataAndEmptyPopulation) {
     Mesh mesh(4, 0);
     initialize(mesh);
