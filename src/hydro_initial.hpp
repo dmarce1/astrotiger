@@ -38,6 +38,15 @@ inline void initializeSpecies(auto& grid) {
         grid.initializeSpecies(o.hydro.species, [&](auto const&, std::span<double> x) {
             std::ranges::copy(o.abel.initial, x.begin());
         });
+    } else if (o.starFormation.ionizationChemistry) {
+        auto const &s = o.starFormation;
+        grid.initializeSpecies(o.hydro.species, [&](auto const&, std::span<double> x) {
+            std::ranges::fill(x, 0.);
+            double const hydrogen = 1 - s.heliumFraction;
+            x[0] = hydrogen * (1 - s.initialIonizedFraction);
+            x[1] = hydrogen * s.initialIonizedFraction;
+            if (s.heliumFraction) x[2] = s.heliumFraction;
+        });
     } else if (o.hydro.species && !o.hydro.localPlasma()) {
         grid.initializeSpecies(o.hydro.species);
     }

@@ -54,6 +54,13 @@ inline Model makeModel(Options const &opts, double gravity, double referenceDens
             // Enzo NormalStar luminosity integrated over the accepted step.
             // The conserved M1 energy is (c/c_hat) E in the reduced-speed system.
             model.feedback.lightSpeed = checked(c);
+            if (s.ionizationChemistry) {
+                long double const atom = chemistry::Particle::parse("H").mass() * cgs.amu;
+                long double const density = gravity / (cgs.g * seconds * seconds);
+                model.feedback.hydrogenNumber = checked(density / atom);
+                model.feedback.seconds = checked(seconds);
+                model.feedback.electronVolt = checked(1.602176634e-12L / (atom * speed * speed));
+            }
             model.feedback.uv = checked(4 * std::numbers::pi_v<long double> * s.stellarUV *
                 c * c / opts.radiation.clightRsla);
         }

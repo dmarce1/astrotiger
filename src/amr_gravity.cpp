@@ -260,6 +260,11 @@ namespace {
             model = star_formation::makeModel(opts, problem.constant, stars.referenceDensity, problem.cosmology);
         }
         if (run.output && !session) snapshot(!run.restart.empty());
+        // Only a restart can have pre-existing UV momentum. The fresh
+        // background and the normal-star emission are both isotropic.
+        std::array<double, 5> initialUV{};
+        if (formation.radiationPressure && !run.restart.empty())
+            uv->addTotals(initialUV, opts.radiation.clightRsla, model->feedback.lightSpeed);
         auto const accumulate = [&report](amr::distributed::Result const &result) {
             if (!report.poissonWidth) {
                 report.initialPotential = result.initialPotential;
@@ -302,8 +307,7 @@ namespace {
                             *model, stars, particles, [&] { gravity.reset(); },
                             [cooling](auto, auto) { return cooling; }, moments))
                         gravity.emplace(mesh, problem.length, problem.constant, particles, method);
-                    if (uv && !stars.births.empty())
-                        stellar::advanceUV(mesh, problem.length, dt, model->feedback.lightSpeed);
+                    if (uv) stellar::advanceUV(mesh, problem.length, dt, model->feedback, !stars.births.empty());
                 }
             }
             if (opts.abel.hydro)
@@ -365,10 +369,13 @@ namespace {
         if (!model && initialDM.mass != finalDM.mass) {
             throw std::runtime_error("Dark matter mass changed during AMR evolution");
         }
+        std::array<double, 5> finalUV{};
+        if (uv) uv->addTotals(finalUV, opts.radiation.clightRsla, model->feedback.lightSpeed);
         double const startingEnergy = initial[4] + initialDM.kinetic / volume + startScale * report.initialPotential;
         double const energy = final[4] + finalDM.kinetic / volume + end.a * report.finalPotential;
         for (int f = 0; f < 4; ++f) {
-            double const change = final[f] - initial[f] +
+            double const radiation = formation.radiationPressure && f < 3 ? finalUV[f] - initialUV[f] : 0.;
+            double const change = final[f] - initial[f] + radiation +
                 (f < 3 ? (finalDM.momentum[f] - initialDM.momentum[f]) / volume :
                     double((finalDM.mass - initialDM.mass) / volume));
             if (!(std::abs(change) <= 1.e-9 * std::max(1., std::abs(initial[f])))) {
@@ -406,11 +413,9 @@ namespace {
                     "total_energy_change=%.9g\n",
             step, final[3], final[4], end.a * report.finalPotential, energy - startingEnergy);
         if (uv) {
-            std::array<double, 5> sum{};
             double const ratio = opts.radiation.clightRsla;
-            uv->addTotals(sum, ratio, model->feedback.lightSpeed);
             double const background = ratio * amr::distributed::darkEnergyFloor;
-            std::printf("stellar_uv_energy=%.17g\n", volume * std::max(0., sum[4] - background));
+            std::printf("stellar_uv_energy=%.17g\n", volume * std::max(0., finalUV[4] - background));
         }
         if (opts.abel.hydro) {
             std::printf("abel_heat=%.17g gravity_constant=%.17g energy_balance_error=%.17g\n",

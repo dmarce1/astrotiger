@@ -989,7 +989,10 @@ run for Cen–Ostriker star creation on one or more HPX localities. Add
 and tracked metals to each star's host cell. For a seven-cell stencil,
 set `--starFormation.feedbackDistRadius=1 --starFormation.feedbackDistCellStep=1`.
 Use `--starFormation.radiativeFeedback=true` for 21 eV stellar emission
-with M1 transport and optional photoheating. The [formation and feedback
+with M1 transport. Add `--starFormation.ionizationChemistry=true` for
+live hydrogen ionization, recombination and cooling. Enable
+`--starFormation.radiationPressure=true` to transfer absorbed photon
+momentum to the gas. The [formation and feedback
 guide](docs/star_formation.md) covers the criteria, units, metal tracers
 and joint restart.
 

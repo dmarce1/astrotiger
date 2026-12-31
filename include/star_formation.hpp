@@ -31,6 +31,13 @@ struct Parameters {
     double stellarUV = 3.e-6;
     double uvOpacity = 0;    // Effective neutral hydrogen mass opacity in code units
 
+    bool ionizationChemistry = false;
+    bool radiationPressure = false;
+    double initialIonizedFraction = 0;
+    double heliumFraction = 0;
+
+    bool interacts() const { return ionizationChemistry || radiationPressure; }
+
     bool extendedFeedback() const {
         return feedback && (feedbackDistRadius || feedbackDistCellStep || radiativeFeedback);
     }
@@ -52,6 +59,11 @@ struct Parameters {
             throw std::invalid_argument("Invalid stellar feedback stencil or disabled feedback");
         if (radiativeFeedback && !(stellarUV > 0 && stellarUV <= 1 && nonnegative(uvOpacity)))
             throw std::invalid_argument("Invalid stellar UV efficiency or opacity");
+        if (interacts() && (!radiativeFeedback || (ionizationChemistry ? uvOpacity != 0 : uvOpacity <= 0)))
+            throw std::invalid_argument("Stellar interactions require radiation and either live H or fixed opacity");
+        if (ionizationChemistry && !(initialIonizedFraction >= 0 && initialIonizedFraction <= 1 &&
+                heliumFraction >= 0 && heliumFraction < 1))
+            throw std::invalid_argument("Invalid initial stellar ionization or helium mass fraction");
     }
 
     void serialize(auto &ar, unsigned) {
@@ -62,7 +74,10 @@ struct Parameters {
             if (feedback) {
                 ar & ejectionFraction & metalYield & thermalEfficiency & feedbackDistRadius &
                     feedbackDistCellStep & radiativeFeedback;
-                if (radiativeFeedback) ar & stellarUV & uvOpacity;
+                if (radiativeFeedback) {
+                    ar & stellarUV & uvOpacity & ionizationChemistry & radiationPressure;
+                    if (ionizationChemistry) ar & initialIonizedFraction & heliumFraction;
+                }
             }
         }
     }
@@ -94,6 +109,10 @@ struct Feedback {
 
     int radius = 0, cellStep = 0;
     double uv = 0, lightSpeed = 0;    // Integrated M1 source per formed mass, physical c in code units
+
+    // One code density of pure H in cm^-3, one time in seconds,
+    // and one eV per H nucleus in code specific energy.
+    double hydrogenNumber = 0, seconds = 0, electronVolt = 0;
 
     bool gas() const { return ejection > 0 || heat > 0; }
     bool active() const { return gas() || uv > 0; }
