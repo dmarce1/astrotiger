@@ -472,9 +472,10 @@ fallback.
 
 The limiter tries this only for unmagnetized hybrid matter with an
 atmosphere, after ordinary contraction and energy redistribution fail.
-At least one unrecoverable node must have $D/V$ above the table maximum.
-A recoverable flow can exceed this density threshold at a large
-Lorentz factor and does not trigger the fallback.
+In the original step-746 fix, at least one unrecoverable node had to
+have $D/V$ above the table maximum. A recoverable flow can exceed this
+density threshold at a large Lorentz factor without needing a correction.
+The last fallback no longer needs this density gate (see step 1226 below).
 
 At step 772 the volume-weighted center also failed. At fixed $D/V$
 and $S_i/V$, the local inverse metric still determines the kinetic
@@ -586,6 +587,105 @@ below $1.6\times10^{-13}$ in both cases. Both smaller-box runs then
 failed the BSk24 momentum or energy check. The metric filter does
 not resolve this separate fluid failure. Neither comparison establishes
 long-term stability.
+
+### A momentum-cone failure within the EOS table
+
+The continuation of the four-level frozen-shift binary failed at step
+1226. Replaying the original executable on 24 cores from the saved
+frame 96 reproduced the remap history and ten sheet files through
+frame 101 (step 1200), and reserialized the frame-101 checkpoint
+byte for byte. The separately instrumented replay reproduced the time,
+timestep, and failure at 17 digits. A focused replay from the state
+before step 1224 reproduced the fatal element and confirmed the update
+ordering. All raw states and traces remain on the test host.
+
+The predictor input was recoverable, but a Picard slice failed recovery.
+The constant-in-time fallback predictor was recoverable. This fallback
+selects the first-order HLL Lobatto subcell volume operator, rather than
+the unlimited DG volume derivative. The failing node first became
+inadmissible during that volume corrector, before the exterior faces,
+and remained inadmissible after faces and algebraic projection. The Bernstein metric filter did not trigger. The exception
+was raised later in the atmosphere pass. The metric remained positive
+definite; independent extended-precision Cholesky evaluation agreed with
+the production calculation of the violated momentum bound.
+
+For densitized unmagnetized Valencia variables $U=(S_i,D,\tau)$ the
+necessary condition on the conserved state is
+
+$$
+D>0,\qquad \tau>0,\qquad
+S_i\gamma^{ij}S_j \leq \tau(2D+\tau).
+$$
+
+See [Wu (2017), Eq. 14](https://arxiv.org/abs/1610.06274). With a
+positive definite metric, Cholesky factorization of its inverse norm
+maps this cone to a common Euclidean cone; the map depends on the
+metric at each node. [Cao, Peng and Wu (2024), Eqs. 17–19 and
+Sec. 3.3](https://arxiv.org/abs/2410.05000) use this idea to construct
+physical-constraint-preserving GRHD DG schemes. Their cell-average
+stability proof is not a proof for coupled ADER-DG3 with BSk24.
+The necessary momentum condition also does not guarantee strict
+recovery on the cold curve or within the tabulated EOS domain.
+
+In the failing element, all $D/V$ were below the table maximum, all
+nodes had $D$ above the atmosphere cutoff and positive $\tau$, yet the
+coordinate mean and proper-volume center both failed recovery in a
+nodal metric. The original nodal cold-energy deficit exceeded the
+available surplus. Redistributing momentum through either common
+center reduced the total cold-energy requirement enough to balance
+its energy conservatively. Using the actual production quadrature
+weights, the energy-balanced proper-volume center and ensuing
+contraction passed strict recovery and unchanged-atmosphere checks
+at every node, preserving all five weighted integrals to roundoff.
+The original `rescaleTable` fallback did not reach this calculation:
+it was gated on an unrecoverable node above the table maximum.
+
+The `rescaleVolume` fallback removes only that density gate. It uses
+the same proper-volume center $C_i$ as for steps 746 and 772. At fixed
+$D_i,S_{i,j}$ of that center, let $T_i$ be the minimum cold-energy
+solution and define the weighted deficit and surplus
+
+$$
+A=\sum_i w_i\max(T_i-C_{i,\tau},0),\qquad
+B=\sum_i w_i\max(C_{i,\tau}-T_i,0).
+$$
+
+When the direct contraction fails, the existing `balanceEnergy`
+requires $0<A\le B$ and distributes exactly $A$ from donors. Deficient
+nodes receive $T_i-C_{i,\tau}$ and donors contribute the fraction $A/B$
+of their surplus. Thus $\sum_i w_i(C'_{i,\tau}-C_{i,\tau})=0$. The
+other components of the center do not change. Contraction toward the
+balanced center $C'_i$ preserves $\sum_i w_i U_i$ for all five fields,
+with the same factor at every node. Strict EOS recovery and no change
+under the atmosphere operation are required at each candidate node.
+A failed center or inadequate surplus still rejects the fallback. No
+metric, EOS recovery tolerance, atmosphere threshold, predictor,
+face flux, AMR transfer, or timestep is changed. The correction is not
+attempted on already admissible elements.
+
+The `momentumLimit` regression in `check_relativistic_bsk24` tests a
+positive definite varying metric and a cone violation with all $D/V$
+inside the table. It checks that original-node energy redistribution
+is impossible, that the coordinate mean fails, and that the repaired
+state is strictly recoverable with all five integrals preserved and
+no atmosphere adjustment. Insufficient integrated energy must still
+be rejected, and already valid states must be unchanged. The regression
+failed with the original limiter in a Release build, with the same
+momentum/energy exception as the production run. Both corrected GCC 15
+Release and ASan/UBSan Debug focused tests passed on the development host.
+
+The GCC 13 Release checkpoint replay from the state before step 1224
+on all 24 physical cores reproduced the original whole states through
+step 1225 byte for byte. The corrected run accepted step 1226 and
+completed frame 102 at step 1227, passing the finite, mass-budget and
+coverage checks. The minimum lapse was already below 0.1. **The next
+failure was the same momentum/energy exception at step 1238, before
+frame 103.** The correction establishes a conservative local remedy
+for the identified step-1226 limiter gap, not a stable merger trajectory.
+Further diagnosis of the volume update, conditioning and constraints
+and matched-time replay (including an earlier checkpoint if necessary)
+is required before production resumption. The original failure and both
+replays remain preserved on the test host.
 
 ### Local CPU predictors
 
