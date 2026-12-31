@@ -365,6 +365,95 @@ void atmosphere() {
     }
 }
 
+// The quadratic through (16, 1, 1) is negative at the last quarter,
+// even though all three nodal metrics are positive and have determinant 1.
+void metricNet() {
+    using Element = std::array<valencia::State, 27>;
+    auto smooth = [](double x) {
+        auto u = cold(0, 1.e-5);
+        u.geometry[fo::metric(0, 0)] = x;
+        u.geometry[fo::metric(1, 1)] = 1 / x;
+        return u;
+    };
+    auto unchanged = [](Element const &a, Element const &b) {
+        for (int i = 0; i < 27; ++i)
+            require(a[i].geometry == b[i].geometry && a[i].fluid == b[i].fluid, "spurious filter");
+    };
+    Element e;
+    for (int i = 0; i < 27; ++i) e[i] = smooth(1 + .01 * i);
+    auto const resolved = e;
+    require(resolvedMetric(e) && !limitMetric(e), "smooth net flagged");
+    unchanged(e, resolved);
+    for (int stride : {1, 3, 9}) {
+        for (int i = 0; i < 27; ++i) {
+            e[i] = smooth(i / stride % 3 ? 1. : 16.);
+            e[i].geometry[fo::theta] = i;
+            e[i].geometry[fo::at(1, 1)] = .01 * i;
+            e[i].geometry[fo::D(2, 0, 0)] = -.003 * i;
+            fo::project(e[i].geometry);
+        }
+        auto const before = e;
+        require(!resolvedMetric(e) && limitMetric(e), "missed an indefinite control");
+        require(resolvedMetric(e), "unresolved filtered example");
+        double sum = 0;
+        for (int i = 0; i < 27; ++i) {
+            auto const &g = e[i].geometry;
+            auto const h = fo::Metric(g);
+            require(std::abs(h.det - 1) < 2.e-14, "metric determinant");
+            for (int f : {fo::at(0, 0), fo::D(0, 0, 0), fo::D(1, 0, 0), fo::D(2, 0, 0)})
+                require(std::abs(h.trace(g, f)) < 2.e-14, "geometry trace");
+            require(e[i].fluid == before[i].fluid && valencia::admissible(g, e[i].fluid, eos),
+                "changed or invalid fluid after metric filtering");
+            int const w = (i % 3 == 1 ? 4 : 1) * (i / 3 % 3 == 1 ? 4 : 1) * (i / 9 == 1 ? 4 : 1);
+            sum += w * (g[fo::theta] - before[i].geometry[fo::theta]);
+        }
+        require(sum == 0, "lost geometry mean");
+    }
+    e[13].geometry[fo::metric(0, 0)] = -1;
+    auto const invalid = e;
+    try {
+        limitMetric(e);
+        throw std::runtime_error("accepted an invalid nodal metric");
+    } catch (std::domain_error const &) {
+        unchanged(e, invalid);
+    }
+}
+
+// A single, short update of a spatially unresolved but nodally valid
+// metric. The fixed-metric path must never modify the inputs.
+void metricUpdate() {
+    auto p = parameters();
+    p.gravity.harmonic = false;
+    auto make = [](auto const &x) {
+        auto s = cold(0, 1.e-5);
+        if (x[0] == 0) {
+            s.geometry[fo::metric(0, 0)] = 16.;
+            s.geometry[fo::metric(1, 1)] = 1. / 16;
+        }
+        return s;
+    };
+    for (bool fixed : {false, true}) {
+        p.fixedMetric = fixed;
+        Grid<3, valencia::Coupled, 3> grid({4, 1, 2, 4., true, false, true}, p);
+        grid.initialize(make, [](auto x, auto const &, int) { return int(x[0] < 2); });
+        auto const initial = integrals(grid);
+        grid.stepLocal(1.e-6, 1);
+        require(grid.updates() == grid.cells(), "incomplete geometry sweep");
+        auto const after = integrals(grid);
+        require(std::abs(after[valencia::mass] - initial[valencia::mass] - grid.floorMass()
+            + grid.outwardMass()) < 1.e-15, "geometry filter baryon budget");
+        int count = 0;
+        grid.visit([&](auto const &x, auto const &u, double, int) {
+            if (fixed) require(u.geometry == make(x).geometry, "changed fixed metric");
+            if (x[0] == 0) {
+                ++count;
+                if (!fixed) require(u.geometry[0] < 8., "unresolved metric unchanged");
+            }
+        });
+        require(count > 0, "missing outer nodes");
+    }
+}
+
 template <int N>
 void openBoundary() {
     auto p = parameters();
@@ -398,6 +487,8 @@ int main() try {
     restriction<1>();
     restriction<3>();
     atmosphere();
+    metricNet();
+    metricUpdate();
     openBoundary<1>();
     openBoundary<3>();
     std::puts("BSk24 cold restriction, atmosphere, ADER-DG and boundary budgets passed");

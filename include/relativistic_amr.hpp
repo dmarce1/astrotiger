@@ -16,6 +16,7 @@
 
 #include "amr_distribution.hpp"
 #include "relativistic_faces.hpp"
+#include "relativistic_metric.hpp"
 #include "relativistic_predictors.hpp"
 
 namespace amr::relativistic {
@@ -770,6 +771,10 @@ private:
                             if (!params_.limiter && !valencia::admissible(u.geometry, u.fluid, params_.eos()))
                                 throw std::domain_error("Inadmissible unlimited DG state");
                         }
+                    }
+                    if constexpr (N == 3 && D == 3 && std::is_same_v<Model, valencia::Coupled>) {
+                        if (params_.limiter && params_.hybrid && !params_.fixedMetric && !equilibrium_ &&
+                            params_.gravity.frozenShift) limitMetric(e);
                     }
                 }
             }
