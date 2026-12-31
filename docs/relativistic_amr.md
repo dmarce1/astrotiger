@@ -509,7 +509,83 @@ passed.
 
 Both restarts stopped at step 776 when the FO-CCZ4 spatial metric
 failed its positive definiteness check. Frame 69 was the last completed
-output. This separate spacetime failure remains unresolved.
+output with that version.
+
+### A metric check between the DG nodes
+
+The failure at step 776 occurred during algebraic projection of the
+completed DG update, before regridding. At step 775 the affected element
+still had positive definite metrics at every node. Its quadratic metric
+polynomial could no longer be certified positive between the nodes.
+The predictor fell back to a constant state in time. With zero shift,
+no determinant relaxation and HLLEM faces, this leaves the conformal
+metric with the explicit update
+$\tilde{\gamma}^{n+1}=\tilde{\gamma}^n-2\Delta t\,\alpha\,\tilde A_{\rm TF}$.
+The wave speed bound alone does not ensure that this matrix stays
+positive definite. Two half steps crossed that interval but failed
+at the following step.
+
+For limited three-dimensional DG3 evolution with the hybrid Valencia
+fluid and frozen shift, the solver checks the metric **after successful
+nodal projection and before fluid limiting**. Fixed metrics, balanced
+equilibria and magnetic models bypass this filter. The quadratic
+Bernstein control matrices along each axis are
+
+$$
+L,\qquad 2M-\tfrac12(L+R),\qquad R,
+$$
+
+where $L,M,R$ are the Lobatto values along that line. The tensor-product
+basis functions are nonnegative and sum to one. If all 27 control
+matrices are positive definite, so is every interpolated metric.
+A failed certificate flags possible underresolution. The interpolant
+may still be positive definite.
+
+Only a flagged element gets a tensor-product filter on its 58 spacetime
+fields. In each direction the new controls are
+$(L+M)/2,M,(M+R)/2$. Sampling them at the original nodes gives
+
+$$
+L'=(L+M)/2,\qquad M'=(L+6M+R)/8,\qquad R'=(M+R)/2 .
+$$
+
+These convex averages preserve the Lobatto sum $L+4M+R$ before
+algebraic projection. The solver then enforces the determinant and
+trace constraints again. A single pass does not guarantee a positive
+Bernstein net after the nonlinear projection. The filter leaves the
+five densitized fluid fields untouched. The usual recovery and
+atmosphere checks follow. Invalid nodal metrics still raise an error.
+
+[Hébert et al., §IV.D](https://arxiv.org/pdf/1804.02003#page=8) filter
+high modes after complete DG steps in neutron star evolution.
+[Džanić](https://doi.org/10.1016/j.jcp.2024.113010) treats bounds over
+the whole DG polynomial. The matrix test and the averaging rule above
+are specific to this implementation.
+
+With this filter, the 24-core frozen-shift replay from frame 64 passed
+step 776 and completed frame 76. At frame 69 the Hamiltonian, momentum
+and first-order reduction residuals were each no larger than in the
+unfiltered run. The mass and remapping checks passed. A restart from
+frame 72 reproduced both sheets and the diagnostic rows for frames
+73–76 and the full frame-76 checkpoint byte for byte.
+
+A separate comparison used the smaller box (width 8, one refinement
+level, length 48, CTT half-width 24) with frozen shift, CFL 0.55 and
+regridding every four steps. The recorded diagnostics were identical
+through step 672. At step 719, both meshes had made 16 changes and
+had 2,080 active elements. The central-box RMS residuals at that time are
+shown below.
+
+| Treatment | Hamiltonian | Momentum | Reduction |
+| --- | ---: | ---: | ---: |
+| Unfiltered | 0.0118021 | 0.00436373 | 0.0588218 |
+| Filtered | 0.00901689 | 0.00222462 | 0.0457356 |
+
+The absolute baryon residual after floor and outflow accounting was
+below $1.6\times10^{-13}$ in both cases. Both smaller-box runs then
+failed the BSk24 momentum or energy check. The metric filter does
+not resolve this separate fluid failure. Neither comparison establishes
+long-term stability.
 
 ### Local CPU predictors
 
