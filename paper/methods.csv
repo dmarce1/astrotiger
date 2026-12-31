@@ -567,13 +567,73 @@ Wave projection,"Taper, discrete impedance and propagation phase",21.9,93,https:
 Control packets,Explicit restriction to a local patch,21.9,93,https://github.com/dmarce1/octoII/blob/338f224c89ff66b903c7e8c52a1eb359ab11b82e/src/coherent_radio_spectrum.cpp#L122-L139
 Radio checks,Carrier and uniform screening tests,21.9,93,https://github.com/dmarce1/octoII/blob/338f224c89ff66b903c7e8c52a1eb359ab11b82e/tests/coherent_radio/check.cpp#L81-L132
 Radio comparisons,"Layer, sampling, refinement and width controls",21.9,93,https://github.com/dmarce1/octoII/blob/338f224c89ff66b903c7e8c52a1eb359ab11b82e/docs/coherent_radio.md#L146-L196
-Ignition search,"Finite centers, inclusive consumption and sparse seeds",21.10,93,https://github.com/dmarce1/octoII/blob/338f224c89ff66b903c7e8c52a1eb359ab11b82e/tools/supernova/double_det.py#L28-L68
-Threshold tests,Exact one-fifth depletion and missing fuels,21.10,93,https://github.com/dmarce1/octoII/blob/338f224c89ff66b903c7e8c52a1eb359ab11b82e/tests/check_supernova_double_det.py#L43-L92
-Nuclear replay,Signed integer ages and promoted input samples,21.10,93,https://github.com/dmarce1/octoII/blob/338f224c89ff66b903c7e8c52a1eb359ab11b82e/tools/supernova/network.py#L193-L225
-Dense replay,Shared knot conversion before differencing,21.10,93,https://github.com/dmarce1/octoII/blob/338f224c89ff66b903c7e8c52a1eb359ab11b82e/tools/supernova/dense.py#L254-L282
-Ejecta,Mass and age conversions for energy sums,21.10,93,https://github.com/dmarce1/octoII/blob/338f224c89ff66b903c7e8c52a1eb359ab11b82e/tools/supernova/ejecta.py#L108-L149
-Box growth,Promotion of the explosion time,21.10,93,https://github.com/dmarce1/octoII/blob/338f224c89ff66b903c7e8c52a1eb359ab11b82e/tools/supernova/expansion.py#L65-L88
-Thermal packets,Global identifiers after the final legal reservation,21.10,93,https://github.com/dmarce1/octoII/blob/338f224c89ff66b903c7e8c52a1eb359ab11b82e/src/mcfld/packet_owners.hpp#L68-L76
-Packet checks,Overflow veto and cold restart at the ID limit,21.10,93,https://github.com/dmarce1/octoII/blob/338f224c89ff66b903c7e8c52a1eb359ab11b82e/tests/check_mcfld_packet_owners_thermal.ipp#L217-L319
-FLD startup,Explicit hints for distributed execution,21.10,93,https://github.com/dmarce1/octoII/blob/338f224c89ff66b903c7e8c52a1eb359ab11b82e/src/fld_startup.hpp#L12-L62
-FLD startup,One visible device and optional context creation,21.10,93,https://github.com/dmarce1/octoII/blob/338f224c89ff66b903c7e8c52a1eb359ab11b82e/src/fld_startup.cu#L5-L17
+Ignition search,"Finite centers, inclusive consumption and sparse seeds",21.10,94,https://github.com/dmarce1/octoII/blob/338f224c89ff66b903c7e8c52a1eb359ab11b82e/tools/supernova/double_det.py#L28-L68
+Threshold tests,Exact one-fifth depletion and missing fuels,21.10,94,https://github.com/dmarce1/octoII/blob/338f224c89ff66b903c7e8c52a1eb359ab11b82e/tests/check_supernova_double_det.py#L43-L92
+Nuclear replay,Signed integer ages and promoted input samples,21.10,94,https://github.com/dmarce1/octoII/blob/338f224c89ff66b903c7e8c52a1eb359ab11b82e/tools/supernova/network.py#L193-L225
+Dense replay,Shared knot conversion before differencing,21.10,94,https://github.com/dmarce1/octoII/blob/338f224c89ff66b903c7e8c52a1eb359ab11b82e/tools/supernova/dense.py#L254-L282
+Ejecta,Mass and age conversions for energy sums,21.10,94,https://github.com/dmarce1/octoII/blob/338f224c89ff66b903c7e8c52a1eb359ab11b82e/tools/supernova/ejecta.py#L108-L149
+Box growth,Promotion of the explosion time,21.10,94,https://github.com/dmarce1/octoII/blob/338f224c89ff66b903c7e8c52a1eb359ab11b82e/tools/supernova/expansion.py#L65-L88
+Thermal packets,Global identifiers after the final legal reservation,21.10,94,https://github.com/dmarce1/octoII/blob/338f224c89ff66b903c7e8c52a1eb359ab11b82e/src/mcfld/packet_owners.hpp#L68-L76
+Packet checks,Overflow veto and cold restart at the ID limit,21.10,94,https://github.com/dmarce1/octoII/blob/338f224c89ff66b903c7e8c52a1eb359ab11b82e/tests/check_mcfld_packet_owners_thermal.ipp#L217-L319
+FLD startup,Explicit hints for distributed execution,21.10,94,https://github.com/dmarce1/octoII/blob/338f224c89ff66b903c7e8c52a1eb359ab11b82e/src/fld_startup.hpp#L12-L62
+FLD startup,One visible device and optional context creation,21.10,94,https://github.com/dmarce1/octoII/blob/338f224c89ff66b903c7e8c52a1eb359ab11b82e/src/fld_startup.cu#L5-L17
+Stellar UV,Photoionization and pressure options,21.11,94,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/include/star_formation.hpp#L20-L78
+Atomic rates,"Cross section, ionization and cooling",21.11,94,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/include/stellar_hydrogen.hpp#L15-L49
+Hydrogen balance,Attenuation and ion count at fixed temperature,21.11,94,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/include/stellar_hydrogen.hpp#L55-L88
+Thermal balance,Bracketed temperature and species update,21.11,94,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/include/stellar_hydrogen.hpp#L95-L145
+Hydrogen transport,Transfer of donor modes and mean energy,21.11,94,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/include/stellar_hydrogen.hpp#L147-L215
+Radiation force,Momentum density and kinetic work,21.11,94,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/include/amr_stellar_feedback.hpp#L160-L202
+Subcycling,Reaction before the first stars and after light transport,21.11,94,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/src/amr_stellar_light.hpp#L10-L39
+Stellar restarts,Version 17 and initial chemistry metadata,21.11,94,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/include/amr_particle_io.hpp#L68-L131
+Source tests,"Strong absorption, cooling and modal transfer",21.11,94,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/tests/test_star_formation.cpp#L503-L594
+Stellar owners,Restart directions and pressure control,21.11,94,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/tests/check_distributed_stars.py#L225-L247
+Distributed burning,Owner payload and synchronized interval,21.12,95,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/src/dwd_distributed.cpp#L58-L85
+Distributed burning,Subcycled owner update and outgoing data,21.12,95,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/src/dwd_distributed.cpp#L109-L175
+Binary gravity,Gravity restoration and centroid correction,21.12,95,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/src/dwd_distributed.cpp#L217-L255
+Isolated potential,"Density modes, field distribution and accounting",21.12,95,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/include/amr_gravity_isolated.inc#L88-L186
+Shock sensor,Pressure and velocity across patch interfaces,21.12,95,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/src/amr_hydro.cpp#L62-L111
+Reaction limit,Common duration bound on CPU and GPU,21.12,95,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/include/detonation.hpp#L51-L88
+Burn batching,Packing of unmasked quadrature nodes,21.12,95,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/include/nuclear_dg.hpp#L48-L143
+CUDA sources,Composition restoration and heat rejection,21.12,95,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/src/nuclear/gpu.cu#L113-L175
+Helmholtz closure,RK volume nodes and mean ion data,21.12,95,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/include/hyper_subgrid/cuda_helmholtz.ipp#L1-L32
+GPU gravity,Division of work in the James solve,21.12,95,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/docs/distributed_reactive_gpu.md#L36-L72
+Reactive tests,Owner comparisons and retries,21.12,95,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/tests/check_dwd_distributed.py#L74-L164
+Local GPU launch,Per-locality CPU affinity and device order,21.12,95,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/launch_octoii.py#L156-L215
+Launch tests,Disjoint masks and invalid assignments,21.12,95,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/tests/test_cuda_localities.py#L157-L222
+Cold restart,Historical one-card timing and memory results,21.12,95,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/docs/merger_scaling.md#L20-L70
+Paired estimates,Historical round matching and medians,21.12,95,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/benchmark/merger_scaling/history.py#L19-L52
+Scaling measurements,Accepted work and elapsed time,21.12,95,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/benchmark/merger_scaling/measure.py#L141-L158
+Restart parity,Matched untimed intervals and fields,21.12,95,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/benchmark/merger_scaling/parity.py#L17-L65
+Ownership diagnostics,Tracer motion and supplied front tracks,21.12,95,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/benchmark/merger_scaling/crossings.py#L38-L70
+Capacity,Storage budgets and retained evidence,21.12,95,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/benchmark/merger_scaling/capacity.py#L16-L77
+Cost range,Update rates and independent size check,21.12,95,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/benchmark/merger_scaling/capacity.py#L88-L123
+Binary dynamics,Adjustable orbital driving and permanent release,21.13,96,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/src/dwd_orbit.cpp#L187-L259
+Source controls,Burn and orbital drive switches,21.13,96,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/src/dwd_merger.cpp#L490-L566
+Driving comparisons,Drift without forcing and resolution sensitivity,21.13,96,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/docs/merger_stability.md#L330-L368
+Driving tests,Synthetic cutoff and restart,21.13,96,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/tests/check_merger_controls.py#L108-L145
+Unforced binaries,Historical reanalysis of two short controls,21.13,96,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/docs/supernova_validation.md#L48-L87
+Probe sequence,Relative speeds and helium travel,21.13,96,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/tools/supernova/validation/events.py#L9-L33
+Ordered events,"Entry, impact, focus and outgoing front",21.13,96,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/tools/supernova/validation/events.py#L54-L115
+Convergence,Independent mesh and timestep changes,21.13,96,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/tools/supernova/validation/events.py#L118-L174
+Synthetic controls,"Detection, missing events and sensitivity",21.13,96,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/tests/test_supernova_validation.py#L90-L161
+Aperture comparison,"Phase, composition and mass requirements",21.14,96,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/tools/supernova/validation/late.py#L17-L41
+Trajectory checks,Sample coverage and clock validation,21.14,96,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/tools/supernova/validation/late.py#L44-L75
+Isotope replay,Temperature scaling and carbon substitution,21.14,96,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/tools/supernova/network.py#L135-L171
+Tracer precision,"Sample times, density and temperature",21.14,96,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/tools/supernova/network.py#L204-L216
+Tracer remap,Binding ambiguity and dilution arithmetic,21.14,96,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/tools/supernova/ejecta.py#L139-L174
+Cobalt line,Chord normalization and uniform emission,21.14,96,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/tools/supernova/transport.py#L97-L133
+Cobalt line,Energy offsets and clipped transmission,21.14,96,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/tools/supernova/transport.py#L246-L278
+Photometry,Energy budget and sampled bolometric decline,21.14,96,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/tools/supernova/validation/late.py#L77-L92
+Prescription tests,"Two shells, bound matter and light curve",21.14,96,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/tests/test_supernova_validation.py#L162-L217
+Remap checks,Narrow binding and dilution inputs,21.14,96,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/tests/check_supernova.py#L153-L193
+Abundance checks,Carbon budgets and temperature conversion,21.14,96,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/tests/check_supernova_network.py#L56-L101
+Line checks,Adjacent energy bins at line center,21.14,96,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/tests/check_supernova_transport.py#L124-L147
+Fixed star grid,Extended comparison and time coverage,21.15,97,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/benchmark/movie_review/stars/ADAPTIVE.md#L8-L50
+Orbital AMR,"Gauge, initial geometry and refinement thresholds",21.15,97,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/benchmark/movie_review/stars/ADAPTIVE.md#L52-L94
+Mass diagnostics,Boundary integral and baryon inventory,21.15,97,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/benchmark/movie_review/stars/adaptive.cpp#L45-L67
+Constraint diagnostics,"Central density, peak and residuals",21.15,97,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/benchmark/movie_review/stars/adaptive.cpp#L72-L141
+Coarsening,Ordered child average and primitive recovery,21.15,97,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/benchmark/movie_review/stars/adaptive.cpp#L148-L196
+Mesh evolution,Step and restriction accounting,21.15,97,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/benchmark/movie_review/stars/adaptive.cpp#L226-L252
+Resolution sensitivity,Common epochs and limits of the density comparison,21.15,97,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/benchmark/movie_review/stars/ADAPTIVE.md#L173-L234
+Recorded mesh,Cell covering and history audit,21.15,97,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/benchmark/movie_review/stars/leaf_history.py#L1-L154
+Provenance,Standalone build and snapshot manifests,21.15,97,https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/benchmark/movie_review/stars/ADAPTIVE.md#L249-L272

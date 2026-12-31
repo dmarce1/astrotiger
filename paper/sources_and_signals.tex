@@ -64,7 +64,7 @@ At an edge the center shifts inward. A narrow patch reduces the half-width along
 The gas source can therefore depend on the patch boundaries, even if changing the owner of a given patch leaves it unchanged.
 
 The optional 21~eV $\M{1}$ source uses the actual host even when the gas stencil shifts or the gas update falls below threshold.
-For cell volume $V$, speed ratio $r=c/\Rhat$ and UV efficiency $\epsilon_\star$, the insertion and subsequent local heating over a transport substep $\delta t$ obey
+For cell volume $V$, speed ratio $r=c/\Rhat$ and UV efficiency $\epsilon_\star$, the insertion and the heating for fixed opacity over a transport substep $\delta t$ obey
 \begin{equation}\label{eq:starphotons}
  \Delta E_{\rm inj}=\frac{4\pi\epsilon_\star F c^2}{rV},\qquad
  \Delta u_{\rm heat}=\frac{7.4}{21}\,r(E-E_{\rm bg})
@@ -73,7 +73,7 @@ For cell volume $V$, speed ratio $r=c/\Rhat$ and UV efficiency $\epsilon_\star$,
 Here $E$ is the radiation energy density immediately before absorption and $E_{\rm bg}$ is the closure floor.
 The conserved radiation energy density is $rE$. Injection adds zero flux and makes no further deduction from the stellar mass.
 Absorption attenuates both the excess energy and the flux. The model reserves 13.6~eV per absorbed photon for ionization and uses a prescribed opacity $\kappa$, zero by default.
-It evolves neither the ionized fraction nor a radiation force.
+Section~\ref{sec:uvhydrogen} describes the alternatives of evolving the neutral fraction and including radiation pressure.
 With feedback active, the birth records migrate with the particles.
 The \signalcode{tests/check_distributed_stars.py}{restart tests} change ownership in both directions and check the extended format 16, including all four radiation moments for UV runs.
 

@@ -1,9 +1,9 @@
 \begin{table}[!ht]
 \caption{Physical Systems and Numerical Methods in OctoII}\label{tab:scope}
-\fontsize{8.5}{10.15}\selectfont
+\fontsize{8.5}{10.05}\selectfont
 \setlength{\tabcolsep}{3pt}
 \renewcommand{\arraystretch}{0.98}
-\newcommand{\rowgap}{\addlinespace[0.85pt]}
+\newcommand{\rowgap}{\addlinespace[0.75pt]}
 \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}Q{.188\linewidth}Q{.398\linewidth}Q{.376\linewidth}@{}}
 \toprule
 \lab{System} & \lab{Methods} & \lab{Physical or numerical scope}\\
@@ -22,7 +22,7 @@ Chemistry\newline\S\ref{sec:chemistry}, \S\ref{sec:phase}, \S\ref{sec:birthdust}
 \rowgap
 Nuclear burning\newline\S\ref{sec:chemistry}, \S\ref{sec:thermalwd} & \code{aprox13}, \code{he-burn-19am}, \code{cno_he_burn_34am}, \code{ase-iron}, and \code{net90} & One-zone or in-flow burning, 3D self-gravity, screening and neutrino losses.\\
 \rowgap
-Type Ia supernovae\newline\S\ref{sec:ignition}, \S\ref{sec:coldmerger}, \S\ref{sec:binarytests}, \S\ref{sec:frontdistance} & Layered binaries, limited burning, shock masks, planar and curved fronts, 160-isotope replay & Distributed tracers, box growth, yields, gray light curves and the 847~keV cobalt line.\\
+Type Ia supernovae\newline\S\ref{sec:ignition}, \S\ref{sec:coldmerger}, \S\ref{sec:binarytests}, \S\ref{sec:frontdistance}, \S\ref{sec:reactiveowners}--\ref{sec:linebins} & Layered binaries, distributed reactive DG, limited burning, shock masks, planar and curved fronts & Tracers, box growth, 160-isotope replay, yields, gray light curves and the 847~keV cobalt line.\\
 \rowgap
 Dust\newline\S\ref{sec:dust}, \S\ref{sec:phase}, \S\ref{sec:birthdust} & Pressureless grains, Epstein drag, gray and grouped $\M{1}$, heating and radiation pressure & Independent meshes, sublimation, condensation, nucleation and size redistribution.\\
 \midrule
@@ -48,15 +48,15 @@ Cosmology\newline\S\ref{sec:particles}, \S\ref{sec:sky}, \S\ref{sec:livedm} & Fr
 \rowgap
 Stellar structure\newline\S\ref{sec:stars}, \S\ref{sec:spin}, \S\ref{sec:thermalwd} & Self-consistent fields for polytropes, bipolytropes and MESA profiles & Single and binary stars, thermal white dwarfs and differential rotation.\\
 \rowgap
-Star formation\newline\S\ref{sec:starbirth}, \S\ref{sec:starfeedback} & Collapse on gas leaves, star particles, delayed gas and metal return & Periodic 3D gas across HPX localities, thermal feedback, $\M{1}$ UV heating.\\
+Star formation\newline\S\ref{sec:starbirth}, \S\ref{sec:starfeedback}, \S\ref{sec:uvhydrogen} & Collapse on gas leaves, star particles, delayed mass, metal and heat return & Periodic 3D gas, $\M{1}$ UV heating, hydrogen ionization and radiation pressure.\\
 \rowgap
 Spacetime\newline\S\ref{sec:relativity}, \S\ref{sec:balance} & Harmonic 1PM, two-potential and scalar--vector--tensor gravity, FO-CCZ4 & Weak fields, Schwarzschild and Kerr tests, single and binary punctures.\\
 \rowgap
-Relativistic matter\newline\S\ref{sec:valencia}, \S\ref{sec:grrad}, \S\ref{sec:rotgr}, \S\ref{sec:gramr}, \S\ref{sec:magspin} & Valencia GRHD and GRMHD on uniform or adaptive meshes, relativistic radiation & TOV stars, rotating magnetic equilibria and seed dipoles, FLRW and null geodesics.\\
+Relativistic matter\newline\S\ref{sec:valencia}, \S\ref{sec:grrad}, \S\ref{sec:rotgr}, \S\ref{sec:gramr}, \S\ref{sec:magspin}, \S\ref{sec:adaptiveorbit} & Valencia GRHD and GRMHD on uniform or adaptive meshes, relativistic radiation & TOV stars, BSk24 encounters, rotating magnetic stars, seed dipoles, FLRW and null geodesics.\\
 \rowgap
-Execution\newline\S\ref{sec:simd}, \S\ref{sec:execution}, \S\ref{sec:execution_update} & SIMD, HPX patch and slab ownership, batched face work and CUDA kernels & Restart across localities, one locality per GPU and experimental block floating point.\\
+Execution\newline\S\ref{sec:simd}, \S\ref{sec:execution}, \S\ref{sec:execution_update}, \S\ref{sec:reactiveowners} & SIMD, HPX patch and slab ownership, batched face work and CUDA kernels & Distributed restart, one locality per GPU, CPU affinity and experimental block floating point.\\
 \bottomrule
 \end{tabular*}
-\par\raggedright\tablecomments{Sections~\ref{sec:inventory}--\ref{sec:samplechecks} cover updates through \texttt{338f224c}. Sections~\ref{sec:fixedcases} and \ref{sec:compositetest} describe the distributed AMR tests.}
+\par\raggedright\tablecomments{Sections~\ref{sec:inventory}--\ref{sec:adaptiveorbit} cover updates through \texttt{f7cbeb04}. Sections~\ref{sec:fixedcases} and \ref{sec:compositetest} describe the distributed AMR tests.}
 \end{table}
 \FloatBarrier

@@ -163,8 +163,8 @@ On the $64^3$ grid the defect reached $\pow{4.92}{-4}$ at iteration 23 under a r
 On the $128^3$ grid the defect fell to $\pow{9.94}{-5}$ in 138 iterations.
 The finer calculation ended at equilibrium.
 
-The single-locality evolution uses inertial velocities, subcycled RK DG, the Helmholtz equation of state, \code{aprox13} burning and isolated James gravity.
-The first pre-impulse sample with an inner Lagrange point density of at least $10^4$ g~cm$^{-3}$ permanently disables the orbital driving of Equation~\eqref{eq:drivenstep}.
+Both the original single-locality calculation and the distributed version in Section~\ref{sec:reactiveowners} use inertial velocities, subcycled RK DG, the Helmholtz equation of state, \code{aprox13} burning and isolated James gravity.
+With the default driving, the first pre-impulse sample with an inner Lagrange point density of at least $10^4$ g~cm$^{-3}$ permanently disables the orbital driving of Equation~\eqref{eq:drivenstep}.
 At the outer boundary an inward trace exerts normal pressure but carries no mass into the box.
 For mass $\Delta m$ crossing an internal face from left to right, the diode calculation assigns each side $i$ a share of the gravitational work,
 \begin{equation}\label{eq:dwdsharing}

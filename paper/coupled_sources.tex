@@ -43,7 +43,7 @@ The static gravity action lacked a runtime profiling check. A floating-point exc
 OctoII distinguishes a request for finer cells from evidence for a propagating front.
 
 \runin{Adaptive sources}
-The optional \coupledcode{include/detonation_amr.hpp}{refinement and reaction controls} apply to an unpartitioned, reactive Helmholtz mesh on the CPU.
+The original \coupledcode{include/detonation_amr.hpp}{refinement and reaction controls} used an unpartitioned Helmholtz mesh on the CPU. Section~\ref{sec:reactiveowners} describes the distributed implementation.
 A cell with at least 1\% helium by mass at $T\ge0.3$~GK or at least 1\% carbon at $T\ge1.5$~GK meets the default thermal refinement criterion.
 Across each oriented face, including coarse--fine contacts, the simultaneous conditions $u_L>u_R$ and $3|P_R-P_L|>\min(P_L,P_R)$ flag both cells for refinement and suppress the nuclear update.
 Here $u$ is the normal velocity. A smooth compression can evade the test, and a flag can suppress real burning.
