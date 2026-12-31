@@ -7,3 +7,9 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME Coord.CartesianChecks
     COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/coord_release/test_check_cartesian.py)
 endif()
+
+add_executable(coord_release_moments tests/coord_release/check_moments.cpp)
+target_include_directories(coord_release_moments PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_compile_features(coord_release_moments PRIVATE cxx_std_23)
+target_compile_options(coord_release_moments PRIVATE ${CXX_FLAGS} -fno-fast-math -ffp-contract=off)
+add_test(NAME Coord.SectorMoments COMMAND coord_release_moments)
