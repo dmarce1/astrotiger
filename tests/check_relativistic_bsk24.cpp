@@ -170,6 +170,96 @@ void coldRedistribution() {
     for (auto const &s : u) require(s.fluid[valencia::tau] == t, "incorrect cold minimum");
 }
 
+// The coarse samples [1,1,64] have a negative mass at the first quarter
+// point. A fluid donor is needed, but the smooth K trace is continuous.
+void independentFace() {
+    using Element = std::array<valencia::State, 27>;
+    using Face = Faces<3, valencia::Coupled, 3>;
+    auto p = parameters();
+    auto fixed = p;
+    fixed.fixedMetric = true;
+    enum class Fault { fluid, metric, lapse, volume };
+    for (auto fault : {Fault::fluid, Fault::metric, Fault::lapse, Fault::volume}) {
+        Element parent{}, child{};
+        for (int j = 0; j < 27; ++j) {
+            int const i = j / 9;
+            auto g = fo::minkowski();
+            g[fo::K] = i / 128.;
+            // The quarter point has weights (3/8, 3/4, -1/8). Regular
+            // endpoints can therefore give invalid derived frame factors.
+            if (fault == Fault::metric && i == 2) g[fo::metric(0, 0)] = 17;
+            if (fault == Fault::lapse && i != 2) g[fo::logAlpha] = -680;
+            if (fault == Fault::volume && i != 2) g[fo::logPhi] = -216;
+            double const d = i == 2 ? 64.e-6 : 1.e-6;
+            parent[j] = {g, {0., 0., 0., d, .6 * d}};
+            if (fault == Fault::volume) parent[j].fluid = {};
+            g = fo::minkowski();
+            g[fo::K] = i / 256.;
+            child[j] = {g, {0., 0., 0., 2.e-6, 1.e-6}};
+        }
+        for (bool left : {false, true}) {
+            auto solve = [&](auto const &params, Element &a, Element &b) {
+                Face(params).apply(0, 0, .01, left ? .5 : 1., left ? 1. : .5,
+                    left ? parent : child, left ? child : parent, &a, &b, nullptr, nullptr);
+            };
+            Element a{}, b{}, x{}, y{};
+            solve(p, a, b);
+            solve(fixed, x, y);
+            double peak = 0;
+            for (int j = 0; j < 27; ++j) {
+                require(a[j].fluid == x[j].fluid && b[j].fluid == y[j].fluid, "HLL donor changed");
+                for (auto const *v : {&a[j], &b[j]})
+                    for (double u : v->geometry) {
+                        require(std::isfinite(u), "invalid mixed-face update");
+                        peak = std::max(peak, std::abs(u));
+                    }
+            }
+            require(fault == Fault::fluid ? peak < 1.e-16 : peak > 1.e-6,
+                "incorrect spacetime donor");
+        }
+    }
+}
+
+// In the first x slab, prolongation of the mass polynomial fails. The
+// velocity case also invalidates the common fluid mean near logPhi=.8.
+void independentSplit() {
+    auto const lapse = [](auto const &x) {
+        return .125 * x[0] * x[0] + .0625 * x[1] - .03125 * x[2];
+    };
+    for (bool rollback : {false, true}) {
+        Grid<3, valencia::Coupled, 3> grid({4, 1, 2, 1., true, false}, parameters());
+        grid.initialize([&](auto x) {
+            auto g = fo::minkowski();
+            g[fo::logAlpha] = lapse(x);
+            if (rollback && x[0] == .125) g[fo::logPhi] = .8;
+            double const d = x[0] > .125 ? 64.e-6 : 1.e-6;
+            double const s = rollback ? (x[0] > .125 ? .7 : 0.) : .05;
+            return valencia::State{g, {s * d, 0., 0., d, .6 * d}};
+        }, coarse);
+        auto const before = integrals(grid);
+        require(grid.regrid(fine), "expected split");
+        auto const after = integrals(grid);
+        for (int j = 0; j < 5; ++j)
+            require(std::abs(before[j] - after[j]) < 1.e-16, "split changed a fluid integral");
+        require(!grid.floorMass() && !grid.floorEnergy(), "unexpected floor on split");
+        int checks = 0, node = 0;
+        grid.visit([&](auto x, auto const &u, double, int) {
+            // At x=.25 the two Lobatto traces have different parent cells.
+            int const ix = (node++ % 27) / 9;
+            if (x[0] < .25 || (x[0] == .25 && ix == 2)) {
+                ++checks;
+                require(std::abs(u.fluid[valencia::mass] - 11.5e-6) < 1.e-18, "wrong family mean");
+                if (rollback) {
+                    require(std::abs(u.geometry[fo::logPhi] - .8 * 2 / 3) < 1.e-14, "partial rollback");
+                    return;
+                }
+            }
+            require(std::abs(u.geometry[fo::logAlpha] - lapse(x)) < 1.e-14, "lost lapse polynomial");
+        });
+        require(checks == 2 * 8 * 8 * 27, "missing split samples");
+    }
+}
+
 void atmosphere() {
     Grid<2, valencia::Coupled, 3> grid({4, 1, 2, 1., true, false}, parameters());
     grid.initialize([](auto x) { return cold(-0.2 * x[0], floorRho); }, fine);
@@ -211,6 +301,8 @@ int main() try {
     coldDeficit();
     coldMinimum();
     coldRedistribution();
+    independentFace();
+    independentSplit();
     restriction<1>();
     restriction<3>();
     atmosphere();

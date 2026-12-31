@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstddef>
+#include <stdexcept>
 
 #include "dg/dg_nodal.hpp"
 
@@ -71,6 +72,36 @@ struct Transfer {
                 }
             }
         }
+    }
+
+    // Build the whole family before applying any atmosphere updates.
+    // A failed preparation can leave a partially projected child, so a
+    // second attempt must start from the original parent polynomial.
+    template <int D, class Element>
+    static void prolong(Element const &parent, auto const &child, auto const &prepare,
+        auto const &average, bool separate) {
+        using State = typename Element::value_type;
+        auto fill = [&](State const *mean) {
+            for (int j = 0; j < (1 << D); ++j) {
+                auto &v = child(j);
+                v = parent;
+                transform<D, false>(v, j);
+                if (mean)
+                    for (auto &u : v) u.fluid = mean->fluid;
+                if (!prepare(v)) return false;
+            }
+            return true;
+        };
+        if (fill(nullptr)) return;
+        auto const mean = average(parent);
+        if (separate) {
+            try {
+                if (fill(&mean)) return;
+            } catch (std::domain_error const &) {
+                // A later child metric or trial atmosphere can also fail.
+            }
+        }
+        for (int j = 0; j < (1 << D); ++j) child(j).fill(mean);
     }
 
     template <int D>

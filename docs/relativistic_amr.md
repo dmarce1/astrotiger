@@ -105,7 +105,7 @@ tests disable limiting to isolate the DG update.
   evaluated at its original nodes, since interpolating a nonlinear flux
   and computing a flux from interpolated states generally differ. Path
   fluctuations are returned separately. An inadmissible interpolated
-  fluid trace falls back to a donor node for the common face solve.
+  fluid trace falls back to a donor node for the common HLL solve.
 * [Dietrich et al., §III and §V](https://arxiv.org/pdf/1504.01266#page=5)
   compare conservative reflux and stellar atmosphere errors. Here each
   subface uses one HLL flux for both sides, weighted by its area divided by
@@ -134,7 +134,7 @@ at child nodes. Restriction sums exact tensor-product $L^2$ child
 projections, including the highest mode where the Lobatto quadrature mass
 differs from the exact mass ([Teukolsky, §4.2](https://arxiv.org/pdf/1412.2276#page=5)).
 If a transferred fluid state fails recovery, the complete affected family
-uses a common conservative mean before atmosphere treatment. Order one
+uses a common conservative fluid mean before atmosphere treatment. Order one
 copies parent averages and restricts by volume.
 Changed stellar cells transfer their equilibrium reference by the same rule.
 The mesh tracks log lapse on the wave and densitized mass on the stars,
@@ -392,6 +392,56 @@ and 1,114, including full fields and limiter state. Across 120 affected
 element updates the largest relative energy residual was
 $3.69\times10^{-17}$. This checks a short continuation. The growing
 spacetime constraint residuals require separate stability assessment.
+
+### Spacetime at the surface of a BSk24 star
+
+In a longer binary run, the metric lost positive definiteness during
+projection at step 1,175. The Hamiltonian and first-order reduction
+residuals had grown before that step. This was a separate failure from
+the cold-energy deficit. A short paired experiment exposed two ways
+in which a fluid recovery failure could introduce spacetime errors.
+
+* At a hanging face, replacing all fields by a nearby coarse donor
+  could create a jump even for a continuous spacetime polynomial.
+  The HLL fluid solve still takes the donor's conserved state and its
+  own metric together. The FO-CCZ4 fluctuation now uses the interpolated
+  geometry when its fields are finite, its metric is positive definite,
+  and lapse and volume are finite and positive. Otherwise both solves
+  use the donor.
+* When splitting an element, a single failed fluid interpolation could
+  flatten the metric across all siblings. We now try the same conservative
+  fluid mean in each projected child metric. Every node must pass the
+  existing recovery or atmosphere rule. If that trial fails, all siblings
+  use the previous constant-state fallback. Atmosphere corrections enter
+  the budget only on the accepted transfer.
+
+These two changes apply to DG with dynamical, unmagnetized Valencia
+hydrodynamics and the hybrid EOS. They follow the separation of
+spacetime and fluid limiting in [Hébert et al., p. 8](https://arxiv.org/pdf/1804.02003#page=8).
+That work uses generalized harmonic evolution. The projection and
+paired HLL donor treatment here are specific to the FO-CCZ4 coupling.
+
+The reduced binary control used base width 8, one refinement level,
+length 48, CTT half-width 24, DG order three and CFL 0.55. Every four
+steps the tagger refined for densitized mass above $10^{-5}$ and
+coarsened below $5\times10^{-6}$. All four variants made five mesh
+changes in 242 steps and ended at $t=21.06868$. The table gives
+coordinate-volume RMS errors inside the central box of half-width 19.
+The reduction error combines the lapse, conformal factor, shift and
+independent metric derivative residuals.
+
+| Treatment | Hamiltonian | Momentum | Reduction |
+| --- | ---: | ---: | ---: |
+| Original coupled fallback | 6.86646e-4 | 4.86149e-4 | 5.38682e-3 |
+| Separate face only | 5.76620e-4 | 4.42225e-4 | 5.05501e-3 |
+| Separate split only | 5.29382e-4 | 3.86947e-4 | 4.02641e-3 |
+| Both | 4.23773e-4 | 3.52524e-4 | 3.82076e-3 |
+
+The combined run retained projected spacetime on all 84 affected splits.
+Its final absolute baryon residual was $1.13\times10^{-13}$ after
+atmosphere and outflow accounting. The reduction error still grew from
+$7.68\times10^{-4}$ initially. These short checks do not establish
+long-term constraint control or a physical merger.
 
 ### Local CPU predictors
 
