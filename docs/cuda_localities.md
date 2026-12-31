@@ -28,11 +28,12 @@ OCTOII_CUDA=1 python3 launch_octoii.py --threads 2 -- ./build/octoII \
     --run.problem=sod_3d --amr.levels=1 --amr.parallel=true --amr.distributed=true
 ```
 
-Local multi-GPU launches use the HPX TCP parcelport on one host. Workers
-inherit the CPU mask and use `--hpx:bind=none`. For independent CPU masks
-per locality use the Slurm path. Supply `--threads` before the command
-(default 1 per locality). Leave HPX node selection to the launcher. Existing
-driver prefixes can pass matching thread and locality counts. Mismatches
+By default, local multi-GPU launches use the HPX TCP parcelport on one
+host. Workers inherit the CPU mask and use `--hpx:bind=none`. For separate
+CPU masks per locality use `--local-gpus` or the Slurm path.
+Supply `--threads` before the command (default 1 per locality).
+Leave HPX node selection to the launcher. Existing driver prefixes
+can pass matching thread and locality counts. Mismatches
 fail before starting OctoII. Select a distributed problem and its distribution options
 when you want work on other localities.
 
@@ -42,6 +43,41 @@ when you want work on other localities.
 | `OCTOII_CUDA=auto` | One locality per visible GPU. With no assignment, one CPU locality. Solver thresholds still apply. |
 | `OCTOII_CUDA=1` | Require GPU assignment. Fail if the local mask is missing or empty. |
 | `--bind-only` | Require GPU assignment but keep the backend variable unchanged for independent controls such as `--mcfld.cuda=true`. |
+
+### Single-node launches with dedicated CPU masks
+
+Use `--local-gpus` on Linux when the job owns one node and supplies
+at least two GPUs in `CUDA_VISIBLE_DEVICES`. Run in the allocation's batch
+shell or on a standalone host. Parallel steps, nested ranks and ambiguous
+Slurm allocations are rejected. Use `--slurm` or the task wrappers below for
+steps. The launcher needs `taskset` and a CPU affinity mask restricted to
+the CPUs assigned to your job.
+
+For example, with two GPUs and at least four assigned CPUs, start a
+three-group FLD calculation with one HPX worker on each locality.
+
+```sh
+OCTOII_CUDA=1 python3 launch_octoii.py --local-gpus -- ./build/octoII \
+    --run.problem=radiation_fld --grid.order=1 --grid.cellsPerAxis=32 \
+    --run.finalTime=0.0625 --radiation.clightRsla=2 --amr.distributed=true \
+    --amr.layout=octree --amr.levels=1 --amr.blockSize=4 --amr.threshold=0.08 \
+    --amr.regridInterval=2 --radiation.groupEdges=2,5 \
+    --radiation.absorption=1,10,40 --radiation.scattering=30,3,0
+```
+
+For a single GPU, keep your existing launch command. The `--local-gpus`
+option requires multiple GPUs. It assigns disjoint CPU slices
+in ascending CPU order. Each slice contains `--threads` CPUs plus one for
+runtime work. The extra CPU does not increase the HPX worker count.
+Request separate physical cores where possible. The launcher also checks
+the CPU count against `SLURM_CPUS_ON_NODE` under Slurm.
+
+This option requires the HPX MPI parcelport built against Open MPI 5.
+Set `MPIEXEC_EXECUTABLE` to the corresponding launcher if `mpiexec` on
+`PATH` differs. This path uses the HPX process mask and selects Open MPI's
+[shared-memory transport](https://docs.open-mpi.org/en/v5.0.x/launching-apps/localhost.html)
+for this node. Leave parcelport and affinity options to the launcher.
+The default local TCP route and the Slurm routes are unchanged.
 
 ## Slurm
 
