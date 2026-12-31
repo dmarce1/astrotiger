@@ -439,6 +439,9 @@ if(BUILD_TESTING)
   set(OCTOII_AMR_LAUNCHER "" CACHE STRING "Optional two-locality HPX launcher, e.g. mpiexec -n 2")
   include(cmake/coord_geometry.cmake)
   include(cmake/coord_forest.cmake)
+  include(cmake/coord_gravity.cmake)
+  include(cmake/coord_particles.cmake)
+  include(cmake/coord_outer.cmake)
   include(cmake/coord_release.cmake)
   # Keep the same numerical workload available for an uninstrumented comparison.
   add_executable(check_amr_apex tests/check_amr_apex.cpp tests/check_apex_physics.cpp
