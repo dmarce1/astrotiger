@@ -1,34 +1,60 @@
 # Relativistic adaptive meshes
 
-Build the standalone CPU driver in an existing OctoII build tree. These examples
-use one HPX worker and the default dyadic ratio.
+Build the standalone CPU driver in an OctoII build tree with tests enabled.
+Set `build` to your build directory under `/var/tmp` on Sagan. The example
+commands use one HPX worker and a refinement ratio of two.
+The driver defaults to third-order ADER-DG. Select `--order=2`, `3` or `4` for linear, quadratic or cubic
+polynomials. Use `--order=1` to reproduce the cell-average regression.
 
 ```sh
-cmake --build build --target relativistic_amr check_relativistic_amr
-build/relativistic_amr --problem=gauge_wave --width=8 --levels=1 --regrid=1 --end=0.15 --hpx:threads=1
-build/relativistic_amr --problem=grhd_rotating_star --width=8 --levels=1 --omega=0.01509 --perturb=0.001 --end=0.25 --hpx:threads=1
-build/relativistic_amr --problem=grhd_tov --width=8 --levels=2 --length=80 --hpx:threads=1
-build/relativistic_amr --problem=grmhd_tov --width=8 --levels=1 --hpx:threads=1
-ctest --test-dir build -R '^(RelativisticAMR|AmrSpacetime)\.' --output-on-failure
+build=/var/tmp/octoii_build
+export TMPDIR=/var/tmp
+cmake --build "$build" --target relativistic_amr check_relativistic_amr check_amr_spacetime check_relativistic_bsk24
 ```
 
-`--width` counts base cells along each axis. `--block` (default 2) is an
+For a second-order example with state-dependent regridding, run the
+periodic gauge wave. Check `changes` in the final line for the number of
+accepted mesh changes.
+
+```sh
+"$build"/relativistic_amr --problem=gauge_wave --order=2 --width=4 --levels=1 --regrid=1 --end=0.09 --hpx:threads=1
+```
+
+For the stellar examples, omit `--order` to use third-order ADER-DG.
+For a uniform comparison at the same finest spacing and order, replace
+`--width=8 --levels=1` with `--width=16 --levels=0`.
+
+```sh
+"$build"/relativistic_amr --problem=grhd_rotating_star --width=8 --levels=1 --regrid=1 --omega=0.01509 --perturb=0.001 --end=0.005 --hpx:threads=1
+"$build"/relativistic_amr --problem=grhd_tov --width=8 --levels=1 --regrid=1 --end=0.005 --hpx:threads=1
+"$build"/relativistic_amr --problem=grmhd_tov --width=8 --levels=1 --regrid=1 --end=0.005 --hpx:threads=1
+ctest --test-dir "$build" -R '^(RelativisticAMR|AmrSpacetime)\.' --output-on-failure
+```
+
+`--width` counts base elements along each axis. `--block` (default 2) is an
 even divisor of that width. Each additional level halves the cell size.
-The finest permitted spacing is `length / (width * 2^levels)`. Use
+The finest permitted element width is `length / (width * 2^levels)`. Use
 `--levels=0` for uniform evolution, `--regrid=0` for fixed initial refinement,
 and a positive `--regrid` for the number of synchronized steps between tag
 sweeps. The initial layout is constructed from analytic samples and may
-already contain several levels. The reported `changes` counts subsequent
-topology changes only. A stationary star may retain its initial mesh even
+already contain several levels. `changes` counts subsequent changes to the
+mesh topology. A stationary star may retain its initial mesh even
 when tagging is enabled. The gauge wave supplies a moving feature.
 
-Each output line summarizes the active leaves. Mass is the coordinate
-volume integral of densitized baryon mass. `floor_mass` separately counts
-signed changes from post-step atmosphere treatment, excluding initialization.
-Open stellar boundaries permit material to leave. Central values average the
-cell centers immediately adjoining the box midpoint. The Hamiltonian,
+Each output line summarizes the active leaves. `cells` counts active
+elements, with $N^3$ spatial nodes per element in 3D for order $N$.
+`dg_elements` counts element updates since initialization, including
+`limited_elements` updates using subcell matter fluxes. `predictor_retries`
+counts the subset requiring a frozen predictor after an inadmissible
+iterate. Mass is the coordinate volume integral of densitized baryon mass.
+`floor_mass` tracks signed changes from atmosphere treatment during
+stepping and transfer, excluding initialization.
+Open stellar boundaries permit material to leave. DG central values average the
+traces at the box midpoint. Order one averages adjacent cell centers. The Hamiltonian,
 momentum, Z4 scalar and magnetic divergence norms are coordinate-volume RMS
-values. The constraint gradients use centered face differences, interpolating
+values. DG uses the strong element derivatives, as in the uniform solver. The
+resulting divergence measure omits jumps between elements. The order-one
+constraint gradients use centered face differences, interpolating
 normally between adjacent centers and summing the subfaces of a coarse face.
 At a hanging face the centers can also be offset tangentially. These are
 discrete diagnostics. The magnetic divergence uses the densitized magnetic
@@ -37,12 +63,27 @@ the undensitized cleaning scalar.
 
 ## Method and limits
 
-This is a first-order finite-volume method in two or three spatial dimensions
-with three-component tensors. The executable uses 3D. It shares the
-cell-centered Euler limit of `fo_ccz4::Dg<D,1>`. The physical box is periodic
-for the unit gauge wave and uses zero-gradient exterior traces for stars.
-The CFL step uses the global maximum over leaves of the sum of coordinate
-speed bounds divided by local cell width. All levels take that same step.
+The C++ driver `amr::relativistic::Grid<D,Model,N>` supports $D=2,3$
+with three-component tensors. The executable uses 3D. Specify $N$
+explicitly in C++ for DG. Omitting it retains the prior cell-average API.
+The physical box is periodic for the unit gauge wave and uses zero-gradient
+exterior traces for stars. The global CFL bound divides the maximum sum
+of coordinate signal speeds per element width into $\mathrm{CFL}/(2N-1)$.
+With matter limiting the Courant factor is also bounded by the smallest
+Lobatto subcell fraction $1/[N(N-1)]$. All levels take that same step.
+
+The adaptive and uniform drivers use the same local space-time predictor,
+Picard iterations, Gauss time quadrature and strong-form volume update.
+Each block uses the uniform Valencia limiter to check the completed
+elements and detect jumps. Balanced stars use the existing face-only
+shock sensor so a resolved equilibrium gradient within an element does
+not by itself switch the fluid update to subcells. Predicted pressure, mass and energy jumps across
+blocks also flag adjacent elements for the next step. A flagged element
+uses internal HLL subcells for the matter update, keeping the space-time
+geometry predictor. A failed fluid predictor can retry with the original
+trace frozen in time. Recovery failure aborts the step. The limiter stencil
+at a block edge differs from the uniform shock detector. Smooth parity
+tests disable limiting to isolate the DG update.
 
 * [Dumbser et al., §§III–IV](https://arxiv.org/pdf/1707.09910#page=10)
   give the FO-CCZ4 path fluctuations and algebraic projection. Their mesh
@@ -50,8 +91,21 @@ speed bounds divided by local cell width. All levels take that same step.
   distinct left and right HLLEM fluctuations. The first eleven fields have
   only volume terms. Projection enforces unit conformal determinant and
   removes the conformal traces of curvature and all three metric derivatives.
-  Transfer preserves the evolved first-order auxiliary fields in the mean
+  Transfer preserves the means of the evolved auxiliary fields
   before projection. It does not solve the elliptic constraints.
+* [Friedrich et al., §§1.2–1.3](https://arxiv.org/pdf/1712.10234#page=5)
+  describe nonconforming nodal mortars. At each time node $P_s$ interpolates
+  the coarse trace onto fine subface $s$. The return map is
+  $R_s=2^{1-D} M_c^{-1}P_s^T M_f$ with **exact** tangential mass
+  matrices, as in [Teukolsky, §4.2](https://arxiv.org/pdf/1412.2276#page=7).
+  Both exact and lumped mass integrate the constant test function identically.
+  Only the exact projection reproduces all modes of a continuous polynomial
+  on the coarse face. No nonlinear entropy stability claim is made. A coarse left state receives
+  $\sum_s R_s F^*_s-F(U_c)$ in strong form. The coarse physical flux is
+  evaluated at its original nodes, since interpolating a nonlinear flux
+  and computing a flux from interpolated states generally differ. Path
+  fluctuations are returned separately. An inadmissible interpolated
+  fluid trace falls back to a donor node for the common face solve.
 * [Dietrich et al., §III and §V](https://arxiv.org/pdf/1504.01266#page=5)
   compare conservative reflux and stellar atmosphere errors. Here each
   subface uses one HLL flux for both sides, weighted by its area divided by
@@ -64,17 +118,24 @@ speed bounds divided by local cell width. All levels take that same step.
   coarsening thresholds for GRMHD. This implementation evolves all nine
   densitized GRMHD fields with the existing light-speed cleaning modes
   and damping. Magnetic flux and cleaning scalar are transferred with the
-  other cell averages. This does not guarantee machine-zero divergence.
+  other densitized fields. This does not guarantee machine-zero divergence.
 * [Gaburro et al.](https://doi.org/10.1137/21M1399154) subtract equilibrium
   contributions from fluxes, products and sources. Here the stellar update
-  uses the difference of two discrete residuals, caching the reference
-  residual until regridding. The unmagnetized [rotating star](rotating_star.md)
+  uses the difference of two discrete residuals. Following
+  [Dumbser et al., §3.1](https://arxiv.org/html/2307.06629v2#S3.SS1),
+  DG subtracts the frozen reference in the predictor, volume and
+  surface terms, including hanging faces. Order one caches its residual. The unmagnetized [rotating star](rotating_star.md)
   or TOV solution supplies this reference. Magnetic stress and the optional
   fractional pressure perturbation act on the evolved state alone.
 
 The octree enforces a one-level neighbor difference. A tag sweep permits
-one split or sibling merge per block. Children inherit the parent cell
-average and restriction averages all children by coordinate volume.
+one split or sibling merge per block. DG prolongation evaluates the parent polynomial
+at child nodes. Restriction sums exact tensor-product $L^2$ child
+projections, including the highest mode where the Lobatto quadrature mass
+differs from the exact mass ([Teukolsky, §4.2](https://arxiv.org/pdf/1412.2276#page=5)).
+If a transferred fluid state fails recovery, the complete affected family
+uses a common conservative mean before atmosphere treatment. Order one
+copies parent averages and restricts by volume.
 Changed stellar cells transfer their equilibrium reference by the same rule.
 The mesh tracks log lapse on the wave and densitized mass on the stars,
 with central blocks kept refined even in a large initially unresolved box.
@@ -83,12 +144,16 @@ error. Projection and primitive recovery failures stop the run.
 
 Root blocks belong to fixed x slabs. Descendants keep that owner, so
 regridding only exchanges two-bit tag decisions packed in 32-bit words.
-HPX exchanges deduplicated boundary cells through the existing AMR
-partition. Owners independently evaluate identical cross-rank fluxes.
+HPX exchanges deduplicated outgoing space-time traces through the
+existing AMR partition. A spatial equilibrium trace is sent at setup
+and after regridding. No volume predictors cross owners. Owners independently evaluate identical cross-rank fluxes.
 `halo_bytes` and `packets` count outbound state payloads including reference
 and diagnostic halos. They exclude tag, reduction and reporting traffic.
-A configured `OCTOII_AMR_LAUNCHER` adds the two-locality owner test. One
-driver per locality enters the same collectives.
+A configured `OCTOII_AMR_LAUNCHER` adds the two-locality owner tests,
+including `RelativisticAMR.DGOwners`. One driver per locality enters
+the same collectives. To run the standalone driver on two localities,
+use the same launcher and HPX flags as the owner test, including
+`--hpx:localities=2`. The `--sites` option belongs to the test executable only.
 
 The regular `octoII` dispatch, fixed 1D vacuum GaugeLine and existing
 periodic RK SRHD AMR remain separate. The standalone driver supports the
@@ -101,7 +166,219 @@ stores densitized energy and covariant momentum and would need realizability
 checks in the transferred metric and a consistent radiation source update.
 Neither pathway is silently mapped onto the Valencia variables.
 
-## Validation
+## ADER-DG checks
+
+These results use the Release build on Sagan. The one-locality DG
+regression also passed in Debug and produced byte-identical output.
+The two-locality test uses a separate two-dimensional fluid problem.
+
+The one-locality DG regression (`check_relativistic_amr --sites=1 --dg`)
+compares two steps of length 0.001 at width 4
+with the existing uniform `Dg<2,3>` solver on the same periodic mesh.
+It compares every field, including distinct traces at coincident Lobatto
+points. The maximum absolute differences were zero for vacuum,
+$2.78\times10^{-17}$ for dynamical GRHD and zero for dynamical GRMHD.
+
+The next table uses **fixed** 2D refinement of the right half of the
+periodic unit box. A wave crosses both the internal interface and the
+periodic seam. Each run takes as many equal steps as the base width,
+ending at $t=1/32$. These are volume-weighted nodal RMS errors at order
+three. The vacuum gauge wave has amplitude 0.01. The entropy wave has
+velocity $(0.375,0.125,0)$ and sinusoidal density varying along both
+axes. The circular Alfvén wave travels in $x$. Both fluid waves use a
+prescribed Minkowski metric, so all densitized integrals should be
+constant.
+
+| Base width | Gauge log lapse | Entropy densitized mass | Alfvén transverse field |
+| ---: | ---: | ---: | ---: |
+| 4 | 6.856e-6 | 3.085e-4 | 5.935e-3 |
+| 8 | 1.729e-6 | 7.691e-5 | 1.516e-3 |
+| 16 | 3.764e-7 | 1.843e-5 | 3.612e-4 |
+| 32 | — | 3.907e-6 | — |
+
+The mixed entropy error fell with observed order 2.24 from width 16 to 32.
+Uniform errors at those widths were 2.558e-5 and 5.476e-6 (order 2.22).
+These short runs do not establish asymptotic third-order convergence.
+The vacuum RMS of $\sqrt{H^2+\Theta^2}$ fell from 1.361e-4 to 2.597e-5
+over widths 4 to 16. Magnetic divergence stayed below 6e-15 in the
+constant-normal-field wave. The largest absolute change in any integrated
+fluid component in these runs was 3.23e-13.
+
+On the fixed mixed gauge mesh at base width 8, changing from quadratic
+to cubic elements reduced the log-lapse RMS error from 1.729e-6 to 9.731e-8.
+The constraint norm fell from 8.241e-5 to 1.238e-5.
+
+For **dynamic** refinement the entropy-wave test exchanged the refined
+and coarse halves at half time and restored the original split at three
+quarters of the run. It used the same final time and step count as the
+fixed-mesh test. The error fell from 1.063e-4 to 1.972e-5 as the base
+width rose from 8 to 16. All component drifts were below 1.96e-14.
+The test prescribes both mesh changes. The command-line wave example uses
+a state-dependent tagger.
+
+### Regridding across two HPX localities
+
+The order-three owner test starts with half the width-4 box refined.
+An interface between coarse and fine elements crosses the owner boundary.
+Each locality evolves its slab and a full single-owner reference for four
+synchronized steps of $\Delta t=0.0002$. Three prescribed tag changes
+refined part of the mesh to a second level, moved the refined region
+and coarsened back to 16 base elements.
+
+Both owners matched the reference exactly after each update and transfer.
+The comparison includes every field and distinguishes multiple traces at
+the same position. The test measures mass drift on the reference grid.
+Each owner sent four state packets per problem.
+
+| System | Fields | Mass drift | Owner 0 bytes | Owner 1 bytes |
+| --- | ---: | ---: | ---: | ---: |
+| GRHD | 63 | 0 | 217,728 | 272,160 |
+| GRMHD | 67 | $-4.22\times10^{-15}$ | 231,552 | 289,440 |
+
+Both HPX localities shared a single CPU. The owner count and slab
+boundaries stayed fixed throughout the test. APEX reported the named
+halo, exchange and maximum phases. Ten other profile rows contained
+non-UTF-8 labels. We verified the four numerical records and six ASCII
+phase labels directly in the original logs.
+
+### Three-dimensional checks on one locality
+
+A separate 3D test uses linear elements with one refined octant and
+nonlinear fluxes varying along both face tangents. Across all five
+Valencia components the maximum absolute integral change in one step
+was 6.89e-15. A stationary trilinear density profile also checks the
+node ordering on all three orientations. A sharp surface test forces
+the conservative family fallback on prolongation, then coarsens again.
+
+For the rotating model at $\Omega=0.01509$, the order-two test refines
+half of a width-4 box of length 40. With 288 active elements, central
+density 0.00128 and lapse 0.6604062343 agreed with the uniform 512-element
+reference after one step of 0.005. Hamiltonian RMS was 6.258e-3 on the
+mixed mesh and 3.013e-3 on the fine mesh. After coarsening, refining again
+and taking a further step, the mass change after subtracting atmosphere
+adjustments was $-3.71\times10^{-14}$. In a separate run a 0.1% pressure
+increase changed central density by $-5.13\times10^{-11}$ at $t=0.001$.
+Both initial steps used DG in every element.
+
+### Three-dimensional runs with the standalone driver
+
+The order-two gauge-wave command above took 14 steps to $t=0.09$.
+Tagging the evolved lapse changed the mesh once, from 288 active
+elements to 512. A separate order-four run at the same base width with
+`--regrid=0 --end=0.001` kept all 288 elements for one step.
+
+The three order-three stellar examples each took **one step** to
+$t=0.005$. They used 960 elements on the initially refined mesh and
+4,096 on the uniform reference. Both had a finest element width of 2.5.
+The final step skips tagging, so these comparisons test fixed refinement.
+No element needed subcell limiting or a predictor retry. Central density
+and lapse agreed within the printed precision in each pair. The table
+gives the final values and the Hamiltonian RMS on each mesh.
+
+| Problem | Central density | Central lapse | Refined RMS | Uniform RMS |
+| --- | ---: | ---: | ---: | ---: |
+| GRHD TOV | 0.00128 | 0.669861223362 | 2.18841e-4 | 2.04353e-4 |
+| Magnetized TOV | 0.00127999999996 | 0.669861223362 | 2.18841e-4 | 2.04353e-4 |
+| Rotating GRHD, 0.1% pressure increase | 0.00127999999987 | 0.660406234279 | 2.20981e-4 | 2.05593e-4 |
+
+Both magnetic runs ended with divergence RMS 1.47647e-7 and cleaning
+scalar RMS 4.94897e-10. For the rotating star the atmosphere changed
+baryon mass by −8.09014e-11 on the refined mesh and −5.05026e-10 on the
+uniform mesh. Across all six runs the absolute mass change after subtracting
+`floor_mass` was below 1e-14 using the printed values. These comparisons
+do not establish stability over a rotation period.
+
+## BSk24 restriction and binary regression
+
+The [orbital benchmark](../benchmark/movie_review/stars/ADAPTIVE.md)
+supplies the binary initial data. The standalone driver examples above
+use a different stellar EOS. For BSk24 use
+`Grid<3, valencia::Coupled, 3>` explicitly, with `hybrid = true` and
+the thermal index 1.75. Omitting the third template argument selects
+the historical cell-average path.
+
+The EOS has a density-dependent lower energy bound
+([Kastaun et al., Eq. 12](https://arxiv.org/pdf/2005.01821#page=3)).
+Consider a static cold exterior with constant proper density. Averaging
+the volume factor $\exp(-3\log\phi)$ gives a larger value than evaluating
+it at the averaged log conformal factor. Thus the restricted densitized
+mass can imply a higher proper density without increasing the specific
+internal energy. Both the high-order projection and its constant fallback
+can fail ordinary recovery even though all donors are admissible.
+
+Before publishing a coarsening tag, the owner now tests the proposed
+hybrid transfer with the same metric projection, interpolation weights
+and summation order as the transfer itself. If neither representation
+recovers, the block stays fine. This is a local veto before sibling and
+balance closure. `rejectedCoarsenings()` counts such block decisions,
+which need not correspond one-to-one to final mesh changes. The decision
+does not repair material by adding energy.
+
+The DG transfer retains the usual unmagnetized atmosphere policy for
+positive projected mass at or below its unconditional reset cutoff.
+A trial on a copy checks that the reset works before accepting a sub-cold
+trace. Only the accepted transfer affects the budget. No threshold or
+cold-curve tolerance changes. Following the separation of atmosphere
+and transfer effects in
+[Dietrich et al., §III](https://arxiv.org/pdf/1504.01266#page=5),
+measure a remap by $\Delta M-\Delta M_{\mathrm{floor}}$.
+For a whole evolution, set `mesh.trackOutflow = true` before constructing
+the grid and check `M - M_initial - floorMass() + outwardMass()`.
+Outward mass uses the actual boundary predictor, tangential Lobatto
+weights and Gauss time integration. `floorEnergy()` reports the signed
+integral of atmosphere and cold-curve changes to densitized $\tau$.
+It excludes provisional predictor changes. These counters are local and
+reset on initialization.
+
+A single-locality regression used a box of length 48, base width 12, one
+refinement level, CTT half-width 24, CFL 0.55 and tagging every two steps.
+The equal-mass binary used separation 20 and opposite transverse momenta
+of magnitude 0.29. A separate isolated star used the same EOS and atmosphere.
+With a stateless density tagger, both orders one and three had failed
+at the first regrid. Holding the mesh fixed passed the same time steps.
+
+After the correction the binary DG3 run changed from 5,760 to 3,072
+elements at step two and reached $t=0.366662$ in six steps. The maximum
+sampled absolute baryon residual was $7.03\times10^{-14}$. The signed
+energy correction was $4.55\times10^{-6}$. Of 23,808 element updates,
+4,888 used subcells and 436 required the frozen predictor. Peak density
+went from 0.000959107 to 0.000959170 and the Hamiltonian RMS inside
+the central box of half-width 19 went from 0.000616 to 0.000606.
+The isolated DG3 control changed from 3,520 to 2,176 elements.
+This short test exercises transfer and subsequent evolution. It does
+not establish a physical merger or long-term stability.
+
+### Local CPU predictors
+
+For the standalone binary calculation, set `mesh.distributed = false`
+before constructing `Grid<3, valencia::Coupled, 3>`. Call
+`grid.stepLocal(dt, workers)` with a positive count that includes the
+calling thread. The normal `step(dt)` keeps a serial predictor on each locality.
+`stepLocal` rejects distributed grids. It uses at most one worker per block
+and inherits the process CPU set. Reserve physical cores for the team.
+
+Following the separation of predictors and Riemann solves in
+[Charrier et al., Algorithm 1](https://arxiv.org/pdf/1806.07984#page=6),
+each worker advances a disjoint set of blocks with private predictor
+storage. Faces inside a block use the same worker. Workers join before
+the ordered cross-block fluxes, boundary mass sum and final limiter pass.
+A worker exception is rethrown after all joins. As with `step`, reinitialize
+the grid after a failed in-place update.
+
+The orbital regression above also ran with one, two and four local threads
+through the first three steps. Binary comparisons against the original
+serial path covered initialization, each step and the mesh change at step
+two. All 63 fields in visitation order, quadrature weights, positions,
+levels, times, mass and energy adjustments, outward flux and limiter
+counters matched byte for byte. These are correctness checks on one
+machine, with no scaling or multi-locality claim.
+
+Run `ctest --test-dir "$build" -R '^RelativisticAMR[.]BSk24$' --output-on-failure`
+after building `check_relativistic_bsk24` to exercise the cold deficit,
+safe coarsening next to retained material, refinement, atmosphere
+budgets and open-boundary fluxes without requiring a movie run.
+
+## Cell-average regression (order 1)
 
 The 2D one-step uniform comparison against `Dg<2,1>` at width 8 and
 $\Delta t=0.001$ covers all fields on a periodic grid. The maximum absolute
@@ -146,7 +423,7 @@ structure even when the mass budget closes. These short tests do not
 establish long-term stability, pulsar-scale accuracy or rotation-period
 convergence.
 
-The moving 3D gauge example above changed from 2,304 to 3,200 active
+The order-one 3D gauge run at width 8 and time 0.15 changed from 2,304 to 3,200 active
 cells in 15 steps with one accepted layout change. The owner regression
 uses a separate deterministic sequence of splits and sibling merges over
 two levels. It compares every owned field and cell position against the
