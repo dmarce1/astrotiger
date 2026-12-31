@@ -15,6 +15,7 @@
 #include <gtest/gtest.h>
 #include <unistd.h>
 
+#include "physical_constants.hpp"
 #include "../src/scf_cells.hpp"
 #include "gravity.hpp"
 #include "scf.hpp"
@@ -214,8 +215,8 @@ TEST(Scf, MesaParticleSpline) {
 // Analytic loaded n=1 envelope. In stellar units H=sin(k(1-r))/(kr).
 // Only the region outside the cut enters the fit. Values inside the
 // cut deliberately continue the singular envelope instead of the core.
-constexpr double solarMass = 1.98847e33, solarRadius = 6.957e10;
-constexpr double Hunit = 6.67430e-8 * solarMass / solarRadius;
+constexpr double solarMass = PhysicalConstants::solarMass<double>(), solarRadius = PhysicalConstants::solarRadius<double>();
+constexpr double Hunit = PhysicalConstants::gravitationalConstant<double>() * solarMass / solarRadius;
 constexpr double Dunit = solarMass / (solarRadius * solarRadius * solarRadius);
 constexpr double kR = 1.3;
 std::string loadedEnvelope(bool header = true, bool column = false, bool spin = false) {

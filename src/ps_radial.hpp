@@ -9,6 +9,7 @@
 #include <numbers>
 #include <stdexcept>
 
+#include "physical_constants.hpp"
 #include "positronium_levels.hpp"
 
 namespace radiation::angular::pairs::ps::radial {
@@ -81,7 +82,7 @@ inline double decay(Level from, Level to) {
     double const photon = gap * (1 - gap / (2*a.mass));
     double const radial = transition(a, b);
     // m_e c^2 / hbar in inverse seconds, SI definitions and CODATA 2022.
-    constexpr double frequency = 9.1093837139e-31 * 299792458. * 299792458. * (2*pi / 6.62607015e-34);
+    constexpr double frequency = PhysicalConstants::electronComptonFrequency<double>();
     return (4*alpha/3) * frequency * photon*photon*photon * radial*radial *
         std::max(a.l, b.l) / (2*a.l+1);
 }

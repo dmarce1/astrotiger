@@ -40,7 +40,6 @@ auto const &marginal() {
 } // namespace
 
 void preparePs(PsData &data, Model const &model) {
-    static_assert(ps::alpha == 7.2973525643e-3);
     bool const rel = model.relativisticPositronium;
     int const channels = model.bins - model.freeBins;
     if (channels != 2 && channels != 6 && channels != 12) {

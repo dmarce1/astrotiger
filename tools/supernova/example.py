@@ -9,11 +9,13 @@ from pathlib import Path
 
 import numpy as np
 
+from .. import physical_constants as pc
+
 from .artis import export
 from .ejecta import History, Trace, remap
 from .transport import C, DAY, light_curve, line_847, spectrum
 
-SUN = 1.98847e33
+SUN = pc.SOLAR_MASS
 
 
 def fixture():

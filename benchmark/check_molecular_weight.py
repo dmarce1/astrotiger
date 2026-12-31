@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check evolved molecular weights with an OctoII build that enables Helmholtz."""
 
+import sys
 import argparse
 from pathlib import Path
 import shlex
@@ -10,6 +11,9 @@ import h5py
 import numpy as np
 
 from check_species import check_masses, run
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools import physical_constants as pc
 
 
 FIELD = "mean_molecular_weight"
@@ -48,7 +52,7 @@ def quadvar(group, field=FIELD):
 def check_weight(checkpoint, helmholtz):
     # Number of particles per mass in u. H+ contributes one free electron.
     # Full ionization dissociates H2 and strips both electrons from each He.
-    hydrogen, protium = 1.008, 1.00782503223
+    hydrogen, protium = 1.008, pc.HYDROGEN_RELATIVE_MASS
     if helmholtz:
         counts = [4 / (2 * hydrogen), 3 / 4, 2 / hydrogen, 0.5 * (2 / protium + 3 / 4)]
     else:
@@ -149,7 +153,7 @@ def check_saha(driver, root):
                 raise AssertionError("No mixed cells in Saha run")
             mu = np.concatenate([quadvar(silo[f"patch{i}"]) for i in range(len(patches))])
             # A molecule contributes all its nuclei, independently of free charge.
-            ions = np.array([1 / 1.008, 1 / 4.0026, 1 / 1.008, 2 / (1.008 + 2.01410177812)])
+            ions = np.array([1 / 1.008, 1 / 4.0026, 1 / 1.008, 2 / (1.008 + pc.DEUTERIUM_RELATIVE_MASS)])
             neutral = rho / (ions @ partial)
             stripped = rho / ((ions * [2, 3, 2, 2]) @ partial)
             if not np.all((stripped < mu) & (mu < neutral)):
@@ -200,7 +204,7 @@ def check_deuterium(driver, root):
             "--hydro.densityUnit=1e-4", "--hydro.velocityUnit=3e5", "--hydro.sahaH2=true",
             "--hydro.sahaDeuterium=true", "--output.interval=0", "--checkpoint.interval=1"]
     start = [*base, "--run.finalTime=.00001"]
-    h, d = 1.008, 2.01410177812
+    h, d = 1.008, pc.DEUTERIUM_RELATIVE_MASS
     fixed = run(driver, root / "hd_fixed", *start,
                 f"--hydro.sahaMixture={h/(h+d)}:{h}:1,{d/(h+d)}:{d}:1")[-1]
     local = run(driver, root / "hd_local", *start, "--hydro.sahaMixture=local",
@@ -275,7 +279,7 @@ def check_ions(driver, root):
             return np.concatenate([quadvar(silo[f"patch{i}"], name) for i in range(len(state["patches"]))])
 
         s = state["species"][:]
-        h, d = 1.008, 2.01410177812
+        h, d = 1.008, pc.DEUTERIUM_RELATIVE_MASS
         nh = (s[0] + s[2]) / h + s[3] / (h + d)
         nd = s[1] / d + s[3] / (h + d)
         bound = field(H2) + 0.5 * field(HD)
@@ -297,7 +301,7 @@ def check_deuterium_ions(driver, root):
             "--hydro.sahaDeuterium=true", "--hydro.sahaHydrogenIons=true",
             "--hydro.sahaDeuteriumIons=true", "--output.interval=0", "--checkpoint.interval=1"]
     start = [*base, "--run.finalTime=.00001"]
-    h, d = 1.008, 2.01410177812
+    h, d = 1.008, pc.DEUTERIUM_RELATIVE_MASS
     fixed = run(driver, root / "dions_fixed", *start,
                 f"--hydro.sahaMixture={h/(h+d)}:{h}:1,{d/(h+d)}:{d}:1")[-1]
     local = run(driver, root / "dions_local", *start, "--hydro.sahaMixture=local",
@@ -359,7 +363,7 @@ def check_hydrides(driver, root, partner, methylene=False):
         root = root / "methylene"
         root.mkdir()
     start = [*base, "--run.finalTime=.00001"]
-    h, d = 1.008, 2.01410177812
+    h, d = 1.008, pc.DEUTERIUM_RELATIVE_MASS
     x, y = 0.5 * h / (h + mass), 0.5 * d / (d + mass)
     fixed = run(driver, root / f"{partner}_fixed", *start,
                 f"--hydro.sahaMixture={x}:{h}:1,{y}:{d}:1,{1-x-y}:{mass}:{charge}")[-1]
@@ -486,7 +490,7 @@ def check_deuterated_oxygen(driver, root, ions=False, heavy_ions=False):
         root = root / ("heavy_ions" if heavy_ions else "oxygen_ions")
         root.mkdir()
     start = [*base, "--run.finalTime=.00001"]
-    h, d, o, c = 1.008, 2.01410177812, 15.999, 12.011
+    h, d, o, c = 1.008, pc.DEUTERIUM_RELATIVE_MASS, 15.999, 12.011
     mass = h + d + o
     fixed = run(driver, root / "hdo_fixed", *start,
                 f"--hydro.sahaMixture={h/mass}:{h}:1,{d/mass}:{d}:1,{o/mass}:{o}:8")[-1]
@@ -578,7 +582,7 @@ def check_formyl(driver, root, iso=False):
     if iso:
         base.append("--hydro.sahaIsoformylIons=true")
     start = [*base, "--run.finalTime=.00001"]
-    h, d, c, o = 1.008, 2.01410177812, 12.011, 15.999
+    h, d, c, o = 1.008, pc.DEUTERIUM_RELATIVE_MASS, 12.011, 15.999
     # A single local species with equal numbers of both formyl ions.
     mh, md = h + c + o, d + c + o
     m = mh + md

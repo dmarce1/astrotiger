@@ -112,30 +112,29 @@ Units const& getUnits() {
 }
 
 Constants getCgsConstants() {
-    Constants constants;
-    constants.c = 2.99792458e10;
-    constants.g = 6.67259e-8;
-    constants.amu = 1.6605402e-24;
-    constants.kB = 1.380658e-16;
-    constants.h = 6.6260755e-27;
-    constants.hbar = constants.h / (2.0 * constants.kPi);
-    constants.sigma = (sqr(constants.kPi) * ipow(constants.kB, 4)) /
-        (60.0 * ipow(constants.hbar, 3) * sqr(constants.c));
-    constants.aR = 4.0 * constants.sigma / constants.c;
-    constants.msol = 1.99e33;
-    constants.rsol = 6.96e10;
-    constants.lsol = 3.9e33;
-    constants.au = 1.496e13;
-    constants.pc = constants.au * (360.0 * 60.0 * 60.0) / (2.0 * constants.kPi);
-    constants.ly = constants.c * (365.25 * 24.0 * 60.0 * 60.0);
-    return constants;
+    return {
+        .c = PhysicalConstants::speedOfLight<double>(),
+        .g = PhysicalConstants::gravitationalConstant<double>(),
+        .amu = PhysicalConstants::atomicMass<double>(),
+        .kB = PhysicalConstants::boltzmann<double>(),
+        .h = PhysicalConstants::planck<double>(),
+        .hbar = PhysicalConstants::reducedPlanck<double>(),
+        .sigma = PhysicalConstants::stefanBoltzmann<double>(),
+        .aR = PhysicalConstants::radiationConstant<double>(),
+        .msol = PhysicalConstants::solarMass<double>(),
+        .rsol = PhysicalConstants::solarRadius<double>(),
+        .lsol = PhysicalConstants::solarLuminosity<double>(),
+        .au = PhysicalConstants::astronomicalUnit<double>(),
+        .pc = PhysicalConstants::parsec<double>(),
+        .ly = PhysicalConstants::lightYear<double>(),
+    };
 }
 
 static Constants codeConstants(Units const& units) {
     auto const cgs = getCgsConstants();
     Constants constants;
-    // Normalize the units before taking powers. Keep the original rounding
-    // at one centimeter: checkpoints compare the gravity constant exactly.
+    // Normalize the units before taking powers. Checkpoints compare the
+    // resulting code constants exactly.
     double const speed = units.code2cm() / units.code2s();
     constants.c = cgs.c / speed;
     constants.g = cgs.g / ((units.code2cm() / units.code2g()) * sqr(speed));
@@ -152,8 +151,8 @@ static Constants codeConstants(Units const& units) {
     // Power is force times speed. Both units are independent of length.
     constants.lsol = cgs.lsol * units.dyne2code() / speed;
     constants.au = cgs.au * units.cm2code();
-    constants.pc = constants.au * (360.0 * 60.0 * 60.0) / (2.0 * constants.kPi);
-    constants.ly = constants.c * (365.25 * 24.0 * 60.0 * 60.0 * units.s2code());
+    constants.pc = cgs.pc * units.cm2code();
+    constants.ly = cgs.ly * units.cm2code();
     return constants;
 }
 

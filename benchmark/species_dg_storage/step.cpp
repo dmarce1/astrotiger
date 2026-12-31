@@ -17,6 +17,7 @@
 #include <helmholtz/eos.hpp>
 #include <hpx/hpx_init.hpp>
 
+#include "physical_constants.hpp"
 #include "amr_gravity.hpp"
 #include "amr_hydro.hpp"
 #include "helmholtz_state.hpp"
@@ -118,7 +119,7 @@ void step(std::ostream *snapshot, bool reacting, bool timeStep) {
     globalOptions.burn.hydro = reacting;
     if (reacting)
         mesh.enableDetonation();
-    amr::PeriodicGravity gravity(mesh, 1., 6.67430e-9, std::span<dark_matter::Particle>{},
+    amr::PeriodicGravity gravity(mesh, 1., (0.1 * PhysicalConstants::gravitationalConstant<double>()), std::span<dark_matter::Particle>{},
         gravity::Method::multigrid, true);
     auto const start = mesh.totals();
     auto const before = masses(mesh);

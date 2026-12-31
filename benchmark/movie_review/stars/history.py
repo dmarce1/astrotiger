@@ -1,12 +1,16 @@
 """Read only accepted SSPRK steps. Audit symmetry, the mass budget and contact."""
+import sys
 from pathlib import Path
 
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from tools import physical_constants as pc
 
-KM = 1.476625
+
+KM = (1.e-5 * pc.SOLAR_GRAVITATIONAL_RADIUS)
 MS = .00492549
-UNIT = 1.98847e33 / ((KM * 1.e5) ** 3) / 1.e14  # 10^14 g/cm^3
+UNIT = pc.SOLAR_MASS / ((KM * 1.e5) ** 3) / 1.e14  # 10^14 g/cm^3
 FLOOR = 1.e-10
 RISO = 7.0466608005
 TARGET = 1.5382291712

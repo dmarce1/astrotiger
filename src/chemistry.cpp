@@ -12,6 +12,7 @@
 
 #include <mathlib/physics/periodic_table.hpp>
 
+#include "physical_constants.hpp"
 #include "chemistry.hpp"
 
 namespace chemistry {
@@ -61,12 +62,11 @@ namespace {
         if (atom.A == 0) {
             return PeriodicTable::find(atom.Z)->atomicMass;
         }
-        // https://physics.nist.gov/cgi-bin/Compositions/stand_alone.pl?ele=H
         if (atom.Z == 1 && atom.A == 1) {
-            return 1.00782503223;
+            return PhysicalConstants::hydrogenRelativeMass<double>();
         }
         if (atom == D) {
-            return 2.01410177812;
+            return PhysicalConstants::deuteriumRelativeMass<double>();
         }
         return atom.A;
     }

@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "physical_constants.hpp"
 #include "curvature_synchrotron.hpp"
 #include "polar_cap_cascade.hpp"
 
@@ -124,9 +125,9 @@ void delayed() {
 // packet has mean x < 34, so no pair can appear before 2R/(34 epsilon_c).
 void front() {
     double const gamma = 3.e6, path = 10;
-    double const earliest = 2.e6 / (34 * 1.5 * gamma * gamma * gamma * 3.8615926744e-17);
+    double const earliest = 2.e6 / (34 * 1.5 * gamma * gamma * gamma * (1.e-6 * PhysicalConstants::electronReducedComptonWavelength<double>()));
     auto input = line(20, 50);
-    std::ranges::fill(input.gauss, .5 * 4.414e13);
+    std::ranges::fill(input.gauss, .5 * PhysicalConstants::criticalMagneticField<double>());
     cascade::Discharge run(std::move(input), 0, {path / gap::c, true, 1.e-6});
     run.supply(gap::Sign::electron, 1, std::sqrt(gamma * gamma - 1));
     for (int i = 1; i <= 50; ++i) {

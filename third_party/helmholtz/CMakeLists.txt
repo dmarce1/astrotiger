@@ -4,6 +4,9 @@ project(helmholtz VERSION 1.0.0 LANGUAGES CXX)
 include(CTest)
 include(GNUInstallDirs)
 
+# The same C++ constants header is used by the standalone and OctoII builds.
+set(octoii_constants_dir "${CMAKE_CURRENT_SOURCE_DIR}/../../include")
+
 add_library(helmholtz src/eos.cpp src/temperature.cpp)
 foreach(field f fd ft fdd ftt fdt fddt fdtt fddtt dpdf dpdfd dpdft dpdfdt ef efd eft efdt xf xfd xft xfdt)
     target_sources(helmholtz PRIVATE src/embedded/${field}.cpp)
@@ -13,6 +16,7 @@ target_compile_features(helmholtz PUBLIC cxx_std_23)
 set_target_properties(helmholtz PROPERTIES CXX_EXTENSIONS OFF)
 target_include_directories(helmholtz PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<BUILD_INTERFACE:${octoii_constants_dir}>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(helmholtz PRIVATE -Wall -Wextra -Wpedantic -ffp-contract=off)
@@ -46,15 +50,51 @@ if(BUILD_TESTING)
     if(HELMHOLTZ_FORTRAN_VALIDATION)
         enable_language(Fortran)
         find_package(Python3 REQUIRED COMPONENTS Interpreter)
-        # Strip only the upstream demonstration program. Keep the EOS routines
-        # byte-for-byte from the preserved source in the build directory.
+        # Use the original Timmes algorithms with generated constants so the
+        # comparison measures EOS arithmetic under the same physical inputs.
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+            third_party/timmes/helmholtz.f90)
         file(READ third_party/timmes/helmholtz.f90 timmes_source)
         string(FIND "${timmes_source}" "      subroutine read_helm_table" routines_start)
         string(SUBSTRING "${timmes_source}" ${routines_start} -1 timmes_routines)
+        string(REPLACE "include 'const.dek'" "include 'physical_constants.inc'"
+            timmes_routines "${timmes_routines}")
+        string(REPLACE "sioncon,forth,forpi,kergavo,ikavo,asoli3,light2"
+            "forth,forpi,ikavo,asoli3" timmes_routines "${timmes_routines}")
+        string(REGEX REPLACE "sioncon = [^
+]+
+ +forth" "forth"
+            timmes_routines "${timmes_routines}")
+        string(REGEX REPLACE " +kergavo = [^
+]+
+" ""
+            timmes_routines "${timmes_routines}")
+        string(REGEX REPLACE "asoli3  = asol/3[.]0d0, &
+ +light2  = clight [*] clight"
+            "asoli3  = asol/3.0d0" timmes_routines "${timmes_routines}")
+        string(REPLACE "a1,b1,c1,d1,e1,a2,b2,c2,third,esqu" "a1,b1,c1,d1,e1,a2,b2,c2,third"
+            timmes_routines "${timmes_routines}")
+        string(REGEX REPLACE "third =  1[.]0d0/3[.]0d0, &
+ +esqu  =  qe [*] qe"
+            "third =  1.0d0/3.0d0" timmes_routines "${timmes_routines}")
+        string(REPLACE "subroutine pretty_eos_out(whose)
+      include 'implno.dek'"
+            "subroutine pretty_eos_out(whose)
+      include 'implno.dek'
+      include 'physical_constants.inc'"
+            timmes_routines "${timmes_routines}")
+        string(REGEX REPLACE "double precision ye,xcess,avo,kerg,xka
+[^
+]+
+[^
+]+
+[^
+]+"
+            "double precision ye,xcess\n      double precision, parameter :: xka = kergavo" timmes_routines "${timmes_routines}")
         file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/timmes_routines.f90 "${timmes_routines}")
         add_executable(helmholtz_fortran_reference tests/reference_driver.f90
             ${CMAKE_CURRENT_BINARY_DIR}/timmes_routines.f90)
-        target_include_directories(helmholtz_fortran_reference PRIVATE third_party/timmes)
+        target_include_directories(helmholtz_fortran_reference PRIVATE tests third_party/timmes)
         if(CMAKE_Fortran_COMPILER_ID STREQUAL "GNU")
             target_compile_options(helmholtz_fortran_reference PRIVATE -ffree-line-length-none -ffp-contract=off)
         endif()
@@ -73,6 +113,7 @@ install(TARGETS helmholtz EXPORT helmholtzTargets
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(FILES "${octoii_constants_dir}/physical_constants.hpp" DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(EXPORT helmholtzTargets NAMESPACE helmholtz::
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/helmholtz)
 include(CMakePackageConfigHelpers)

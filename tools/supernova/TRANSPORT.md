@@ -6,9 +6,10 @@ It needs only Python's standard library. From the repository root, run
 comparisons. A two-shell example with a nickel-rich core is
 
 ```python
+from tools.physical_constants import SOLAR_MASS
 from tools.supernova.transport import light_curve, line_847, spectrum
 
-sun = 1.98847e33
+sun = SOLAR_MASS
 edges = [0.0, 7e8, 1.2e9]                # cm/s
 masses = [0.7*sun, 0.7*sun]                # g
 isotopes = [{"ni56": 0.6*sun, "fe56": 0.1*sun}, {"si28": 0.7*sun}]

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 
+#include "physical_constants.hpp"
 #include "amr_stellar_feedback.hpp"
 #include "star_formation.hpp"
 
@@ -15,7 +16,7 @@ namespace star_formation::hydrogen {
 inline constexpr double photon = 21.;
 inline constexpr double threshold = 13.6;
 inline constexpr double excess = photon - threshold;
-inline constexpr double boltzmann = 8.617333262145e-5;    // eV/K
+inline constexpr double boltzmann = PhysicalConstants::boltzmannEv<double>();    // eV/K
 // Verner H I fit at 21 eV (Enzo FindCrossSection.C), cm^2.
 inline constexpr double crossSection = 1.93017177413e-18;
 
@@ -42,7 +43,7 @@ inline Rates rates(double kelvin) {
         (1 + std::pow(t / 1.e6, .7));
     double const gaunt = 5.5 - std::log10(t);
     double const freeFree = 1.43e-27 * root * (1.1 + .34 * std::exp(-gaunt * gaunt / 3));
-    constexpr double erg = 1.602176634e-12;
+    constexpr double erg = PhysicalConstants::electronVolt<double>();
     // Continue the cooling to zero below the table floor.
     return {ion, rec, threshold * ion + excitation / erg,
         (recombination + freeFree) * std::min(kelvin, 1.) / erg};
@@ -176,7 +177,7 @@ template <class Mesh>
 void advance(Mesh &mesh, auto &light, Feedback const &source, auto const &composition,
     double dt, double ratio, double floor, bool pressure) {
     double const densityTime = source.hydrogenNumber * (dt * source.seconds);
-    double const depth = densityTime * (crossSection * 2.99792458e10 / ratio);
+    double const depth = densityTime * (crossSection * PhysicalConstants::speedOfLight<double>() / ratio);
     double const photonScale = ratio / photon;
     for (std::size_t p = 0; p < mesh.size(); ++p) {
         if (!mesh.owns(p)) continue;

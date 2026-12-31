@@ -6,14 +6,15 @@
 
 #include <helmholtz/device.hpp>
 
+#include "physical_constants.hpp"
 #include "gpu90_rates.cuh"
 #include "gpu90_solve.cuh"
 
 namespace nuclear::gpu90 {
 
 inline constexpr double theta = 0.7;
-inline constexpr double avogadro = 6.0221408576e23;
-inline constexpr double mevPerParticle = avogadro * 1.602176634e-6;
+inline constexpr double avogadro = PhysicalConstants::avogadro<double>();
+inline constexpr double mevPerParticle = PhysicalConstants::molarEnergyPerMev<double>();
 
 HELMHOLTZ_HD HELMHOLTZ_DEVICE_NOINLINE inline void assemble(
     Matrix& phi, double* f, double* fp, double const* y, Rates const& r, double delta) {
@@ -48,7 +49,7 @@ HELMHOLTZ_HD HELMHOLTZ_DEVICE_NOINLINE inline bool correction(Data const& d, Scr
 
     // The thermodynamic row uses the current ion contribution and the
     // derivative of the electronic energy obtained from Helmholtz.
-    double const nakbt = (1.380649e-16 * temp) * avogadro;
+    double const nakbt = (PhysicalConstants::boltzmann<double>() * temp) * avogadro;
     double const weak = r.dEneutrdYe * y[2] + r.dEaneutrdYe * y[3];
     for (int i = 2; i <= iso; ++i) {
         phi(i, 1) = -dt * w.slope[i];

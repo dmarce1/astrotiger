@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "physical_constants.hpp"
 #include "amr_layout.hpp"
 #include "amr_stellar_feedback.hpp"
 #include "constants.hpp"
@@ -32,7 +33,7 @@ inline Model makeModel(Options const &opts, double gravity, double referenceDens
     // Convert once, in extended precision. The driver traps overflow and
     // division by zero, including while interpreting extreme input units.
     long double const speed = cosmology ? cgs.c : opts.hydro.velocityUnit;
-    long double const seconds = cosmology ? 1.e6L * cgs.pc / speed :
+    long double const seconds = cosmology ? PhysicalConstants::megaparsecLightCrossingTime() :
         std::sqrt(gravity / (static_cast<long double>(cgs.g) * opts.hydro.densityUnit));
     long double const grams = gravity * seconds * speed * speed * speed / cgs.g;
     auto const checked = [](long double value) {
@@ -43,7 +44,7 @@ inline Model makeModel(Options const &opts, double gravity, double referenceDens
     };
     Model model{gravity, checked(static_cast<long double>(s.overdensityThreshold) * referenceDensity),
         s.efficiency, checked(s.minimumMass * (cgs.msol / grams)),
-        checked(s.minimumTime * (3.15e7L / seconds)), s.temperatureThreshold,
+        checked(s.minimumTime * (PhysicalConstants::julianYear() / seconds)), s.temperatureThreshold,
         checked(1.3095e8L / (speed * speed)), s.useJeans};
     if (s.feedback) {
         long double const c = cgs.c / speed;
@@ -59,7 +60,7 @@ inline Model makeModel(Options const &opts, double gravity, double referenceDens
                 long double const density = gravity / (cgs.g * seconds * seconds);
                 model.feedback.hydrogenNumber = checked(density / atom);
                 model.feedback.seconds = checked(seconds);
-                model.feedback.electronVolt = checked(1.602176634e-12L / (atom * speed * speed));
+                model.feedback.electronVolt = checked(PhysicalConstants::electronVolt() / (atom * speed * speed));
             }
             model.feedback.uv = checked(4 * std::numbers::pi_v<long double> * s.stellarUV *
                 c * c / opts.radiation.clightRsla);
@@ -197,7 +198,7 @@ namespace detail {
                     // Anonymous gas uses the same isothermal conversion as Enzo.
                     double kelvin = (u.getPressure() / rho) / model.soundSpeedSquaredPerKelvin;
                     if (!composition.empty())
-                        kelvin *= (1.3095e8 / 8.314462618e7) * composition.meanMolecularWeight(gas.species(p), i);
+                        kelvin *= (1.3095e8 / PhysicalConstants::gasConstant<double>()) * composition.meanMolecularWeight(gas.species(p), i);
                     if (!model.eligible(rho, dx, kelvin, div)) return;
                     double const cooling = kelvin <= model.temperatureThreshold ? 0. : coolingTime(p, i);
                     if (cooling == std::numeric_limits<double>::infinity()) return;

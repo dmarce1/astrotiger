@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <stdexcept>
 
+#include "physical_constants.hpp"
 #include "burn.hpp"
 #include "nuclear.hpp"
 #include "valencia_coupled.hpp"
@@ -87,7 +88,7 @@ struct Reactive {
 
         // Isotropic heat release in the comoving frame, projected onto the
         // Eulerian normal and spatial basis on the evolving slice.
-        constexpr double c = 2.99792458e10;
+        constexpr double c = PhysicalConstants::speedOfLight<double>();
         double const heat = gas.lapse * mass * q / (c * c);
         rate.fluid[valencia::tau] += heat;
         for (int i = 0; i < 3; ++i)

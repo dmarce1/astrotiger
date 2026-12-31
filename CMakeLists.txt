@@ -2355,6 +2355,26 @@ elseif(BUILD_TESTING)
 endif()
 
 if(BUILD_TESTING)
+  add_executable(check_physical_constants tests/check_physical_constants.cpp src/constants.cpp)
+  target_link_libraries(check_physical_constants PRIVATE dg_transforms)
+  add_test(NAME Physics.Constants COMMAND check_physical_constants)
+  if(Python3_Interpreter_FOUND)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git")
+      add_test(NAME Physics.ConstantDuplicates COMMAND ${Python3_EXECUTABLE} -B
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_physical_constants.py)
+    endif()
+    add_test(NAME Physics.ConstantBindings COMMAND ${CMAKE_COMMAND} -E env
+      "CXX=${CMAKE_CXX_COMPILER}" ${Python3_EXECUTABLE} -B
+      ${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_physical_constants.py --check)
+  endif()
+  if(OCTOII_CUDA)
+    add_executable(check_cuda_physical_constants tests/check_cuda_physical_constants.cu)
+    target_include_directories(check_cuda_physical_constants PRIVATE include)
+    set_target_properties(check_cuda_physical_constants PROPERTIES CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
+    add_test(NAME Physics.CudaConstants COMMAND check_cuda_physical_constants)
+    set_tests_properties(Physics.CudaConstants PROPERTIES SKIP_RETURN_CODE 77 RESOURCE_LOCK gpu)
+  endif()
+
   add_executable(check_floating_point tests/check_floating_point.cpp)
   target_link_libraries(check_floating_point PRIVATE dg_transforms)
   add_test(NAME Arithmetic.FloatingPoint COMMAND check_floating_point)

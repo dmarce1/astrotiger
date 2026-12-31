@@ -9,12 +9,13 @@
 #include <limits>
 #include <stdexcept>
 
+#include "physical_constants.hpp"
 #include "positronium_levels.hpp"
 
 namespace radiation::magnetic {
 
-inline constexpr double lightSpeed = 2.99792458e10;   // cm/s
-inline constexpr double criticalGauss = 4.414e13;
+inline constexpr double lightSpeed = PhysicalConstants::speedOfLight<double>();   // cm/s
+inline constexpr double criticalGauss = PhysicalConstants::criticalMagneticField<double>();
 enum class Mode { parallel, perpendicular };    // E_wave in / normal to the (k,B) plane
 
 // A straight path segment with constant field strength and linearly varying
@@ -28,7 +29,7 @@ struct Segment {
 namespace detail {
 
 inline constexpr int maxLevel = 12;
-inline constexpr double inverseBohrCm = fineStructure / 3.8615926744e-11;
+inline constexpr double inverseBohrCm = PhysicalConstants::inverseBohrRadius<double>();
 
 // j >= k. An unequal pair represents both assignments to the charges.
 struct Channel {

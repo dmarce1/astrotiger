@@ -11,13 +11,14 @@
 
 #include <helmholtz/eos.hpp>
 
+#include "physical_constants.hpp"
 #include "options.hpp"
 #include "scf_mesa.hpp"
 #include "white_dwarf.hpp"
 
 namespace white_dwarf {
 namespace {
-    constexpr double solarMass = 1.98847e33, newton = 6.67430e-8;
+    constexpr double solarMass = PhysicalConstants::solarMass<double>(), newton = PhysicalConstants::gravitationalConstant<double>();
 
     auto evaluate(double rho, double t, nuclear::Fractions const& x) {
         auto const plasma = getOptions().hydro.composition.plasma(x, 0);

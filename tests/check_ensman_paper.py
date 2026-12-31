@@ -8,6 +8,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools import physical_constants as pc
+
 
 driver = str(Path(sys.argv[1]).resolve())
 env = dict(os.environ, APEX_DISABLE="1", OMP_NUM_THREADS="1", OCTOII_CUDA="0")
@@ -110,7 +113,7 @@ def check_diffusion():
         require(log["equilibrium_linf"] < 1e-6, log)
         # Independent form of Eq. 9 and the Eq. 12 surface flux factor.
         radius = 2.e14
-        flux_over_c = 1.e38 / (4 * math.pi * radius**2 * 2.99792458e10)
+        flux_over_c = 1.e38 / (4 * math.pi * radius**2 * pc.SPEED_OF_LIGHT)
         for row in rows:
             expected = flux_over_c * (math.sqrt(3) + 3 * 1.19e-11 * radius * (radius / row["r"] - 1))
             close(row["E"], expected, 1e-6)

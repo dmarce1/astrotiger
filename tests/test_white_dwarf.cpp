@@ -12,6 +12,7 @@
 #include <gtest/gtest.h>
 #include <hpx/hpx_init.hpp>
 
+#include "physical_constants.hpp"
 #include "amr_hydro.hpp"
 #include "helmholtz_state.hpp"
 #include "nuclear_hydro.hpp"
@@ -88,7 +89,7 @@ namespace {
         auto const& model = data.model;
         auto const n = model.width;
         int const he = slot(2, 4), c = slot(6, 12), o = slot(8, 16);
-        double const unit = data.densityUnit * std::pow(data.lengthUnit / n, 3) / 1.98847e33;
+        double const unit = data.densityUnit * std::pow(data.lengthUnit / n, 3) / PhysicalConstants::solarMass<double>();
         std::array<nuclear::Fractions, 2> budgets{};
         std::array<double, 2> peak{}, core{}, hottest{}, mantle{}, maxHe{};
         double floor = 0, kinetic = 0, pressure = 0;
@@ -139,7 +140,7 @@ namespace {
             model.virial), data.virialError, 1.e-8);
         EXPECT_GT(cut, 0);
         EXPECT_LE(model.defect, 1.e-5);
-        EXPECT_NEAR(data.gravitationalConstant, 6.67430e-8 * data.densityUnit *
+        EXPECT_NEAR(data.gravitationalConstant, PhysicalConstants::gravitationalConstant<double>() * data.densityUnit *
             std::pow(data.lengthUnit / data.velocityUnit, 2), 1.e-12);
         auto const& bg = data.background;
         EXPECT_DOUBLE_EQ(bg.material.partial[he], bg.conserved[3]);

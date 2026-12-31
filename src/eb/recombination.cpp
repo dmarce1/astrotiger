@@ -32,6 +32,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "physical_constants.hpp"
 #include "recombination.hpp"
 #include "solve.hpp"
 
@@ -55,21 +56,20 @@ namespace detail {
 
     using RecombinationVector = std::array<double, 3>;
     using RecombinationMatrix = Matrix<3>;
-    constexpr double kPi = 3.141592653589;
-    constexpr double kSpeedOfLight = 2.99792458e8;
-    constexpr double kBoltzmann = 1.380658e-23;
-    constexpr double kPlanck = 6.6260755e-34;
-    constexpr double kElectronMass = 9.1093897e-31;
-    constexpr double kHydrogenMass = 1.673575e-27;
-    constexpr double kHeliumMassRatio = 3.9715;
-    constexpr double kGravity = 6.6742e-11;
-    constexpr double kThomson = 6.6524616e-29;
-    constexpr double kRadiation = 7.565914e-16;
-    constexpr double kHubbleUnit = 1.0e5 / 3.0856775807e22;
-    constexpr double kHydrogenIonization = 1.096787737e7;
+    constexpr double kPi = PhysicalConstants::pi<double>();
+    constexpr double kSpeedOfLight = static_cast<double>(1.e-2L * PhysicalConstants::speedOfLight());
+    constexpr double kBoltzmann = static_cast<double>(1.e-7L * PhysicalConstants::boltzmann());
+    constexpr double kHydrogenMass = static_cast<double>(1.e-3L * PhysicalConstants::hydrogenMass());
+    constexpr double kHeliumMassRatio = PhysicalConstants::heliumToHydrogenMassRatio<double>();
+    constexpr double kGravity = static_cast<double>(1.e-3L * PhysicalConstants::gravitationalConstant());
+    constexpr double kHubbleUnit = PhysicalConstants::hubbleUnit<double>();
+    // Ground thresholds are energies from ASD. RECFAST expresses them as
+    // inverse meters alongside its tabulated effective-atom spectrum.
+    constexpr long double invHc = 100.0L / (PhysicalConstants::planck() * PhysicalConstants::speedOfLight());
+    constexpr double kHydrogenIonization = static_cast<double>(PhysicalConstants::hydrogenIonization() * invHc);
     constexpr double kHydrogenAlpha = 8.225916453e6;
-    constexpr double kHeliumIonization = 1.98310772e7;
-    constexpr double kHeliumPlusIonization = 4.389088863e7;
+    constexpr double kHeliumIonization = static_cast<double>(PhysicalConstants::heliumIonization() * invHc);
+    constexpr double kHeliumPlusIonization = static_cast<double>(PhysicalConstants::heliumPlusIonization() * invHc);
     constexpr double kHeliumSingletS = 1.66277434e7;
     constexpr double kHeliumSingletP = 1.71134891e7;
     constexpr double kHeliumTripletP = 1.690871466e7;
@@ -81,11 +81,14 @@ namespace detail {
     constexpr double kTripletCrossSection = 1.484872e-22;
     constexpr double kHydrogenTwoPhoton = 8.2245809;
     constexpr double kHeliumTwoPhoton = 51.3;
-    constexpr double kEnergyToKelvin = kPlanck * kSpeedOfLight / kBoltzmann;
-    constexpr double kSahaCoefficient =
-        2.0 * kPi * (kElectronMass / kPlanck) * (kBoltzmann / kPlanck);
-    constexpr double kCompton =
-        (8.0 / 3.0) * kThomson / (kElectronMass * kSpeedOfLight) * kRadiation;
+    constexpr double kEnergyToKelvin = static_cast<double>(0.01L * PhysicalConstants::wavenumberToKelvin());
+    // Convert the Saha factor 2π m_e k_B/h² from cm⁻² K⁻¹ to m⁻² K⁻¹.
+    constexpr double kSahaCoefficient = static_cast<double>(1.e4L * 2 * PhysicalConstants::pi() *
+        PhysicalConstants::electronMass() * PhysicalConstants::boltzmann() /
+        (PhysicalConstants::planck() * PhysicalConstants::planck()));
+    // The thermal rate is the Thomson energy rate divided by (3/2) k_B.
+    constexpr double kCompton = static_cast<double>((2.0L / 3) * PhysicalConstants::comptonEnergyExchange() /
+        PhysicalConstants::boltzmann());
     constexpr double kInitialScaleFactor = 1.0 / 10001.0;
 
     /// Return the square of the supplied scalar.
@@ -603,7 +606,7 @@ Thermodynamics RecombinationHistory::at(double a) const {
     auto const [hydrogen, helium, doubleHelium, temperature] = sample(a);
     double const xe = hydrogen + heliumRatio_ * (helium + 2.0 * doubleHelium);
     double const nH = 1.e-6 * hydrogenDensityToday_ / (a * a * a);
-    constexpr double electronVoltErg = 1.602176634e-12;
+    constexpr double electronVoltErg = PhysicalConstants::electronVolt<double>();
     double const pressurePerHydrogen =
         (1.0 + heliumRatio_ + xe) * static_cast<double>(kBoltzmannEv) * temperature;
     return {xe * nH, nH * (pressurePerHydrogen * electronVoltErg)};

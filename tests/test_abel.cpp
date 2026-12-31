@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include "physical_constants.hpp"
 #include "abel.hpp"
 
 namespace {
@@ -175,7 +176,7 @@ TEST(Abel, SpeciesMajorFieldsAndChargeBalance) {
     auto const composition = chemistry::Composition::parse("He,H2+,H,H-,He++,H2,H+,He+");
     Network const network(composition);
     std::array<double, 16> species{};
-    double constexpr amu = 1.66053906892e-24;
+    double constexpr amu = PhysicalConstants::atomicMass<double>();
     Densities const initial{0.6, 0.1, 0.01, 0.12, 0.025, 0.06, 0.01, 0.01, 0.145};
     std::array<Species, 8> const order{He, H2p, H, Hm, Hepp, H2, Hp, Hep};
     for (std::size_t i = 0; i < order.size(); ++i) {
@@ -242,7 +243,12 @@ TEST(AbelThermal, AtomicAndMolecularCooling) {
     EXPECT_NEAR(hot.bremsstrahlung, 4. * 1.43e-24 * (1.1 + 0.34 * std::exp(-1. / 12.)), 1.e-38);
     EXPECT_EQ(hot.excitation, 0.);
     EXPECT_EQ(hot.ionization, 0.);
-    EXPECT_NEAR(hot.compton, 2. * 5.65e-36 * (1.e6 - 2.73), 1.e-43);
+    constexpr double cmb = 2.73;
+    double const background = PhysicalConstants::radiationConstant<double>() * std::pow(cmb, 4);
+    double const perElectron = 4 * PhysicalConstants::thomsonCrossSection<double>() * background *
+        PhysicalConstants::boltzmann<double>() * (1.e6 - cmb) /
+        (PhysicalConstants::electronMass<double>() * PhysicalConstants::speedOfLight<double>());
+    EXPECT_NEAR(hot.compton, 2. * perElectron, 1.e-43);
     EXPECT_LT(thermalRates(n, 10., environment({}, 0., 0., 10.)).compton, 0.);
     n = {};
     n[H] = 1.;
@@ -251,7 +257,7 @@ TEST(AbelThermal, AtomicAndMolecularCooling) {
     EXPECT_NEAR(thermalRates(n, 5000.).lines, 3.8754669066439104e-25, 1.e-35);
     n[H2p] = n[Hm] = 0.01;
     EXPECT_NEAR(thermalRates(n, 500.).formation,
-        1.602176634e-14 * (3.53 * 1.428e-9 + 1.83 * 6.4e-10), 1.e-37);
+        (0.01 * PhysicalConstants::electronVolt<double>()) * (3.53 * 1.428e-9 + 1.83 * 6.4e-10), 1.e-37);
 }
 
 TEST(AbelThermal, ThresholdsAndExcessEnergy) {
@@ -262,25 +268,25 @@ TEST(AbelThermal, ThresholdsAndExcessEnergy) {
     auto const field = environment(std::array{PhotonBin{60., 1.e7}}, 2.e-21, 3.);
     for (int i = 0; i < 3; ++i) {
         double const threshold = std::array{13.6, 24.6, 54.4}[i];
-        EXPECT_NEAR(field.heating[i] / field.photo[i], (60. - threshold) * 1.602176634e-12, 1.e-25);
+        EXPECT_NEAR(field.heating[i] / field.photo[i], (60. - threshold) * PhysicalConstants::electronVolt<double>(), 1.e-25);
     }
     EXPECT_DOUBLE_EQ(field.heating[3], 6.4e-13 * field.photo[7]);
     auto const para = environment(std::array{PhotonBin{15., 1.e7}}, 0., 0.);
-    EXPECT_NEAR(para.heating[3] / para.photo[8], (15. - 14.675) * 1.602176634e-12, 1.e-27);
+    EXPECT_NEAR(para.heating[3] / para.photo[8], (15. - 14.675) * PhysicalConstants::electronVolt<double>(), 1.e-27);
 }
 
 TEST(AbelThermal, CoupledPhotoionizationAndRollback) {
     using namespace abel;
     Densities n{};
     n[H] = 1.e-8;
-    double u = 1.5 * n[H] * 1.380649e-16 * 500.;
+    double u = 1.5 * n[H] * PhysicalConstants::boltzmann<double>() * 500.;
     double const start = u;
     auto const field = environment(std::array{PhotonBin{20., 1.e9}}, 0., 3.);
     advanceThermal(n, u, 5. / 3., 0.1 / field.photo[0], field, 1.e-6);
     double const ionized = 1.e-8 * (-std::expm1(-0.1));
     EXPECT_NEAR(n[Hp], ionized, 2.e-15);
     EXPECT_NEAR(n[electron], ionized, 2.e-15);
-    EXPECT_NEAR(u - start, 6.4 * 1.602176634e-12 * ionized, 2.e-26);
+    EXPECT_NEAR(u - start, 6.4 * PhysicalConstants::electronVolt<double>() * ionized, 2.e-26);
     auto const previous = n;
     double const saved = u;
     EXPECT_THROW(advanceThermal(n, u, 5. / 3., -1.), std::invalid_argument);
@@ -290,17 +296,18 @@ TEST(AbelThermal, CoupledPhotoionizationAndRollback) {
 
 TEST(AbelThermal, RecombiningHeliumAtVariableTemperature) {
     // Reference from independent SciPy Radau integration of the He, He+,
-    // He++ and energy equations, rtol = 1e-11. Temperature falls to 54668 K.
+    // He++ and energy equations with the current constants, rtol = 1e-11.
+    // Reproduce with tests/reference_abel_helium.py.
     abel::Densities n{};
     n[abel::He] = n[abel::Hepp] = 0.25;
     n[abel::Hep] = 0.5;
     n[abel::electron] = 1.;
-    double u = 3. * 1.380649e-16 * 1.e5;
+    double u = 3. * PhysicalConstants::boltzmann<double>() * 1.e5;
     abel::advanceThermal(n, u, 5. / 3., 3.e10, {}, 1.e-6);
-    EXPECT_NEAR(n[abel::He], 0.019476360583979, 6.e-8);
-    EXPECT_NEAR(n[abel::Hep], 0.730162798164738, 6.e-8);
-    EXPECT_NEAR(n[abel::Hepp], 0.250360841251283, 5.e-9);
-    EXPECT_NEAR(u, 2.5257144378705e-11, 4.e-18);
+    EXPECT_NEAR(n[abel::He], 0.01947194208077629, 6.e-8);
+    EXPECT_NEAR(n[abel::Hep], 0.7301664689564136, 6.e-8);
+    EXPECT_NEAR(n[abel::Hepp], 0.2503615889628096, 5.e-9);
+    EXPECT_NEAR(u, 2.525775273245792e-11, 4.e-18);
     EXPECT_NEAR(n[abel::He] + n[abel::Hep] + n[abel::Hepp], 1., 2.e-13);
     EXPECT_NEAR(n[abel::Hep] + 2. * n[abel::Hepp], n[abel::electron], 2.e-13);
 }

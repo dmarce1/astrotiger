@@ -5,6 +5,7 @@ The one-step test uses the invariants of matter/radiation exchange. It does
 not share the nonlinear solve or fit initial conditions to the output.
 """
 
+import sys
 import argparse
 from functools import lru_cache
 from itertools import product
@@ -20,12 +21,15 @@ from check_amr_advected_pulse import AR, C, GAMMA, GAS
 from check_amr_radiating_blast import CORE, CV, RADIUS, SHOCK_OPACITY, gas_flux
 from check_amr_volume_optics import LABELS, check, m1_flux, read_fields, table
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools import physical_constants as pc
+
 
 CASES = [f"{case}_3d_m{m}" for case in ("dusty_shell", "radiating_blast") for m in (1, 2, 3)]
 FACES = [d+s for d in "xyz" for s in ("lo", "hi")]
-R0 = 5*1.496e13*648000/math.pi
+R0 = 5*pc.PARSEC
 POWER = 2.e42
-MASS = 5.e5*1.99e33
+MASS = 5.e5*pc.SOLAR_MASS
 RHO_MIN = 1.e-8*3*MASS/(4*math.pi*R0**3)
 HEAT_MIN = GAMMA*RHO_MIN*(2.e5)**2/(GAMMA-1)
 WIDTH = math.sqrt(2)*.3*R0

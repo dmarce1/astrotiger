@@ -12,6 +12,7 @@
 #include <cuda_runtime.h>
 #include <cufft.h>
 
+#include "physical_constants.hpp"
 #include "cuda_common.cuh"
 #include "cuda_p3m_mesh.cuh"
 #include "cuda_p3m_mesh.hpp"
@@ -19,7 +20,7 @@
 namespace astro_cuda {
 namespace {
 
-constexpr double pi = 3.14159265358979323846;
+constexpr double pi = PhysicalConstants::pi<double>();
 constexpr int threads = 128;
 
 void checkFft(cufftResult result, char const *operation) {

@@ -15,6 +15,7 @@
 #include <gtest/gtest.h>
 #include <unistd.h>
 
+#include "physical_constants.hpp"
 #include "amr_gravity.hpp"
 #include "amr_io.hpp"
 #include "amr_star_formation.hpp"
@@ -88,7 +89,7 @@ TEST(CenOstriker, DefaultsUnitsAndValidation) {
     double const mpc = 1.e6 * c.pc;
     EXPECT_DOUBLE_EQ(model.densityThreshold, 3.e-5);
     EXPECT_NEAR(model.minimumMass / (1.e9 * c.msol * c.g / (mpc * c.c * c.c)), 1., 1.e-14);
-    EXPECT_NEAR(model.minimumTime / (3.15e13 * c.c / mpc), 1., 1.e-14);
+    EXPECT_NEAR(model.minimumTime / (1.e6 * PhysicalConstants::julianYear<double>() * c.c / mpc), 1., 1.e-14);
     EXPECT_EQ(model.efficiency, 1.);
     EXPECT_TRUE(model.useJeans);
     EXPECT_EQ(model.temperatureThreshold, 11000.);
@@ -551,7 +552,7 @@ TEST_F(StarFormation, LiveHydrogenTransfersMomentsHeatAndModes) {
     auto const before = u;
     star_formation::Feedback source;
     source.hydrogenNumber = 1.;
-    source.seconds = 1. / (hi::crossSection * 2.99792458e10);
+    source.seconds = 1. / (hi::crossSection * PhysicalConstants::speedOfLight<double>());
     source.electronVolt = 1.;
     source.lightSpeed = 10.;
     hi::advance(mesh, light, source, composition, 1., 2., 1.e-100, true);

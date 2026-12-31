@@ -1,5 +1,6 @@
 """Independent CGS balances for the gray pressure tube and Ensman wall shocks."""
 
+import sys
 import argparse
 import csv
 import math
@@ -16,8 +17,11 @@ from check_amr_gaussian_fv import check
 from check_amr_gaussian_moments import realizable
 from check_amr_su_olson import admissible, hll, lf
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools import physical_constants as pc
 
-SHOCK_GAS = KB/(.5*1.6733e-24)
+
+SHOCK_GAS = KB/(.5*pc.HYDROGEN_MASS)
 SHOCK_OPACITY = 3.115/7.78
 # Width, levels, refinement, threshold, RSLA, tube and shock end times.
 CASES = {

@@ -6,12 +6,14 @@
 #include <span>
 #include <vector>
 
+#include "physical_constants.hpp"
+
 namespace radiation::gap {
 
 // Physical Gaussian units throughout. Momenta are in m_e c.
-inline constexpr double c = 2.99792458e10;
-inline constexpr double e = 4.803204712570263e-10;
-inline constexpr double rest = 9.1093837139e-28 * c * c;
+inline constexpr double c = PhysicalConstants::speedOfLight<double>();
+inline constexpr double e = PhysicalConstants::elementaryCharge<double>();
+inline constexpr double rest = PhysicalConstants::electronRestEnergy<double>();
 
 enum class Sign : int { electron = -1, positron = 1 };
 

@@ -3,6 +3,7 @@
 #include <cmath>
 #include <stdexcept>
 
+#include "physical_constants.hpp"
 #include "abel_internal.hpp"
 
 namespace abel::modern {
@@ -27,7 +28,7 @@ namespace {
     void atomic(double t, double root, Collision& k) {
         // Voronov (1997), with threshold energies in eV.
         auto const ionize = [t](double a, double energy, double x, double m, bool extra) {
-            double const u = 11604.5 * energy / t;
+            double const u = PhysicalConstants::kelvinPerEv<double>() * energy / t;
             return a * (extra ? 1. + std::sqrt(u) : 1.) * std::pow(u, m) * std::exp(-u) / (x + u);
         };
         k[0] = ionize(2.91e-8, 13.6, .232, .39, false);

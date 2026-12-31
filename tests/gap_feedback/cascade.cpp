@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "physical_constants.hpp"
 #include "gap_feedback_cascade.hpp"
 
 namespace {
@@ -92,7 +93,7 @@ struct Result {
 Result run(bool convert, int ticks, int links, double filled, int count = 1,
     int azimuth = 8, int radial = 1) {
     constexpr double length = 4000;
-    constexpr double field = .5 * 4.414e13;
+    constexpr double field = .5 * PhysicalConstants::criticalMagneticField<double>();
     constexpr double ref = 5.e6 * kinetic::rest / (length * kinetic::e);
     double const radius = 100 + radial;
     Units const units{length, field * radius * radius};

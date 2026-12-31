@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "physical_constants.hpp"
 #include "scf.hpp"
 
 namespace scf {
@@ -71,7 +72,7 @@ namespace detail {
     template <class Density>
     RadialState fitParticle(double mass, double radius, double cut, double hEdge, double rhoEdge,
         double hCore, Density rho, std::vector<double>& seedCore) {
-        constexpr double G = 6.67430e-8;
+        constexpr double G = PhysicalConstants::gravitationalConstant<double>();
         double const unit = G * mass / radius;
         double const volume = 4 * std::numbers::pi * radius * radius * radius / mass;
         double const logCut = std::log(cut);

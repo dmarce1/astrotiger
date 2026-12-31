@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include "physical_constants.hpp"
 #include "constants.hpp"
 #include "ensman.hpp"
 
@@ -19,7 +20,7 @@ double shellVolume(int i, double dr) {
 
 TEST(Ensman, ShockRampAndReservoir) {
     auto const cgs = getCgsConstants();
-    double const cv = 3 * cgs.kB / 1.6733e-24;
+    double const cv = 3 * cgs.kB / PhysicalConstants::hydrogenMass<double>();
     constexpr int n = 32;
     for (auto problem : {Case::subcritical, Case::supercritical}) {
         EXPECT_EQ(length(problem), 7e10);
@@ -44,7 +45,7 @@ TEST(Ensman, ShockRampAndReservoir) {
 
 TEST(Ensman, ThermalSpheresPreserveMassAndLuminosityAcrossTheSurface) {
     auto const cgs = getCgsConstants();
-    double const cv = 3 * cgs.kB / 1.6733e-24;
+    double const cv = 3 * cgs.kB / PhysicalConstants::hydrogenMass<double>();
     for (auto problem : {Case::heating, Case::cooling}) {
         EXPECT_EQ(length(problem), 2.5e14);
         bool const heating = problem == Case::heating;
@@ -77,7 +78,7 @@ TEST(Ensman, ThermalSpheresPreserveMassAndLuminosityAcrossTheSurface) {
 
 TEST(Ensman, BlastDepositsGasEnergyOnceAndPreservesTheOutwardFlux) {
     auto const cgs = getCgsConstants();
-    double const cv = 3 * cgs.kB / 1.6733e-24;
+    double const cv = 3 * cgs.kB / PhysicalConstants::hydrogenMass<double>();
     EXPECT_EQ(length(Case::blast), 1e13);
     for (int n : {7, 64}) {
         double const dx = 1e13 / n;

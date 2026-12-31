@@ -4,11 +4,12 @@
 #include <stdexcept>
 #include <string_view>
 
+#include "physical_constants.hpp"
 #include "abel_internal.hpp"
 
 namespace abel::modern {
 namespace {
-    constexpr double kB = 1.380649e-16, eV = 1.602176634e-12, mH = 1.6735575e-24;
+    constexpr double kB = PhysicalConstants::boltzmann<double>(), eV = PhysicalConstants::electronVolt<double>(), mH = PhysicalConstants::hydrogenMass<double>();
 
     // Transport omits free electrons, which are reconstructed from charge.
     constexpr std::size_t particleIndex(std::size_t s) {
@@ -53,7 +54,8 @@ ThermalRates molecularTerms(Densities const& n, double t, Rates const& rates,
     auto const& d = rates.deuterium;
     auto const lines = lineCooling(n, t, field.redshift);
     base.lines = lines.hydrogen;
-    base.ionization += 2.18e-11 * n[H] * std::fma(rates.ionizeHe, n[He], rates.ionizeH * n[H]);
+    base.ionization += PhysicalConstants::hydrogenIonization<double>() * n[H] *
+        std::fma(rates.ionizeHe, n[He], rates.ionizeH * n[H]);
     base.photoheating += 6.4e-13 * rates.hdDissociation * n[HD];
 
     // Galli & Palla (2002), section 2. The neutral exchange energy is
@@ -93,7 +95,7 @@ ThermalRates molecularTerms(Densities const& n, double t, Rates const& rates,
 Network::Network(chemistry::Composition const& composition) {
     constexpr std::array<std::string_view, massive> names{
         "H", "H+", "H-", "H2", "H2+", "He", "He+", "He++", "D", "D+", "HD"};
-    constexpr double amu = 1.66053906892e-24;    // g, CODATA 2022
+    constexpr double amu = PhysicalConstants::atomicMass<double>();    // g, CODATA 2022
     if (composition.size() != names.size()) {
         throw std::invalid_argument("Abel chemistry requires eleven transported species");
     }

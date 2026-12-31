@@ -10,17 +10,12 @@
 
 #include "compton_gas.hpp"
 #include "klein_nishina.hpp"
+#include "positronium_decay.hpp"
 #include "positronium_levels.hpp"
 #include "ps_continuum.hpp"
 #include "ps_matching.hpp"
 
 namespace radiation::angular::pairs::ps {
-
-// Vacuum lifetimes, Cooke et al. (2015), arXiv:1503.05755, p. 2.
-inline constexpr double paraSeconds = 125.e-12;
-inline constexpr double orthoSeconds = 142.05e-9;
-
-inline constexpr double cascadeSeconds = 3.19e-9;
 
 namespace detail {
 // Nonrelativistic reference. Keep its low-velocity cutoff and factors.

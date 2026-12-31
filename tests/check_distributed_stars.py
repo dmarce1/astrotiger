@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check local and two-owner Cen–Ostriker formation, feedback and restarts."""
 
+import sys
 import argparse
 import csv
 import filecmp
@@ -10,6 +11,9 @@ import re
 import shlex
 import subprocess
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools import physical_constants as pc
 
 
 BASE = "sod_3d_gravity_dm"
@@ -199,7 +203,7 @@ def main():
         cold = run(args, root / "before", False, first_only=True, feedback=False)
         lit = run(args, root / "transparent", False, first_only=True, uv=True)
         formed = (float(cold["stellar_mass"]) - float(lit["stellar_mass"])) / 0.25
-        expected = 4 * math.pi * 5e-14 * formed * (2.99792458e10 / 1e5) ** 2
+        expected = 4 * math.pi * 5e-14 * formed * (pc.SPEED_OF_LIGHT / 1e5) ** 2
         if (lit["steps"] != "1" or not math.isclose(float(lit["stellar_uv_energy"]),
                                                       expected, rel_tol=1e-7)):
             raise RuntimeError(f"Wrong stellar emission {lit}, expected {expected}")

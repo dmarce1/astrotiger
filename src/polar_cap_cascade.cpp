@@ -6,6 +6,7 @@
 #include <tuple>
 #include <utility>
 
+#include "physical_constants.hpp"
 #include "curvature_synchrotron.hpp"
 #include "kinetic_magnetic_pairs.hpp"
 #include "polar_cap_cascade.hpp"
@@ -17,7 +18,7 @@ using gap::c;
 using gap::rest;
 using magnetic::Mode;
 constexpr double fieldUnit = magnetic::criticalGauss;
-constexpr double lambda = 3.8615926744e-11;
+constexpr double lambda = PhysicalConstants::electronReducedComptonWavelength<double>();
 
 void add(Light &dst, Light x) {
     dst.number += x.number;

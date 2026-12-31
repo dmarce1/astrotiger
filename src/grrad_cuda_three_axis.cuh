@@ -6,6 +6,7 @@
 
 #include <cuda_runtime.h>
 
+#include "physical_constants.hpp"
 #include "grrad_cuda_kinetics.hpp"
 #include "grrad_cuda_leptons.cuh"
 
@@ -20,7 +21,7 @@ struct ThreeData {
 
 namespace three {
 
-constexpr double pi = 3.141592653589793238462643383279502884;
+constexpr double pi = PhysicalConstants::pi<double>();
 constexpr int weights = 32;
 // Two bracketing samples for 8 log2(s), including every binary64 exponent.
 constexpr int rows = 8 * 1024 + 2;

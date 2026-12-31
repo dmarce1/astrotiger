@@ -4,6 +4,7 @@
 #include <iostream>
 #include <random>
 
+#include "physical_constants.hpp"
 #include "kinetic_magnetic_pairs.hpp"
 #include "packets.hpp"
 
@@ -15,7 +16,7 @@ int main(int argc, char **argv) try {
     int const nmu = number<int>(argv[2]), nphi = number<int>(argv[3]);
     require(alpha >= 0 && alpha <= .5 * tau && nmu > 0 && nphi > 0, "Invalid source parameters");
     Vec const moment{std::sin(alpha), 0, std::cos(alpha)};
-    constexpr double rest = 8.18710578e-7, h = 6.62607015e-27;
+    constexpr double rest = PhysicalConstants::electronRestEnergy<double>(), h = PhysicalConstants::planck<double>();
     constexpr double period = .01, radius = 1.2e6;
     // Across the slab, keep B in the plane of n and the magnetic axis.
     Segment slab{1 / lightSpeed, .165 * criticalGauss, 0, .1, .1, 1};

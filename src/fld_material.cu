@@ -6,6 +6,7 @@
 
 #include <cuda_runtime.h>
 
+#include "physical_constants.hpp"
 #include "cuda_common.cuh"
 #include "fld_material.hpp"
 #include "planck.hpp"
@@ -19,7 +20,7 @@ using radiation::PlanckBand;
 // avoids cancellation in narrow groups (Lewis & McClarren, arXiv:2503.08892,
 // section 5.3). The C++17 device code uses the shifted nodes and unscaled
 // weights of the same eight-point Gauss-Legendre rule.
-constexpr double pi = 3.14159265358979323846;
+constexpr double pi = PhysicalConstants::pi<double>();
 constexpr double normalization = 15 / ((pi * pi) * (pi * pi));
 constexpr double maxWidth = 1.25;
 
