@@ -348,6 +348,31 @@ The isolated DG3 control changed from 3,520 to 2,176 elements.
 This short test exercises transfer and subsequent evolution. It does
 not establish a physical merger or long-term stability.
 
+### Local CPU predictors
+
+For the standalone binary calculation, set `mesh.distributed = false`
+before constructing `Grid<3, valencia::Coupled, 3>`. Call
+`grid.stepLocal(dt, workers)` with a positive count that includes the
+calling thread. The normal `step(dt)` keeps a serial predictor on each locality.
+`stepLocal` rejects distributed grids. It uses at most one worker per block
+and inherits the process CPU set. Reserve physical cores for the team.
+
+Following the separation of predictors and Riemann solves in
+[Charrier et al., Algorithm 1](https://arxiv.org/pdf/1806.07984#page=6),
+each worker advances a disjoint set of blocks with private predictor
+storage. Faces inside a block use the same worker. Workers join before
+the ordered cross-block fluxes, boundary mass sum and final limiter pass.
+A worker exception is rethrown after all joins. As with `step`, reinitialize
+the grid after a failed in-place update.
+
+The orbital regression above also ran with one, two and four local threads
+through the first three steps. Binary comparisons against the original
+serial path covered initialization, each step and the mesh change at step
+two. All 63 fields in visitation order, quadrature weights, positions,
+levels, times, mass and energy adjustments, outward flux and limiter
+counters matched byte for byte. These are correctness checks on one
+machine, with no scaling or multi-locality claim.
+
 Run `ctest --test-dir "$build" -R '^RelativisticAMR[.]BSk24$' --output-on-failure`
 after building `check_relativistic_bsk24` to exercise the cold deficit,
 safe coarsening next to retained material, refinement, atmosphere

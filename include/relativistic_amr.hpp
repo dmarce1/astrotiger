@@ -16,6 +16,7 @@
 
 #include "amr_distribution.hpp"
 #include "relativistic_faces.hpp"
+#include "relativistic_predictors.hpp"
 
 namespace amr::relativistic {
 
@@ -681,7 +682,7 @@ private:
         return dt * volume(p) * blocks_[p].invH * out / Space::weights[0];
     }
 
-    void stepDG(double dt) {
+    void stepDG(double dt, int workers = 1) {
         using Face = Faces<D, Model, N>;
         Face const face(params_);
         auto reference = [&](Cell c) -> Element const * {
@@ -705,11 +706,12 @@ private:
                 }
             }
         };
-        collective([&] {
+        auto predict = [&](int lane, int lanes) {
+            PredictorCounts counts;
             fo_ccz4::ElementSolver<D, N, Model> solver(params_);
             std::vector<Element> work(workSize() - N);
             auto &incoming = work.back();
-            for (int p = 0; p < int(layout_.size()); ++p) {
+            for (int p = lane; p < int(layout_.size()); p += lanes) {
                 if (!owns(p)) continue;
                 auto &b = blocks_[p];
                 b.rate.resize(2 * D * area());
@@ -738,14 +740,19 @@ private:
                         offset += stride;
                     }
                 }
-                if constexpr (matter)
-                    if (mesh_.isolated && mesh_.trackOutflow) outwardMass_ += boundaryMass(p, dt);
-                updates_ += b.u.size();
+                counts.elements += b.u.size();
             }
             if constexpr (matter) {
-                limited_ += solver.statistics().limitedCells;
-                retries_ += solver.statistics().predictorFallbacks;
+                counts.limited = solver.statistics().limitedCells;
+                counts.retries = solver.statistics().predictorFallbacks;
             }
+            return counts;
+        };
+        collective([&] {
+            auto const counts = workers == 1 ? predict(0, 1) : localPredictors(int(layout_.size()), workers, predict);
+            updates_ += counts.elements;
+            limited_ += counts.limited;
+            retries_ += counts.retries;
         });
         exchange(points, [&](Cell c, bool, int sign, auto const &send) {
             for (auto &u : edge(c, 0, sign)) send(u);
@@ -757,6 +764,8 @@ private:
             // giving zero strong-form fluctuation.
             for (int p = 0; p < int(layout_.size()); ++p) {
                 if (!owns(p)) continue;
+                if constexpr (matter)
+                    if (mesh_.isolated && mesh_.trackOutflow) outwardMass_ += boundaryMass(p, dt);
                 for (auto &e : blocks_[p].u) {
                     for (auto &u : e) {
 #ifndef NDEBUG
@@ -896,6 +905,16 @@ public:
         ready_ = false;
         if constexpr (N > 1) stepDG(dt);
         else stepFV(dt);
+        ready_ = true;
+    }
+
+    // Local CPU driver only. Never start nested teams in an HPX evolution.
+    void stepLocal(double dt, int workers) requires (D == 3 && N == 3 && std::is_same_v<Model, valencia::Coupled>) {
+        requireReady();
+        if (mesh_.distributed || workers < 1 || !(dt > 0 && std::isfinite(dt)))
+            throw std::invalid_argument("Expected a local DG grid, positive worker count and finite positive step");
+        ready_ = false;
+        stepDG(dt, workers);
         ready_ = true;
     }
 
