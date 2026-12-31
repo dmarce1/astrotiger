@@ -118,6 +118,42 @@ TEST(Chemistry, MoleculesAndIsotopesHaveDistinctIdentities) {
     EXPECT_EQ(Composition::parse(all.format()), all);
 }
 
+TEST(Chemistry, MassNumbersRejectMoleculeWithoutChangingComposition) {
+    auto c = Composition::parse("H-1,H2");
+    auto const original = c;
+    EXPECT_THROW(c.useMassNumbers(), std::invalid_argument);
+    EXPECT_EQ(c, original);
+}
+
+TEST(Chemistry, MassNumbersRejectUnspecifiedIsotopeOrMixtureWithoutChangingComposition) {
+    for (auto text : {"H-1,He", "H-1,{{0.5,D},{0.5,He-4}}"}) {
+        SCOPED_TRACE(text);
+        auto c = Composition::parse(text);
+        auto const original = c;
+        EXPECT_THROW(c.useMassNumbers(), std::invalid_argument);
+        EXPECT_EQ(c, original);
+    }
+}
+
+TEST(Chemistry, MassNumbersUsePureIsotopeWeights) {
+    auto c = Composition::parse("H-1,D,He-4");
+    auto const original = c;
+    c.useMassNumbers();
+    EXPECT_EQ(c.format(), original.format());
+    ASSERT_EQ(c.size(), 3u);
+    EXPECT_EQ(c.abundances(0), (chemistry::Abundances{1., 0., 1., 1.}));
+    EXPECT_EQ(c.abundances(1), (chemistry::Abundances{0.5, 0., 0.5, 0.5}));
+    EXPECT_EQ(c.abundances(2), (chemistry::Abundances{0.25, 0., 0.25, 0.5}));
+}
+
+TEST(Chemistry, MassNumbersConversionIsIdempotent) {
+    auto c = Composition::parse("H-1,D,He-4");
+    c.useMassNumbers();
+    auto const converted = c;
+    c.useMassNumbers();
+    EXPECT_EQ(c, converted);
+}
+
 TEST(Chemistry, ProjectChemicalAndElementalMassOnSpeciesMajorPlanes) {
     auto const c = Composition::parse("{{.5,H},{.25,H2},{.25,He}},{{.5,H2},{.5,CO}},HD");
     // Each consecutive pair is one evolved field on a two-cell patch.
