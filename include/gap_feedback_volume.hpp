@@ -88,6 +88,9 @@ public:
             if (std::signbit(d.magnetic) != std::signbit(site.initial.magnetic)) {
                 throw std::domain_error("Gap magnetic polarity changed");
             }
+            if constexpr (requires { p.backend.checkFrame(f, axis); }) {
+                p.backend.checkFrame(f, axis);
+            }
             r = p.backend.advance(d);
             // Constant area, uniform lapse. The kinetic solution owns
             // the mean parallel field. Its fluctuations remain subgrid.
@@ -112,6 +115,9 @@ public:
         out.e = out.e + (target - before) * next.s;
         if (!(dot(out.e, out.e) < dot(out.b, out.b))) {
             throw std::domain_error("Magnetic dominance lost in active gap");
+        }
+        if constexpr (requires { p.backend.checkFrame(out, next); }) {
+            p.backend.checkFrame(out, next);
         }
         if constexpr (Track) {
             // SSPRK quadrature for E.J and the exact Killing energy of
