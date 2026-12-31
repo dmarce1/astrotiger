@@ -2,8 +2,8 @@
 #include <iostream>
 #include <type_traits>
 
-#include "constants.hpp"
 #include "mcfld/physical_constants.hpp"
+#include "constants.hpp"
 #include "physical_constants.hpp"
 
 namespace {

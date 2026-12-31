@@ -1,6 +1,6 @@
 #pragma once
 
-#include "physical_constants.hpp"
+#include <physical_constants.hpp>
 #include "mcfld/units.hpp"
 
 namespace mcfld::physical_constants {

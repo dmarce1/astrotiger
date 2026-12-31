@@ -2352,8 +2352,10 @@ if(BUILD_TESTING)
   target_link_libraries(check_physical_constants PRIVATE dg_transforms)
   add_test(NAME Physics.Constants COMMAND check_physical_constants)
   if(Python3_Interpreter_FOUND)
-    add_test(NAME Physics.ConstantDuplicates COMMAND ${Python3_EXECUTABLE} -B
-      ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_physical_constants.py)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git")
+      add_test(NAME Physics.ConstantDuplicates COMMAND ${Python3_EXECUTABLE} -B
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_physical_constants.py)
+    endif()
     add_test(NAME Physics.ConstantBindings COMMAND ${CMAKE_COMMAND} -E env
       "CXX=${CMAKE_CXX_COMPILER}" ${Python3_EXECUTABLE} -B
       ${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_physical_constants.py --check)

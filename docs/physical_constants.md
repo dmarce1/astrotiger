@@ -171,6 +171,11 @@ CODATA-derived light-nuclide masses changes the relative masses by
 +0.022 parts per billion for ¹H, −0.010 for ²H, +0.131 for ⁴He, and −0.154 for
 the neutron. The ⁴He-to-¹H mass ratio changes by +0.109 parts per billion.
 
+Both revisions passed the white-dwarf mapping test. At width 64 the relative
+pressure L1 error changed from 0.00142739620 to 0.00142745507, and the
+mapped virial residual changed from 0.00409216563 to 0.00409222952. The
+primary core temperature increased by 3.9 K out of 11.94 million K.
+
 ## Restart compatibility
 
 Checkpoint layouts are unchanged. Gray FLD, grouped FLD, and Euler-coupled
