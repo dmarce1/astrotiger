@@ -7,7 +7,9 @@
 #include <cstddef>
 #include <limits>
 #include <numbers>
+#include <span>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -131,11 +133,23 @@ class Magnetosphere {
         plane_.resize(layer_);
     }
 
-    template <int Stage, bool Track>
-    void stage(double dt, Budget &budget) {
+    template <int Stage, bool Track, class Surface, class Volume>
+    void stage(double dt, Budget &budget, Surface *surface, Volume *volume) {
+        if constexpr (!std::is_void_v<Volume>) {
+            volume->beginStage(*this);
+        }
         auto const &in = Stage == 1 ? data_ : work_;
         constexpr double fluxWeight = Stage == 3 ? 2. / 3 : 1. / 6;
         double const angle = mesh_.solidAngleStep();
+        // Both domains must see the *input* traction, before any stage writes.
+        // The policy supplies output conductor velocities for this same stage.
+        if constexpr (!std::is_void_v<Surface>) {
+            double const work = surface->template advance<Stage, Track>(
+                mesh_, std::span<Fields const>(in.data(), layer_), dt);
+            if constexpr (Track) {
+                budget.injected += work;
+            }
+        }
         for (int i = 0; i < grid_.radial; ++i) {
             bool const outer = i == grid_.radial - 1;
             for (int j = 0; j < grid_.polar; ++j) {
@@ -150,11 +164,24 @@ class Magnetosphere {
                     auto const m = trace(s.m, in), p = trace(s.p, in);
                     auto const w = trace(s.w, in), e = trace(s.e, in);
                     Vector const ce = g.physical(s.curl(l.e, h.e, m.e, p.e, w.e, e.e));
+                    Fields out;
+                    bool coupled = false;
                     Vector de{};
                     if (i != 0) {
                         Vector const ch = g.physical(s.curl(l.h, h.h, m.h, p.h, w.h, e.h));
                         double const rho = s.div(l.d, h.d, m.d, p.d, w.d, e.d) / g.volume();
-                        de = ch - transportCurrent(g, f, rho, ce, ch);
+                        // A patch supplies the entire stage, including its own
+                        // parallel field. Skip ideal current and projection.
+                        if constexpr (!std::is_void_v<Volume>) {
+                            if (!outer && volume->active(id)) {
+                                out = volume->template update<Stage, Track>(
+                                    g, data_[id], f, ce, ch, rho, dt);
+                                coupled = true;
+                            }
+                        }
+                        if (!coupled) {
+                            de = ch - transportCurrent(g, f, rho, ce, ch);
+                        }
                         if (outer) {
                             // Incoming transverse vacuum characteristics. The outer
                             // boundary is spherical and the shift purely tangential.
@@ -164,21 +191,36 @@ class Magnetosphere {
                         }
                     }
                     if constexpr (Track) {
-                        if (i == 0 || outer) {
-                            auto &sum = outer ? budget.escaped : budget.injected;
-                            sum += dt * fluxWeight * angle * outward(g, f).power;
+                        if constexpr (std::is_void_v<Surface>) {
+                            if (i == 0 || outer) {
+                                auto &sum = outer ? budget.escaped : budget.injected;
+                                sum += dt * fluxWeight * angle * outward(g, f).power;
+                            }
+                        } else if (outer) {
+                            auto const flux = outward(g, f);
+                            budget.escaped += dt * fluxWeight * angle * flux.power;
+                            surface->escape(dt * fluxWeight * angle * flux.torque);
                         }
                     }
-                    Fields out = detail::advance<Stage>(data_[id], f, de, -1 * ce, dt);
+                    if (!coupled) {
+                        out = detail::advance<Stage>(data_[id], f, de, -1 * ce, dt);
+                    }
                     if (i == 0) {
                         // The normal flux ADVECTS through Faraday's law. Never
                         // overwrite B after the curl, even on the moving pattern.
-                        out.e = conductor(g, out.b);
-                    } else {
+                        if constexpr (std::is_void_v<Surface>) {
+                            out.e = conductor(g, out.b);
+                        } else {
+                            out.e = surface->electric(g, out.b, j, k);
+                        }
+                    } else if (!coupled) {
                         Vector const before = out.e;
                         constrain<Track>(out.e, out.b, budget.local, weight);
                         if constexpr (Track) {
                             Vector const delta = before - out.e;
+                            if constexpr (!std::is_void_v<Surface>) {
+                                surface->correction(weight * g.c * cross(delta, out.b).z);
+                            }
                             budget.killingLoss += weight *
                                 (0.5 * g.alpha * dot(delta, before + out.e) -
                                     g.beta * cross(delta, out.b).z);
@@ -223,6 +265,31 @@ public:
                 }
             }
         }
+        curlPotential(omega);
+    }
+
+    // Sample covariant (s,theta,phi) components on this mesh. The discrete
+    // curl and admissible initial drift are shared with the analytic dipole.
+    static Magnetosphere fromPotential(Mesh mesh, double omega, auto sample) {
+        Magnetosphere result(std::move(mesh), omega);
+        auto const grid = result.grid_;
+        for (int i = 0; i < grid.radial; ++i) {
+            for (int j = 0; j < grid.polar; ++j) {
+                for (int k = 0; k < grid.azimuth; ++k) {
+                    Vector const a = sample(result.mesh_, i, j, k);
+                    if (!(std::isfinite(a.x) && std::isfinite(a.y) && std::isfinite(a.z))) {
+                        throw std::invalid_argument("Nonfinite FFE vector potential");
+                    }
+                    result.work_[result.index(i, j, k)].e = a;
+                }
+            }
+        }
+        result.curlPotential(omega);
+        return result;
+    }
+
+private:
+    void curlPotential(double omega) {
         auto potential = [&](Node n) { return work_[index(n.i, n.j, n.k)].e; };
         for (int i = 0; i < grid_.radial; ++i) {
             for (int j = 0; j < grid_.polar; ++j) {
@@ -242,6 +309,7 @@ public:
         }
     }
 
+public:
     // Analytic stationary wind for spherical backgrounds with constant
     // azimuthal shift. All fields subsequently use the full 3D evolution.
     Magnetosphere(Mesh mesh, double omega, MichelWind wind)
@@ -287,17 +355,44 @@ public:
 
     template <bool Track = false>
     Budget step(double dt) {
+        return stepImpl<Track, void, void>(dt, nullptr, nullptr);
+    }
+
+    template <bool Track = false, class Surface>
+    Budget step(double dt, Surface &surface) {
+        return stepImpl<Track, Surface, void>(dt, &surface, nullptr);
+    }
+
+    template <bool Track = false, class Volume>
+    Budget stepVolume(double dt, Volume &volume) {
+        return stepImpl<Track, void>(dt, nullptr, &volume);
+    }
+
+    template <bool Track = false, class Surface, class Volume>
+    Budget step(double dt, Surface &surface, Volume &volume) {
+        return stepImpl<Track>(dt, &surface, &volume);
+    }
+
+private:
+    template <bool Track, class Surface, class Volume>
+    Budget stepImpl(double dt, Surface *surface, Volume *volume) {
         if (!(dt > 0 && dt <= mesh_.maxStep() && time_ + dt > time_)) {
             throw std::invalid_argument("Invalid 3D FFE time step");
         }
+        if constexpr (!std::is_void_v<Volume>) {
+            if (!(dt <= volume->maxStep())) {
+                throw std::invalid_argument("Time step exceeds FFE patch limit");
+            }
+        }
         Budget budget;
-        stage<1, Track>(dt, budget);
-        stage<2, Track>(dt, budget);
-        stage<3, Track>(dt, budget);
+        stage<1, Track>(dt, budget, surface, volume);
+        stage<2, Track>(dt, budget, surface, volume);
+        stage<3, Track>(dt, budget, surface, volume);
         time_ += dt;
         return budget;
     }
 
+public:
     Flux flux(int i) const {
         Flux sum;
         for (int j = 0; j < grid_.polar; ++j) {
