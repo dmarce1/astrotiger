@@ -94,10 +94,14 @@ coverage from a Cartesian case or from another method on the same chart.
 
 | Phase | Geometry | Method, order and stepper | Physics | Execution, AMR, backend | Next evidence |
 |---|---|---|---|---|---|
-| 01–02 | finite regular charts | analytic maps and common face quadrature, no solver | geometry only | L CPU, static 1:1 and 2:1, H exchange fixture | **Checked** [local absolute integrals and separate HPX migration evidence](coord_release_checks.md). Joint build pending |
-| 03 | identity, warp, annulus, disk, cylinder, ball | modal P2 RK first | advection and Euler | L CPU U/F | All modes constant, MMS, seam vortex, shock and rotation. ADER needs separate predictor checks |
-| 04–06 | approved regular charts | Q3 nodal, FV WENO and modal by order, RK then ADER | Newtonian gas | L then H CPU, evolving A | Limiters, stencil moments, transfer, subcycling, restart and rejected steps |
-| 07–09 | finite charts and seams | elliptic solve, transport, IMEX, diffusion, particles | gravity, radiation, gas, dust, packets | L/H CPU U/F/A per pair | Force and work, overlap exchange, deposition and migration |
+| 01–02 | finite regular charts | analytic maps and common face quadrature | geometry | L CPU, static 1:1 and 2:1, H exchange fixture | **Checked** [absolute integrals and HPX migration](coord_release_checks.md). Qualify each production route separately |
+| 03 | identity and curved static forests | [modal DG](coord_modal_hydro.md), SSP RK3 | Euler | L CPU U/F | **Checked** curved and hanging interfaces, vortex, rotation and shocks. ADER remains separate |
+| 04 | static mapped leaves | [nodal DG](coord_nodal_dg.md), P1–P3 transport | Euler | L CPU U/F | **Checked** RK and ADER references. Extend to changing meshes and restart |
+| 05 | static mapped leaves | [finite volume](coord_weno.md), constant and physical quadratic reconstruction | Euler | L CPU U/F | **Checked** physical means, stencils and SSP RK3. Exercise evolving meshes |
+| 06 | disk with reversed hanging seam | [linear modal DG](coord_amr.md), SSP RK3 | Euler contact | L CPU A | **Checked** synchronized transfer and evolution. Test subcycling, distributed ownership and restart |
+| 07 | finite 3D leaves | [isolated potential and acceleration](coord_gravity.md) | Newtonian gravity | L CPU reference | Couple force and work to gas and verify energy |
+| 08 | static mapped leaves | [modal transport](coord_radiation.md), SSP RK3 | gray M1 | L CPU reference | **Checked** thin transport and separate material point budgets. Couple to gas and test thick transport |
+| 09 | finite charts and seams | [physical position lookup](coord_particles.md) | particles | L CPU static | Check deposition, migration and particle advance |
 | 10–11 | regular charts and physical metrics | CT, GLM, Valencia, FO-CCZ4 and GR radiation per method | MHD, SR, GR | L/H CPU per solver and hierarchy | Magnetic flux and divergence, tensor frames, recovery, constraints and proper measures |
-| 12 | stretched shell, spatial or null infinity, reduced axes/poles | separate regularized equations and endpoint rules | elliptic, wave or reduced system | individual CPU routes | Check endpoint and asymptotic data. Keep each singular chart disabled until its own gate passes |
+| 12 | stretched shell, spatial or null infinity, reduced axes/poles | separate regularized equations and endpoint rules | elliptic, wave or reduced system | individual CPU routes | Use [analytic profiles](coord_outer.md) to check endpoint and asymptotic data before enabling any singular chart |
 | 13 | each qualified CPU tuple | same order and integrator | same active physics | SIMD, CUDA and H separately | [Matched regressions and measurements](coord_release_checks.md) with proof of actual execution |

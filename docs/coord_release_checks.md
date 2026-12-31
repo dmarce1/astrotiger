@@ -1,5 +1,32 @@
 # Evidence for the mapped grid release matrix
 
+## Wave 3 CPU components on Sagan
+
+Starting from `13dd6fcc`, the joint build combines synchronized AMR
+(`5109b2f0`), radiation (`de42f468`), nodal DG (`9cb2e0bd`) and finite
+volumes (`e83bc315`). GCC 15 passed all 28 single-locality Release
+checks under `Coord.` and all 14 Debug checks outside the evolution
+suite with AddressSanitizer and UndefinedBehaviorSanitizer. The earlier
+forest exchange is separate. These results cover the tested components
+and their common interfaces. No mapped production dispatch, distributed
+adaptive evolution or GPU execution is implied.
+
+[Coord.SectorMoments](../tests/coord_release/check_moments.cpp) compares
+projected P2 modal DG, three-node nodal DG and finite-volume means against
+closed-form physical integrals over 88 annular sectors at two levels.
+The test uses density $1+r^2$, Cartesian momentum $(x/4,y/8)$ and energy
+density 5. Each radial integral includes the polar weight $r$. The angular
+index starts at the positive x-axis. An initial extra half turn in the
+reference reversed both momentum signs and failed the check.
+
+For three Gauss nodes, the angular integral of sine or cosine has error
+at most $h^7/2016000$ for angular width $h$, since the absolute sixth
+derivative is bounded by one. The test multiplies this by the radial
+moment and checks both rescaled momenta separately. Each method must
+also reject a reflected momentum and a density integrated with uniform
+radial weight. This projection test leaves reconstruction, time stepping
+and seam fluxes to their respective evolution tests.
+
 ## Combined CPU checks on Sagan
 
 The root CMake build registers the geometry, forest and independent
