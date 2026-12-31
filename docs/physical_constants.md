@@ -21,9 +21,6 @@ geometric length uses the nominal mass parameter directly.
 | `electronVolt` | 1.602176634e-12 | erg/eV, exact SI energy conversion | [BIPM SI Brochure, 9th ed.](https://www.bipm.org/en/publications/si-brochure) |
 | `atomicMass` | 1.66053906892e-24 | g, measured | [CODATA 2022 (Rev. Mod. Phys. 97, 025002)](https://doi.org/10.1103/RevModPhys.97.025002) |
 | `electronMass` | 9.1093837139e-28 | g, measured | [CODATA 2022 (Rev. Mod. Phys. 97, 025002)](https://doi.org/10.1103/RevModPhys.97.025002) |
-| `protonMass` | 1.67262192595e-24 | g, measured | [CODATA 2022 (Rev. Mod. Phys. 97, 025002)](https://doi.org/10.1103/RevModPhys.97.025002) |
-| `neutronMass` | 1.67492750056e-24 | g, measured | [CODATA 2022](https://doi.org/10.1103/RevModPhys.97.025002) |
-| `deuteronMass` | 3.3435837768e-24 | g, measured | [CODATA 2022 (Rev. Mod. Phys. 97, 025002)](https://doi.org/10.1103/RevModPhys.97.025002) |
 | `fineStructure` | 7.2973525643e-3 | dimensionless, measured | [CODATA 2022 (Rev. Mod. Phys. 97, 025002)](https://doi.org/10.1103/RevModPhys.97.025002) |
 | `solarMassParameter` | 1.3271244e26 | cm³/s², exact nominal | [IAU 2015 Resolution B3](https://doi.org/10.3847/0004-6256/152/2/41) |
 | `solarRadius` | 6.957e10 | cm, exact nominal | [IAU 2015 Resolution B3](https://doi.org/10.3847/0004-6256/152/2/41) |
@@ -33,7 +30,10 @@ geometric length uses the nominal mass parameter directly.
 | `deuteriumIonization` | 2.1793022287232933728746E-11 | erg, evaluated from 13.602134636569 eV | [NIST ASD v5.12](https://doi.org/10.18434/T4W30F) |
 | `heliumIonization` | 3.9393340164492568974E-11 | erg, measured He I threshold (24.587389011 eV) | [NIST ASD v5.12](https://doi.org/10.18434/T4W30F) |
 | `heliumPlusIonization` | 8.71868724037727080788E-11 | erg, evaluated He II threshold (54.4177655282 eV) | [NIST ASD v5.12](https://doi.org/10.18434/T4W30F) |
-| `helium4RelativeMass` | 4.002603254130 | dimensionless, evaluated | [AME2020 Table I](https://doi.org/10.1088/1674-1137/abddaf) |
+| `hydrogenRelativeMass` | 1.007825031907 | dimensionless, evaluated | [AME2026 Table A](https://doi.org/10.1088/1674-1137/aebceb) |
+| `deuteriumRelativeMass` | 2.014101777844 | dimensionless, evaluated | [AME2026 Table A](https://doi.org/10.1088/1674-1137/aebceb) |
+| `helium4RelativeMass` | 4.002603254655 | dimensionless, evaluated | [AME2026 Table A](https://doi.org/10.1088/1674-1137/aebceb) |
+| `neutronRelativeMass` | 1.008664915901 | dimensionless, evaluated | [AME2026 Table A](https://doi.org/10.1088/1674-1137/aebceb) |
 | `paraPositroniumLifetime` | 125 × 10⁻¹² | s, evaluated vacuum lifetime | [Cooke et al. (2015), Sec. I](https://arxiv.org/abs/1503.05755) |
 | `orthoPositroniumLifetime` | 142.05 × 10⁻⁹ | s, evaluated vacuum lifetime | [Cooke et al. (2015), Sec. I](https://arxiv.org/abs/1503.05755) |
 
@@ -62,10 +62,11 @@ geometric length uses the nominal mass parameter directly.
 | `criticalMagneticField` | G | Schwinger field B_Q = m_e c²/(e λ̄_e) |
 | `stefanBoltzmann` | erg/(cm² s K⁴) | Stefan–Boltzmann constant σ = π² k_B⁴/(60 ℏ³ c²) |
 | `radiationConstant` | erg/(cm³ K⁴) | Radiation constant a = 4σ/c |
-| `hydrogenMass` | g | Neutral ¹H mass m_H = m_p + m_e − I_H/c² |
-| `deuteriumMass` | g | Neutral ²H mass m_D = m_d + m_e − I_D/c² |
-| `hydrogenRelativeMass` | 1 | Relative ¹H mass A_r(¹H) = m_H/m_u |
-| `deuteriumRelativeMass` | 1 | Relative ²H mass A_r(²H) = m_D/m_u |
+| `hydrogenMass` | g | Neutral ¹H mass m_H = A_r(¹H) m_u |
+| `deuteriumMass` | g | Neutral ²H mass m_D = A_r(²H) m_u |
+| `protonMass` | g | Proton mass m_p = m_H − m_e + I_H/c² |
+| `deuteronMass` | g | Deuteron mass m_d = m_D − m_e + I_D/c² |
+| `neutronMass` | g | Neutron mass m_n = A_r(n) m_u |
 | `protonRelativeMass` | 1 | Relative proton mass = m_p/m_u |
 | `deuteronRelativeMass` | 1 | Relative deuteron mass = m_d/m_u |
 | `heliumToHydrogenMassRatio` | 1 | ⁴He/¹H mass ratio = A_r(⁴He)/A_r(¹H) |
@@ -164,6 +165,11 @@ and translational sums reproduced the previous mass-action fixtures within
 4 × 10⁻¹² before the same formulas were evaluated with the new constants.
 Boltzmann transfer snapshots reflect the new constants. The independent CAMB
 reference and solver convergence bounds retain their previous tolerances.
+
+Using AME2026 Table A in place of the former AME2020 helium mass and
+CODATA-derived light-nuclide masses changes the relative masses by
++0.022 parts per billion for ¹H, −0.010 for ²H, +0.131 for ⁴He, and −0.154 for
+the neutron. The ⁴He-to-¹H mass ratio changes by +0.109 parts per billion.
 
 ## Restart compatibility
 

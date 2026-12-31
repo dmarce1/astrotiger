@@ -44,12 +44,6 @@ class PhysicalConstants {
     static constexpr long double atomicMassValue = 1.66053906892e-24L;
     // g, measured. CODATA 2022 (Rev. Mod. Phys. 97, 025002), https://doi.org/10.1103/RevModPhys.97.025002
     static constexpr long double electronMassValue = 9.1093837139e-28L;
-    // g, measured. CODATA 2022 (Rev. Mod. Phys. 97, 025002), https://doi.org/10.1103/RevModPhys.97.025002
-    static constexpr long double protonMassValue = 1.67262192595e-24L;
-    // g, measured. CODATA 2022 (Rev. Mod. Phys. 97, 025002), https://doi.org/10.1103/RevModPhys.97.025002
-    static constexpr long double neutronMassValue = 1.67492750056e-24L;
-    // g, measured. CODATA 2022 (Rev. Mod. Phys. 97, 025002), https://doi.org/10.1103/RevModPhys.97.025002
-    static constexpr long double deuteronMassValue = 3.3435837768e-24L;
     // dimensionless, measured. CODATA 2022 (Rev. Mod. Phys. 97, 025002), https://doi.org/10.1103/RevModPhys.97.025002
     static constexpr long double fineStructureValue = 7.2973525643e-3L;
     // cm³/s², exact nominal. IAU 2015 Resolution B3, https://doi.org/10.3847/0004-6256/152/2/41
@@ -68,8 +62,12 @@ class PhysicalConstants {
     static constexpr long double heliumIonizationValue = 3.9393340164492568974E-11L;
     // erg, evaluated He II threshold (54.4177655282 eV). NIST ASD v5.12, https://doi.org/10.18434/T4W30F
     static constexpr long double heliumPlusIonizationValue = 8.71868724037727080788E-11L;
-    // dimensionless, evaluated. AME2020 Table I, https://doi.org/10.1088/1674-1137/abddaf
-    static constexpr long double helium4RelativeMassValue = 4.002603254130L;
+    // Dimensionless, evaluated from measurements. AME2026 Table A,
+    // Chin. Phys. C 50, 120003, https://doi.org/10.1088/1674-1137/aebceb
+    static constexpr long double hydrogenRelativeMassValue = 1.007825031907L;
+    static constexpr long double deuteriumRelativeMassValue = 2.014101777844L;
+    static constexpr long double helium4RelativeMassValue = 4.002603254655L;
+    static constexpr long double neutronRelativeMassValue = 1.008664915901L;
 
     // s, evaluated vacuum lifetime (para 1S). Cooke et al. (2015), Sec. I,
     // https://arxiv.org/abs/1503.05755, citing the vacuum measurement and QED.
@@ -96,12 +94,6 @@ public:
     template <class T = long double>
     static consteval T electronMass() { return convert<T>(electronMassValue); }
     template <class T = long double>
-    static consteval T protonMass() { return convert<T>(protonMassValue); }
-    template <class T = long double>
-    static consteval T neutronMass() { return convert<T>(neutronMassValue); }
-    template <class T = long double>
-    static consteval T deuteronMass() { return convert<T>(deuteronMassValue); }
-    template <class T = long double>
     static consteval T fineStructure() { return convert<T>(fineStructureValue); }
     template <class T = long double>
     static consteval T solarMassParameter() { return convert<T>(solarMassParameterValue); }
@@ -120,7 +112,13 @@ public:
     template <class T = long double>
     static consteval T heliumPlusIonization() { return convert<T>(heliumPlusIonizationValue); }
     template <class T = long double>
+    static consteval T hydrogenRelativeMass() { return convert<T>(hydrogenRelativeMassValue); }
+    template <class T = long double>
+    static consteval T deuteriumRelativeMass() { return convert<T>(deuteriumRelativeMassValue); }
+    template <class T = long double>
     static consteval T helium4RelativeMass() { return convert<T>(helium4RelativeMassValue); }
+    template <class T = long double>
+    static consteval T neutronRelativeMass() { return convert<T>(neutronRelativeMassValue); }
 
     template <class T = long double>
     static consteval T paraPositroniumLifetime() { return convert<T>(paraPositroniumLifetimeValue); }
@@ -313,40 +311,46 @@ public:
         return convert<T>(planckValue * speedOfLightValue / boltzmannValue);
     }
 
-    // Neutral ¹H mass m_H = m_p + m_e − I_H/c².
+    // Neutral ¹H mass m_H = A_r(¹H) m_u.
     template <class T = long double>
     static consteval T hydrogenMass() {
-        return convert<T>(protonMassValue + electronMassValue - hydrogenIonizationValue / speedOfLightSquared());
+        return convert<T>(hydrogenRelativeMassValue * atomicMassValue);
     }
 
-    // Neutral ²H mass m_D = m_d + m_e − I_D/c².
+    // Neutral ²H mass m_D = A_r(²H) m_u.
     template <class T = long double>
     static consteval T deuteriumMass() {
-        return convert<T>(deuteronMassValue + electronMassValue - deuteriumIonizationValue / speedOfLightSquared());
+        return convert<T>(deuteriumRelativeMassValue * atomicMassValue);
     }
 
-    // Relative ¹H mass A_r(¹H) = m_H/m_u.
+    // Proton mass m_p = m_H − m_e + I_H/c².
     template <class T = long double>
-    static consteval T hydrogenRelativeMass() {
-        return convert<T>(hydrogenMass() / atomicMassValue);
+    static consteval T protonMass() {
+        return convert<T>(hydrogenMass() - electronMassValue + hydrogenIonizationValue / speedOfLightSquared());
     }
 
-    // Relative ²H mass A_r(²H) = m_D/m_u.
+    // Deuteron mass m_d = m_D − m_e + I_D/c².
     template <class T = long double>
-    static consteval T deuteriumRelativeMass() {
-        return convert<T>(deuteriumMass() / atomicMassValue);
+    static consteval T deuteronMass() {
+        return convert<T>(deuteriumMass() - electronMassValue + deuteriumIonizationValue / speedOfLightSquared());
+    }
+
+    // Neutron mass m_n = A_r(n) m_u.
+    template <class T = long double>
+    static consteval T neutronMass() {
+        return convert<T>(neutronRelativeMassValue * atomicMassValue);
     }
 
     // Relative proton mass = m_p/m_u.
     template <class T = long double>
     static consteval T protonRelativeMass() {
-        return convert<T>(protonMassValue / atomicMassValue);
+        return convert<T>(protonMass() / atomicMassValue);
     }
 
     // Relative deuteron mass = m_d/m_u.
     template <class T = long double>
     static consteval T deuteronRelativeMass() {
-        return convert<T>(deuteronMassValue / atomicMassValue);
+        return convert<T>(deuteronMass() / atomicMassValue);
     }
 
     // ⁴He/¹H mass ratio = A_r(⁴He)/A_r(¹H).

@@ -21,6 +21,14 @@ static_assert(P::speedOfLight() == 29979245800.L);
 static_assert(P::gravitationalConstant() == 6.67430e-8L);
 static_assert(P::astronomicalUnit() == 14959787070000.L);
 static_assert(P::solarMassParameter() == 1.3271244e26L);
+// AME2026 (Chin. Phys. C 50, 120003), Table A.
+static_assert(P::hydrogenRelativeMass() == 1.007825031907L);
+static_assert(P::deuteriumRelativeMass() == 2.014101777844L);
+static_assert(P::helium4RelativeMass() == 4.002603254655L);
+static_assert(P::neutronRelativeMass() == 1.008664915901L);
+static_assert(near(P::protonMass(), 1.67262192595e-24L, 1.e-9L));
+static_assert(near(P::deuteronMass(), 3.3435837768e-24L, 1.e-9L));
+static_assert(near(P::neutronMass(), 1.67492750056e-24L, 1.e-9L));
 static_assert(near(P::reducedPlanck(), 1.054571817e-27L, 1.e-9L));
 static_assert(near(P::stefanBoltzmann(), 5.670374419e-5L, 1.e-9L));
 static_assert(near(P::thomsonCrossSection(), 6.6524587051e-25L, 1.e-9L));
