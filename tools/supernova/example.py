@@ -4,14 +4,14 @@ import argparse
 import csv
 from dataclasses import asdict
 import json
-from math import sqrt
+from math import sqrt, ulp
 from pathlib import Path
 
 import numpy as np
 
 from .artis import export
 from .ejecta import History, Trace, remap
-from .transport import DAY, light_curve, line_847, spectrum
+from .transport import C, DAY, light_curve, line_847, spectrum
 
 SUN = 1.98847e33
 
@@ -41,6 +41,21 @@ def fixture():
     return times, traces, edges
 
 
+def _line_bins(model):
+    # Only the outermost Ni/Co source sets the maximum projected speed.
+    speed = next((float(edge) for edge, shell in zip(reversed(model.edges), reversed(model.isotopes))
+                  if shell.get("ni56") or shell.get("co56")), 0.)
+    # Retain the 740–956 keV grid. Match line_847's velocity mapping at its edges.
+    offset = 847 - 740
+    while C * (offset / 847.) < speed:
+        offset += 2
+    bins = range(847 - offset, max(956, 847 + offset) + 1, 2)
+    if bins[0] == 0:
+        # line_847 requires positive energies. This endpoint still maps to -c.
+        return [ulp(847.) / 4, *bins[1:]]
+    return bins
+
+
 def write(directory, model, *, artis=False):
     """Write inventories, a bolometric light curve and two time series of spectra."""
     directory = Path(directory)
@@ -63,7 +78,7 @@ def write(directory, model, *, artis=False):
     with (directory/"co56.csv").open("x") as f:
         writer = csv.writer(f)
         writer.writerow(["day", "lower_keV", "upper_keV", "photons_s"])
-        bins = range(740, 957, 2)
+        bins = _line_bins(model)
         for day in (10., 30., 60., 100., 200.):
             line = line_847(*profile, day, bins)
             writer.writerows((day, lo, hi, y) for lo, hi, y in zip(bins, bins[1:], line))

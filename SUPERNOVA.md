@@ -36,7 +36,7 @@ solution. The shell edges are 0, 6,000, 10,000 and 15,000 km/s.
 | `ejecta.json` | Integrated ejected and bound isotope masses in g, shell edges in cm/s, shell masses and isotope inventories in g, expansion and kinetic-energy diagnostics |
 | `light_curve.csv` | Day, instantaneous powers in erg/s, photosphere radius in cm and temperature in K where present, chain masses in g and cumulative energies in erg |
 | `continuum.csv` | Emergent thermal spectral luminosity per Å. No rows for optically thin epochs |
-| `co56.csv` | Escaping unscattered Co-56 847 keV line photons per second in each energy bin |
+| `co56.csv` | Escaping unscattered Co-56 847 keV line photons per second in 2 keV bins from 740 to 956 keV, extended as needed to cover the fastest shell containing Ni-56 or Co-56 |
 | `artis/` | Optional 1D model and abundance files, before external spectral synthesis |
 
 The [network](tools/supernova/NETWORK.md) uses the strong and electromagnetic
