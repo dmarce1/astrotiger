@@ -68,6 +68,9 @@ def _interval(history, j, k, prior, age, origin, bulk):
 def assess(history, *, explosion_s, origin, bulk, intervals=2, tolerance=0.05):
     """Use disjoint late intervals ending at the last accepted sample."""
     explosion_s = float(explosion_s)
+    # Keep comparisons in double precision even for a single-precision limit.
+    if isinstance(tolerance, (np.float16, np.float32, np.float64)):
+        tolerance = float(tolerance)
     if intervals < 2 or not 0 < tolerance < 1 or not isfinite(explosion_s):
         raise ValueError("Require two or more intervals and a valid epoch and tolerance")
     origin, bulk = (np.asarray(v, dtype=float) for v in (origin, bulk))

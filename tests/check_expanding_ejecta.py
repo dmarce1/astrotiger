@@ -83,6 +83,51 @@ class Expansion(unittest.TestCase):
             model = remap(h.times, h, [0., 9.e8, 2.e9], **self.options, freeze_cold=True)
             self.assertEqual((model.diagnostics["prior_age_s"], model.age_s), (90., 100.))
 
+    def at_energy_ratio(self, ratio):
+        # One unbound tracer and powers of two keep the measured ratio exact.
+        speed = 2.**29
+        self.times = np.array([1., 2., 4.])
+        self.seeds[:, 0] = 1.
+        self.rows = np.zeros((3, 3, 10))
+        self.rows[:, :, 6] = [[64.], [8.], [1.]]
+        self.rows[:, :, 7] = 1.e6
+        self.rows[:, 0, 0] = speed*self.times
+        self.rows[:, 0, 3] = speed
+        self.rows[:, 0, 8] = .5*speed**2*ratio
+        self.rows[:, 1:, 9] = -1.
+        return self.history()
+
+    def test_assess_tolerance(self):
+        limit = 2.**-4
+        options = dict(origin=[0.]*3, bulk=[0.]*3, explosion_s=0.)
+        for boundary in (limit, limit/2):
+            for ratio in (boundary, float(np.nextafter(boundary, np.inf))):
+                h = self.at_energy_ratio(ratio)
+                reference = assess(h, tolerance=limit, **options)
+                self.assertEqual(reference["intervals"][-1]["metrics"]["internal_to_kinetic"], ratio)
+                self.assertIs(reference["passed"], ratio <= limit)
+                self.assertIs(reference["passed_tighter"], ratio <= limit/2)
+                for dtype in (np.float16, np.float32, np.float64):
+                    result = assess(h, tolerance=dtype(limit), **options)
+                    with self.subTest(ratio=ratio, dtype=dtype):
+                        self.assertEqual(result, reference)
+                    with self.subTest(json=ratio, dtype=dtype):
+                        self.assertEqual(json.dumps(result, allow_nan=False), json.dumps(reference, allow_nan=False))
+
+    def test_remap_tolerance(self):
+        limit = 2.**-4
+        for ratio in (limit, float(np.nextafter(limit, np.inf))):
+            h = self.at_energy_ratio(ratio)
+            for dtype in (float, np.float16, np.float32, np.float64):
+                with self.subTest(ratio=ratio, dtype=dtype):
+                    args = (h.times, h, [0., 2.**29])
+                    if ratio == limit:
+                        model = remap(*args, tolerance=dtype(limit), freeze_cold=True)
+                        self.assertEqual(model.diagnostics["internal_to_kinetic"], ratio)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "free expansion"):
+                            remap(*args, tolerance=dtype(limit), freeze_cold=True)
+
     def test_first_interval_can_fail(self):
         self.rows[0, :2, 6] /= 1.04
         result = assess(self.history(), **self.options)
