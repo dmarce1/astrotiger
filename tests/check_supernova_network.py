@@ -53,6 +53,53 @@ class ReplayChecks(unittest.TestCase):
         self.assertLess(control["he4"], 1.)
         self.assertEqual(burn(rho), control)
 
+    def test_carbon_transfer_precision(self):
+        for dtype in (np.float16, np.float32):
+            with self.subTest(dtype=dtype):
+                transfer = dtype(.1)
+                initial = {"c12": dtype(.5), "o16": dtype(.5)}
+                fuel = replace_carbon(initial, transfer)
+                network().molar(fuel)
+                self.assertEqual(float(fuel["c12"]), .5 - float(transfer))
+                self.assertEqual(float(fuel["ne22"]), float(transfer))
+                # Existing neon also needs to be added in replay precision.
+                enriched = {"c12": .5, "o16": .375, "ne22": dtype(.125)}
+                fuel = replace_carbon(enriched, transfer)
+                self.assertEqual(float(fuel["ne22"]), .125 + float(transfer))
+
+    def test_carbon_budget_precision(self):
+        for dtype in (np.float16, np.float32):
+            with self.subTest(dtype=dtype):
+                initial = {"c12": dtype(.5), "o16": dtype(.5)}
+                self.assertEqual(replace_carbon(initial, .5)["c12"], 0.)
+                with self.assertRaises(ValueError):
+                    replace_carbon(initial, math.nextafter(.5, 1.))
+
+    def test_temperature_precision(self):
+        temp = np.float32(825_000_000)
+        net = network()
+        # The stored temperature is exact. Its value divided by 1 GK is not.
+        expected = net.coefficients(1.e7, float(temp))
+        np.testing.assert_array_equal(net.coefficients(1.e7, temp), expected)
+
+    def test_crossing_precision(self):
+        from tools.supernova.network import _advance
+
+        def replay(knots):
+            with patch("tools.supernova.network._advance", wraps=_advance) as step:
+                result = postprocess(knots, {"o16": 1.}, freeze_cold=True)
+                step.assert_called_once()
+                args = step.call_args.args
+                return float(args[5]), tuple(map(float, args[2])), result
+
+        # Compare the actual hot duration and entry density at the 10 MK cutoff.
+        for dtype in (np.float16, np.float32):
+            with self.subTest(dtype=dtype):
+                knots = [(dtype(.1), dtype(1.e4), np.float32(8.e6)),
+                         (dtype(1.), dtype(2.e4), np.float32(1.1e7))]
+                native = [tuple(map(float, knot)) for knot in knots]
+                self.assertEqual(replay(knots), replay(native))
+
     def test_integer_history(self):
         fuel = {"o16": 1.}
         epoch = 2**62

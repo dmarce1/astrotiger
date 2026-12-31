@@ -28,6 +28,16 @@ _DIGESTS = {
 _FACTORS = ("", "T9i", "T913i", "T913", "T9", "T953", "lnT9")
 
 
+# A Python scalar paired with a narrow NumPy float can round the whole
+# operation to the input precision, even when checking a mass budget.
+_NARROW = (np.float16, np.float32)
+_KNOT_REALS = (np.integer, *_NARROW)
+
+
+def _widen(value):
+    return float(value) if isinstance(value, _NARROW) else value
+
+
 def _read(root, name):
     path = root / "networks" / "sn160" / name
     digest = sha256()
@@ -123,7 +133,7 @@ class _StrongNetwork:
         return x / self.a
 
     def coefficients(self, rho, temperature):
-        t = temperature * 1.e-9
+        t = _widen(temperature) * 1.e-9
         c = t ** (1 / 3)
         exponent = self.fits @ (1., 1 / t, 1 / c, c, t, t * c * c, math.log(t))
         np.exp(exponent, out=exponent)
@@ -154,9 +164,11 @@ def network():
 def replace_carbon(initial, ne22):
     """Replace an explicit mass fraction of 12C by 22Ne before replay."""
     network().molar(initial)
-    if not 0. <= ne22 <= initial.get("c12", 0.):
+    carbon = _widen(initial.get("c12", 0.))
+    ne22 = _widen(ne22)
+    if not 0. <= ne22 <= carbon:
         raise ValueError("Requested additional 22Ne exceeds the 12C budget")
-    return dict(initial, c12=initial.get("c12", 0.) - ne22, ne22=initial.get("ne22", 0.) + ne22)
+    return dict(initial, c12=carbon - ne22, ne22=_widen(initial.get("ne22", 0.)) + ne22)
 
 
 def _advance(net, y, start, end, rtol, dt):
@@ -195,9 +207,11 @@ def _replay_knot(sample):
     time, rho, temp = sample
     if isinstance(time, np.integer):
         time = int(time)
-    if isinstance(rho, np.integer):
+    elif isinstance(time, _NARROW):
+        time = float(time)
+    if isinstance(rho, _KNOT_REALS):
         rho = float(rho)
-    if isinstance(temp, np.integer):
+    if isinstance(temp, _KNOT_REALS):
         temp = float(temp)
     return time, rho, temp
 
