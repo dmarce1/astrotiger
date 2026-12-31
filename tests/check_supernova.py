@@ -12,8 +12,9 @@ import unittest
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tools.supernova.ejecta import History, Trace, remap, replay
+from tools.supernova.ejecta import Ejecta, History, Trace, remap, replay
 from tools.supernova.example import SUN, fixture, write
+from tools.supernova.transport import C, line_847
 
 
 class Pipeline(unittest.TestCase):
@@ -87,6 +88,37 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(json.loads((path/"ejecta.json").read_text())["edges"], edges)
             print(f"Ejecta {d['unbound_g']/SUN:.6g} Msun, Ni56 {model.yields_g['ni56']/SUN:.8g}, "
                   f"K {d['kinetic_erg']:.8g} erg, peak {peak.day:g} d {peak.luminosity:.8g} erg/s")
+
+    def test_co56_band(self):
+        original = range(740, 957, 2)
+        for speed, name in ((5.e9, "ni56"), (math.nextafter(C, 0.), "co56"),
+                            (3.e9, "co56"), (5.e9, "fe56")):
+            with self.subTest(speed=speed, name=name), tempfile.TemporaryDirectory() as tmp:
+                edges, masses, shells = [0., speed], [SUN], [{name: SUN}]
+                if speed == 3.e9:
+                    # Neither a fast nonradioactive shell nor vacuum extends the band.
+                    edges.extend([5.e9, 6.e9])
+                    masses.extend([SUN, 0.])
+                    shells.extend([{"fe56": SUN}, {}])
+                profile = edges, masses, shells
+                path = Path(tmp)/"export"
+                write(path, Ejecta(100., *profile, {}, {}, {}))
+                with (path/"co56.csv").open() as f:
+                    rows = list(csv.DictReader(f))
+                for day in (10., 30., 60., 100., 200.):
+                    bins = [(float(r["lower_keV"]), float(r["upper_keV"]), float(r["photons_s"]))
+                            for r in rows if float(r["day"]) == day]
+                    common = [b for b in bins if 740 <= b[0] and b[1] <= 956]
+                    flux = line_847(*profile, day, original)
+                    self.assertEqual(common, list(zip(original, original[1:], flux)))
+                    total = math.fsum(y for _, _, y in bins)
+                    full, = line_847(*profile, day, [1.e-20, 1694.])
+                    self.assertTrue(math.isclose(total, full, rel_tol=1.e-12), (day, total, full))
+                    if speed == 3.e9 or name == "fe56":
+                        self.assertEqual(len(bins), len(original)-1)
+                    else:
+                        self.assertGreater(bins[0][0], 0.)
+                        self.assertGreater(total, math.fsum(flux))
 
     def test_homology_and_frame(self):
         times = np.array([80., 100.])
