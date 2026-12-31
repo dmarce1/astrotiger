@@ -1,0 +1,68 @@
+// Periodic, optically thick gray radiation hydrodynamics on the gas leaves.
+#pragma once
+
+#include <cstddef>
+#include <functional>
+#include <memory>
+#include <span>
+#include <string>
+
+#include "amr_hydro.hpp"
+#include "fld_amr.hpp"
+
+namespace fld {
+
+struct EulerMedium {
+    double absorption, scattering; // Constant inverse lengths in code units.
+    double molecularWeight;
+    bool fixedMaterial = false;
+};
+
+struct EulerStep {
+    double dt;
+    Result diffusion;
+    std::size_t faceBytes, haloBytes; // Local outgoing payload, before HPX framing.
+};
+
+class Euler {
+public:
+    using Gas = amr::Hydro3D;
+    using Initial = std::function<double(int, amr::PointD<3> const &)>;
+
+    // Collective on all localities, including those with no leaves. Use the
+    // same geometry, coefficients and options throughout a synchronized step.
+    Euler(Layout const &layout, int width, EulerMedium medium,
+        Gas::Initial const &gas, Initial const &radiation, Options options = {});
+    ~Euler();
+
+    Gas const &gas() const;
+    std::span<double const> radiation(std::size_t patch) const;
+    double time() const;
+    std::size_t steps() const;
+
+    // Advance one accepted gas interval. The gas may subcycle internally.
+    // A source, diffusion or acceptance failure rolls back both media.
+    EulerStep advance(double stop, amr::TimeStepping stepping = amr::TimeStepping::synchronized,
+        bool accept = true);
+
+    // For integration with another gas stepper. Advance the candidate gas
+    // in place exactly once, then supply its accepted interval. On failure
+    // the caller discards its gas trial. No FLD increment has been published.
+    Gas &candidateGas();
+    EulerStep couple(double start, double dt, bool accept = true);
+
+    // Project the gas modes and radiation together. Return outgoing payload
+    // bytes of the joint donor rows, excluding votes and gas moment repair.
+    std::size_t regrid(Layout const &next, bool accept = true);
+
+    // Synchronized state only. One file, independent of the HPX owner cut.
+    void save(std::string const &path) const;
+    static std::unique_ptr<Euler> restore(std::string const &path);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+    explicit Euler(std::unique_ptr<Impl> state);
+};
+
+}    // namespace fld
