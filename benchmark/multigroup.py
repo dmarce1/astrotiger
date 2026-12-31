@@ -8,6 +8,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools import physical_constants as pc
+
 
 def profile(driver, directory, rank, *options, final_time=0.025):
     problem = f"radiation_m{rank}"
@@ -228,7 +231,7 @@ def check_kinetic(driver, directory):
     beta = .3
     w = 1 / math.sqrt(1 - beta**2)
     # Mass of both leptons per unit abundance, using the slab's cgs constants.
-    mass = .01 * (2 / 3) * 9.1093837139e-28 * 2.99792458e10**2 / (1.380658e-16 * 5e9)
+    mass = .01 * (2 / 3) * pc.ELECTRON_MASS * pc.SPEED_OF_LIGHT**2 / (pc.BOLTZMANN * 5e9)
 
     def photons(rows):
         return 2 * math.fsum(r[f"E_g{i}"] / x for r in rows
@@ -274,10 +277,10 @@ def check_pair_physics(driver, directory):
     density = math.fsum(r["E"] for r in free) / 1e-4
     beta = -.35
     w = 1 / math.sqrt(1 - beta**2)
-    mass = .01 * (2 / 3) * 9.1093837139e-28 * 2.99792458e10**2 / (1.380658e-16 * 5e9)
+    mass = .01 * (2 / 3) * pc.ELECTRON_MASS * pc.SPEED_OF_LIGHT**2 / (pc.BOLTZMANN * 5e9)
     # A gamma=1.25 shell contributes (gamma-1/gamma)/3 = .15 to pressure.
     pressure = (2 / 3) * .01 + mass * .15 * .02
-    bound = mass * (1 - 7.2973525643e-3**2 / 8) * .005
+    bound = mass * (1 - pc.FINE_STRUCTURE**2 / 8) * .005
     h = w * (1 + (5 / 3) * .01 + mass * 1.4 * .02 + bound)
     expected = h - 1 - pressure / w + .0002
     for rank in range(1, 5):
@@ -310,8 +313,8 @@ def check_excited(driver, directory):
                "--radiation.absorption=0", "--grid.order=1")
     free = profile(driver, directory, 1, *options, "--radiation.scattering=0", final_time=1.e-6)
     density = math.fsum(r["E"] for r in free) / 1.e-4
-    mass = .01 * (2 / 3) * 9.1093837139e-28 * 2.99792458e10**2 / (1.380658e-16 * 40000)
-    alpha = 7.2973525643e-3
+    mass = .01 * (2 / 3) * pc.ELECTRON_MASS * pc.SPEED_OF_LIGHT**2 / (pc.BOLTZMANN * 40000)
+    alpha = pc.FINE_STRUCTURE
     atoms = mass * (1.e-7 * (1 - alpha**2 / 8) + 4.e-7 * (1 - alpha**2 / 32))
     expected = .01 + .0002 + atoms
     for rank in range(1, 5):
@@ -364,7 +367,7 @@ def check_lepton_transport(driver, directory):
             "--radiation.pairGammas=1,2,4,8", "--radiation.pairWeights=0,1,0,0",
             "--radiation.pairFraction=.02", "--radiation.leptonTransport=true",
             "--radiation.leptonFlux=-.6", "--radiation.leptonScattering=.5")
-    mass = .01 * (2 / 3) * 9.1093837139e-28 * 2.99792458e10**2 / (1.380658e-16 * 5e9)
+    mass = .01 * (2 / 3) * pc.ELECTRON_MASS * pc.SPEED_OF_LIGHT**2 / (pc.BOLTZMANN * 5e9)
     free = profile(driver, directory, 1, *args, "--grid.order=1",
                    "--radiation.scattering=0", final_time=.0001)
     density = math.fsum(r["E"] for r in free) / 1.e-4

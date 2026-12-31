@@ -9,10 +9,12 @@
 #include <stdexcept>
 #include <vector>
 
+#include "physical_constants.hpp"
+
 namespace pulsar::observer {
 
 constexpr double tau = 2 * std::numbers::pi;
-constexpr double c = 2.99792458e10;
+constexpr double c = PhysicalConstants::speedOfLight<double>();
 
 struct Vec {
     double x, y, z;

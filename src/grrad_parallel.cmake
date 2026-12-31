@@ -10,7 +10,7 @@ if(OCTOII_CUDA)
     src/grrad_cuda_compton.cu src/grrad_cuda_pairs.cu src/grrad_cuda_cooling.cu
     src/grrad_cuda_ps.cu src/grrad_cuda_three.cu src/grrad_cuda_stream.cu)
   target_include_directories(grrad_kernels PRIVATE ${PROJECT_SOURCE_DIR}/include)
-  set_target_properties(grrad_kernels PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
+  set_target_properties(grrad_kernels PROPERTIES CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
   target_sources(grrad_execution PRIVATE src/grrad_cuda_moments.cpp
     src/grrad_cuda_exchange.cpp src/grrad_cuda_packets.cpp src/grrad_cuda_ps.cpp
     src/grrad_cuda_stream.cpp)

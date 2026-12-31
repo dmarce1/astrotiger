@@ -4,11 +4,15 @@ The four-order run stores E alone on k = nz//2. Older profiles are archived
 volume-study samples. Never infer a field from a rendered or color-scaled frame.
 """
 
+import sys
 import csv
 import importlib.util
 from pathlib import Path
 
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools import physical_constants as pc
 
 
 _BEAMS = "https://arxiv.org/pdf/1403.6126#page=10"
@@ -287,8 +291,8 @@ def shell_radius(time):
     if not np.isfinite(t).all() or (t < 0).any():
         raise ValueError("Expected a finite nonnegative shell time")
     # CGS values from src/constants.cpp and src/literature_initial.hpp.
-    r0 = 5 * 1.496e13 * 648000 / np.pi
-    scale = 2.e42 * 20 / (4*np.pi * r0 * 2.99792458e10)
+    r0 = 5 * pc.PARSEC
+    scale = 2.e42 * 20 / (4*np.pi * r0 * pc.SPEED_OF_LIGHT)
     target = np.sqrt(2*scale) * t / 2.e5
     # Both initial estimates bound the root from above. The derivative
     # stays above or equal to two, including at the initial frame.

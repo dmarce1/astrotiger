@@ -28,7 +28,8 @@ if(net STREQUAL "net90")
   add_custom_command(OUTPUT "${gen}/nuclear90_module.f90" "${gen}/net90.f90"
     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/prepare_net90.py"
             "${src}" "${gen}"
-    DEPENDS prepare_net90.py "${src}/nuclear90_module.f90" "${src}/net90.f90"
+    DEPENDS prepare_net90.py "${PROJECT_SOURCE_DIR}/tools/physical_constants.py"
+            "${src}/nuclear90_module.f90" "${src}/net90.f90"
             "${src}/TableratesFFNT9_corr.dat" VERBATIM)
   target_sources(astro_nuclear PRIVATE net90.cpp net90_bridge.f90 "${src}/interp.f90"
     "${gen}/nuclear90_module.f90" "${gen}/net90.f90")
@@ -67,6 +68,7 @@ else()
   FetchContent_MakeAvailable(amrex_headers microphysics)
   set(m "${microphysics_SOURCE_DIR}")
   set(network "${m}/networks/${directory}")
+  configure_file(microphysics_constants.hpp "${gen}/fundamental_constants.H" COPYONLY)
   set(headers "${gen}/AMReX_Config.H" "${gen}/network_properties.H" "${gen}/extern_parameters.H")
   if(NOT net STREQUAL "aprox13")
     list(APPEND headers "${gen}/partition_functions.H" "${gen}/table_rates.H")

@@ -32,6 +32,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "physical_constants.hpp"
 #include "recombination.hpp"
 #include "solve.hpp"
 
@@ -55,17 +56,17 @@ namespace detail {
 
     using RecombinationVector = std::array<double, 3>;
     using RecombinationMatrix = Matrix<3>;
-    constexpr double kPi = 3.141592653589;
-    constexpr double kSpeedOfLight = 2.99792458e8;
-    constexpr double kBoltzmann = 1.380658e-23;
-    constexpr double kPlanck = 6.6260755e-34;
-    constexpr double kElectronMass = 9.1093897e-31;
-    constexpr double kHydrogenMass = 1.673575e-27;
-    constexpr double kHeliumMassRatio = 3.9715;
-    constexpr double kGravity = 6.6742e-11;
-    constexpr double kThomson = 6.6524616e-29;
-    constexpr double kRadiation = 7.565914e-16;
-    constexpr double kHubbleUnit = 1.0e5 / 3.0856775807e22;
+    constexpr double kPi = PhysicalConstants::pi<double>();
+    constexpr double kSpeedOfLight = (1.e-2 * PhysicalConstants::speedOfLight<double>());
+    constexpr double kBoltzmann = static_cast<double>(1.e-7L * PhysicalConstants::boltzmann());
+    constexpr double kPlanck = static_cast<double>(1.e-7L * PhysicalConstants::planck());
+    constexpr double kElectronMass = static_cast<double>(1.e-3L * PhysicalConstants::electronMass());
+    constexpr double kHydrogenMass = static_cast<double>(1.e-3L * PhysicalConstants::hydrogenMass());
+    constexpr double kHeliumMassRatio = PhysicalConstants::heliumToHydrogenMassRatio<double>();
+    constexpr double kGravity = static_cast<double>(1.e-3L * PhysicalConstants::gravitationalConstant());
+    constexpr double kThomson = static_cast<double>(1.e-4L * PhysicalConstants::thomsonCrossSection());
+    constexpr double kRadiation = static_cast<double>(0.1L * PhysicalConstants::radiationConstant());
+    constexpr double kHubbleUnit = PhysicalConstants::hubbleUnit<double>();
     constexpr double kHydrogenIonization = 1.096787737e7;
     constexpr double kHydrogenAlpha = 8.225916453e6;
     constexpr double kHeliumIonization = 1.98310772e7;
@@ -603,7 +604,7 @@ Thermodynamics RecombinationHistory::at(double a) const {
     auto const [hydrogen, helium, doubleHelium, temperature] = sample(a);
     double const xe = hydrogen + heliumRatio_ * (helium + 2.0 * doubleHelium);
     double const nH = 1.e-6 * hydrogenDensityToday_ / (a * a * a);
-    constexpr double electronVoltErg = 1.602176634e-12;
+    constexpr double electronVoltErg = PhysicalConstants::electronVolt<double>();
     double const pressurePerHydrogen =
         (1.0 + heliumRatio_ + xe) * static_cast<double>(kBoltzmannEv) * temperature;
     return {xe * nH, nH * (pressurePerHydrogen * electronVoltErg)};

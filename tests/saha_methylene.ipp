@@ -1,3 +1,5 @@
+#include "physical_constants.hpp"
+
 // Equal numbers of H, D and C. Reference dissociation constants in
 // cm^-6 from explicit oscillator sums (one Boltzmann term per level),
 // the bounded rotor integral and the three-body translational ratio.
@@ -20,7 +22,7 @@ TEST(HelmholtzSahaCarbon, MethyleneMassAction) {
             3.46843703519e+41, 1.72086884658e+41, 3.41525522279e+41}};
     for (auto const& r : samples) {
         SCOPED_TRACE(r.t);
-        constexpr double rho = 1.e-5, avo = 6.0221367e23;
+        constexpr double rho = 1.e-5, avo = PhysicalConstants::avogadro<double>();
         ASSERT_TRUE(evaluateSaha(eos.tableView(), h, rho, r.t, s));
         double const ch = s.chFraction + s.chPlusFraction, cd = s.cdFraction + s.cdPlusFraction;
         double const hh = s.ch2Fraction + s.ch2PlusFraction, hd = s.chdFraction + s.chdPlusFraction;
@@ -30,7 +32,7 @@ TEST(HelmholtzSahaCarbon, MethyleneMassAction) {
         double const nc = 1 - ch - cd - hh - hd - dd;
         ASSERT_GT(std::min({nh, nd, nc}), 0.);
         double const offset = s.eta - rho / 0.1;
-        double const beta = 1.602e-12 / (1.380658e-16 * r.t);
+        double const beta = PhysicalConstants::electronVolt<double>() / (PhysicalConstants::boltzmann<double>() * r.t);
         double const ion = 1 / (1 + 2 * std::exp(offset + 13.59844 * beta));
         double const ci = nc / (1 + 1.5 * std::exp(std::min(200. / 6, offset + 11.2603 * beta)));
         double const n = rho * avo / 15 * (1 - ion), H = n * nh, D = n * nd;
@@ -47,7 +49,7 @@ TEST(HelmholtzSahaCarbon, MethyleneMassAction) {
         double const charged = ci + s.chPlusFraction + s.cdPlusFraction +
             s.ch2PlusFraction + s.chdPlusFraction + s.cd2PlusFraction;
         EXPECT_NEAR(((nh + nd) * ion + charged) / (3 * s.freeCharge), 1., 2.e-6);
-        double const energy = ((nh + nd) * ion * 13.59844 + charged * 11.2603) * avo * 1.602e-12 / 15;
+        double const energy = ((nh + nd) * ion * 13.59844 + charged * 11.2603) * avo * PhysicalConstants::electronVolt<double>() / 15;
         EXPECT_NEAR(s.ionizationEnergy / energy, 1., 2.e-6);
         double const lost = ch + cd + 2 * (hh + hd + dd) + s.h2Fraction + s.hdFraction + s.d2Fraction;
         EXPECT_NEAR(h.abar / s.molecularWeight, 1 + s.freeCharge - lost / 3, 2.e-15);

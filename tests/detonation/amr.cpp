@@ -12,6 +12,7 @@
 #include <helmholtz/eos.hpp>
 #include <hpx/hpx_init.hpp>
 
+#include "physical_constants.hpp"
 #include "amr_gravity.hpp"
 #include "amr_hydro.hpp"
 #include "detonation_amr.hpp"
@@ -115,7 +116,7 @@ void ignitionTest() {
     data.densityUnit = o.hydro.densityUnit;
     data.velocityUnit = o.hydro.velocityUnit;
     data.lengthUnit = o.burn.timeUnit * data.velocityUnit;
-    data.gravitationalConstant = 6.67430e-8 * data.densityUnit * o.burn.timeUnit * o.burn.timeUnit;
+    data.gravitationalConstant = PhysicalConstants::gravitationalConstant<double>() * data.densityUnit * o.burn.timeUnit * o.burn.timeUnit;
     std::ranges::copy(o.burn.slot, data.slot.begin());
     auto const material = [&](char const *fuel, double density) {
         auto const x = nuclear::fuel(chemistry::Composition::parse(fuel));

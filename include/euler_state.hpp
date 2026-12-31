@@ -13,6 +13,7 @@
 #include <type_traits>
 #include <vector>
 
+#include "physical_constants.hpp"
 #include "container_arithmetic.hpp"
 #include "eigenvalues.hpp"
 #include "hllc_adc.hpp"
@@ -92,7 +93,7 @@ struct EulerState : public std::array<T, 3 + dimensions> {
     {
         auto const& h = getOptions().hydro;
         double const mu = h.composition.meanMolecularWeight(species, cell);
-        constexpr double gasConstant = 8.314462618e7;    // erg/(mol K)
+        constexpr double gasConstant = PhysicalConstants::gasConstant<double>();    // erg/(mol K)
         return (getPressure() / getDensity()) * mu * h.velocityUnit * h.velocityUnit / gasConstant;
     }
 

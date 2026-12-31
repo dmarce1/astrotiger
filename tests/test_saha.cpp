@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 #include <helmholtz/eos.hpp>
 
+#include "physical_constants.hpp"
 #include "helmholtz_state.hpp"
 #include "saha.hpp"
 
@@ -303,13 +304,13 @@ TEST(HelmholtzSahaH2, DissociationConstantAndColdAndHotLimits) {
     for (auto ref : {Reference{2000, 9.6046469e12}, {3000, 6.0360266e16},
              {4000, 4.6107089e18}, {5000, 6.0032207e19}, {6000, 3.2237502e20}}) {
         SCOPED_TRACE(ref.t);
-        double const rho = ref.equilibrium / 6.0221367e23;
+        double const rho = ref.equilibrium / PhysicalConstants::avogadro<double>();
         SahaState s{};
         ASSERT_TRUE(evaluateSaha(eos.tableView(), h, rho, ref.t, s));
         double const atomic = 1 - s.h2Fraction - s.freeCharge;
         ASSERT_GT(atomic, 0);
         ASSERT_GT(s.h2Fraction, 0);
-        double const measured = rho * 6.0221367e23 * 2 * atomic * atomic / s.h2Fraction;
+        double const measured = rho * PhysicalConstants::avogadro<double>() * 2 * atomic * atomic / s.h2Fraction;
         EXPECT_NEAR(measured / ref.equilibrium, 1, 0.025);
         EXPECT_NEAR(1 / s.molecularWeight, atomic + 2 * s.freeCharge + 0.5 * s.h2Fraction, 2.e-15);
     }
@@ -320,7 +321,7 @@ TEST(HelmholtzSahaH2, DissociationConstantAndColdAndHotLimits) {
     EXPECT_GT(cold.h2Fraction, 0.9999);
     EXPECT_GT(dense.h2Fraction, cold.h2Fraction);
     EXPECT_NEAR(cold.molecularWeight, 2., 1.e-5);
-    EXPECT_NEAR(cold.pressure.value / (1.e-7 * 8.314462618e7 * 1000.), 0.5, 1.e-5);
+    EXPECT_NEAR(cold.pressure.value / (1.e-7 * static_cast<double>(1.e-7L * PhysicalConstants::gasConstant())e7 * 1000.), 0.5, 1.e-5);
     EXPECT_GT(cold.energy.value, 0);
     EXPECT_LT(hot.h2Fraction, 1.e-10);
     EXPECT_NEAR(hot.freeCharge, 1., 1.e-6);
@@ -416,7 +417,7 @@ TEST(HelmholtzSahaIons, ChargeConservationAndMassAction) {
     auto h = mixture({{1., 1, 1}});
     h.sahaHydrogenIons = h.sahaH2 = true;
     helmholtz::Eos const eos;
-    constexpr double k = 1.380658e-16, avo = 6.0221367e23;
+    constexpr double k = PhysicalConstants::boltzmann<double>(), avo = PhysicalConstants::avogadro<double>();
     struct Reference {
         double t, gibbsMinus, gibbsPair, q3;
     };
@@ -436,7 +437,7 @@ TEST(HelmholtzSahaIons, ChargeConservationAndMassAction) {
             ASSERT_GT(triple, 0.);
             double const atoms = 1 - s.h2Fraction - minus - 2 * pair - 3 * triple;
             double const eta = s.eta - rho / 0.1;
-            double const p = atoms / (1 + 2 * std::exp(eta + 13.59844 * 1.602e-12 / (k * t)));
+            double const p = atoms / (1 + 2 * std::exp(eta + 13.59844 * PhysicalConstants::electronVolt<double>() / (k * t)));
             double const a = atoms - p;
             EXPECT_GT(a, 0.);
             EXPECT_NEAR((p + pair + triple) / (s.freeCharge + minus), 1., 2.e-5);
@@ -452,7 +453,7 @@ TEST(HelmholtzSahaIons, ChargeConservationAndMassAction) {
             // H-001, H-002, H-003 and H-051. H- -> H + e and H2+ -> H + p.
             double const pressure = rho * avo * k * t / 1.e6;
             auto const equilibrium = [=](double gibbs) {
-                return std::exp(-1000 * gibbs / (8.314462618 * t));
+                return std::exp(-1000 * gibbs / (static_cast<double>(1.e-7L * PhysicalConstants::gasConstant()) * t));
             };
             if (gibbsMinus != 0) {
                 double const km = equilibrium(gibbsMinus);
@@ -463,9 +464,9 @@ TEST(HelmholtzSahaIons, ChargeConservationAndMassAction) {
 
             // Recover the spin-inclusive partition function of H3+ from
             // 2H + p equilibrium and compare with Mizus et al. Table 3.
-            double const scale = 2 * std::numbers::pi * k * t / (avo * 6.62607015e-27 * 6.62607015e-27);
+            double const scale = 2 * std::numbers::pi * k * t / (avo * PhysicalConstants::planck<double>() * PhysicalConstants::planck<double>());
             double const trans = std::pow(scale * std::sqrt(0.503912516 * 0.6716395), 3);
-            double const binding = 4.478007 * 1.602176634e-12 / k + 417780 / 8.314462618 + 92.25;
+            double const binding = 4.478007 * PhysicalConstants::electronVolt<double>() / k + 417780 / static_cast<double>(1.e-7L * PhysicalConstants::gasConstant()) + 92.25;
             double const measured = 32 * trans * triple * std::exp(-binding / t) /
                 (rho * avo * rho * avo * a * a * p);
             EXPECT_NEAR(measured / q3, 1., 0.002);
@@ -560,7 +561,7 @@ TEST(HelmholtzSahaDeuteriumIons, ResponseAndLimitingMixtures) {
             double const pairs = s.h2PlusFraction + s.hdPlusFraction + s.d2PlusFraction;
             double const triples = s.h3PlusFraction + s.h2dPlusFraction + s.hd2PlusFraction + s.d3PlusFraction;
             double const positive = (1 - hBound - dBound) /
-                (1 + 2 * std::exp(s.eta - 1 + 13.59844 * 1.602e-12 / (1.380658e-16 * t)));
+                (1 + 2 * std::exp(s.eta - 1 + 13.59844 * PhysicalConstants::electronVolt<double>() / (PhysicalConstants::boltzmann<double>() * t)));
             EXPECT_NEAR((positive + pairs / 2 + triples / 3) /
                 (s.freeCharge + s.hMinusFraction + s.dMinusFraction), 1., 1.e-8);
             EXPECT_NEAR(h.abar / s.molecularWeight, 1 + s.freeCharge -
@@ -574,7 +575,7 @@ TEST(HelmholtzSahaDeuteriumIons, MassActionAndExchange) {
     // energies of dissociation at one bar (kJ/mol). Equal H and D numbers.
     auto const h = isotopeGas(1. / 3);
     helmholtz::Eos const eos;
-    constexpr double rho = 1.e-6, k = 1.380658e-16;
+    constexpr double rho = 1.e-6, k = PhysicalConstants::boltzmann<double>();
     struct Reference {
         double t, minus, hd, dd;
     };
@@ -583,15 +584,15 @@ TEST(HelmholtzSahaDeuteriumIons, MassActionAndExchange) {
         SCOPED_TRACE(t);
         SahaState s{};
         ASSERT_TRUE(evaluateSaha(eos.tableView(), h, rho, t, s));
-        double const p = 1 / (1 + 2 * std::exp(s.eta - rho / 0.1 + 13.59844 * 1.602e-12 / (k * t)));
+        double const p = 1 / (1 + 2 * std::exp(s.eta - rho / 0.1 + 13.59844 * PhysicalConstants::electronVolt<double>() / (k * t)));
         double const shared = (s.hdFraction + s.hdPlusFraction) / 2;
         double const x = 0.5 - shared - s.hMinusFraction - s.h2Fraction - s.h2PlusFraction -
             s.h3PlusFraction - (2 * s.h2dPlusFraction + s.hd2PlusFraction) / 3;
         double const y = 0.5 - shared - s.dMinusFraction - s.d2Fraction - s.d2PlusFraction -
             s.d3PlusFraction - (s.h2dPlusFraction + 2 * s.hd2PlusFraction) / 3;
-        double const pressure = rho * 6.0221367e23 * k * t / (h.abar * 1.e6);
+        double const pressure = rho * PhysicalConstants::avogadro<double>() * k * t / (h.abar * 1.e6);
         auto const check = [&](double ratio, double gibbs) {
-            EXPECT_NEAR(pressure * ratio * std::exp(1000 * gibbs / (8.314462618 * t)), 1., 0.005);
+            EXPECT_NEAR(pressure * ratio * std::exp(1000 * gibbs / (static_cast<double>(1.e-7L * PhysicalConstants::gasConstant()) * t)), 1., 0.005);
         };
         check(y * (1 - p) * s.freeCharge / s.dMinusFraction, minus);
         check(2 * y * (1 - p) * x * p / s.hdPlusFraction, hd);
@@ -599,7 +600,7 @@ TEST(HelmholtzSahaDeuteriumIons, MassActionAndExchange) {
         if (t == 1000) {
             // Recover ratios of spin-inclusive ExoMol partition functions
             // (Bowesman et al. 2023, Table 12) from isotope exchange.
-            constexpr double a = 1.00782503, b = 2.01410178, proton = 1.00727647;
+            constexpr double a = PhysicalConstants::hydrogenRelativeMass<double>(), b = PhysicalConstants::deuteriumRelativeMass<double>(), proton = PhysicalConstants::protonRelativeMass<double>();
             double const r = y / x;
             auto const exchange = [&](double fraction, double mass, double shift, int spin) {
                 return fraction / s.h3PlusFraction * std::pow(mass, 1.5) *
@@ -673,13 +674,13 @@ TEST(HelmholtzSahaHeliumHydrides, MassActionChargeAndInventories) {
             ASSERT_GT(y, 0);
             ASSERT_LT(hydrides, 0.625);
             double const q = s.eta - rho / 0.1;
-            double const beta = 1.602e-12 / (1.380658e-16 * t);
+            double const beta = PhysicalConstants::electronVolt<double>() / (PhysicalConstants::boltzmann<double>() * t);
             double const p = 1 / (1 + 2 * std::exp(q + 13.59844 * beta));
             double const first = 2 * std::exp(-q - 24.58741 * beta);
             double const second = 0.5 * first * std::exp(-q - 54.41778 * beta);
             double const he = (0.625 - hydrides) / (1 + first + second);
             if (kh > 0) {
-                double const scale = rho * 6.02214076e23 * 0.25 * he * p;
+                double const scale = rho * PhysicalConstants::avogadro<double>() * 0.25 * he * p;
                 EXPECT_NEAR(scale * x / (s.hehPlusFraction * kh), 1., 5.e-4);
                 EXPECT_NEAR(scale * y / (s.hedPlusFraction * kd), 1., 5.e-4);
             }
@@ -772,12 +773,12 @@ TEST(HelmholtzSahaLithiumHydrides, MassActionAndCharge) {
         ASSERT_GT(y, 0);
         ASSERT_LT(pairs, 0.5);
         double const q = s.eta - rho / 0.1;
-        double const beta = 1.602e-12 / (1.380658e-16 * t);
+        double const beta = PhysicalConstants::electronVolt<double>() / (PhysicalConstants::boltzmann<double>() * t);
         double const proton = 1 / (1 + 2 * std::exp(q + 13.59844 * beta));
         // Higher lithium ionization stages are negligible at these temperatures.
         double const ratio = 0.5 * std::exp(-q - 5.39172 * beta);
         double const li = (0.5 - pairs) / (1 + ratio);
-        double const scale = rho * 6.02214076e23 * 0.2 * li * (1 - proton);
+        double const scale = rho * PhysicalConstants::avogadro<double>() * 0.2 * li * (1 - proton);
         EXPECT_NEAR(scale * x / (s.lihFraction * kh), 1., 5.e-4);
         EXPECT_NEAR(scale * y / (s.lidFraction * kd), 1., 5.e-4);
         EXPECT_NEAR(scale * x * ratio / (s.lihPlusFraction * khPlus), 1., 5.e-4);
@@ -785,7 +786,7 @@ TEST(HelmholtzSahaLithiumHydrides, MassActionAndCharge) {
         double const hCharge = (x + y) * proton;
         double const liCharge = li * ratio + s.lihPlusFraction + s.lidPlusFraction;
         EXPECT_NEAR((hCharge + liCharge) / (1.5 * s.freeCharge), 1., 1.e-8);
-        double const energy = 0.2 * 6.0221367e23 * 1.602e-12 *
+        double const energy = 0.2 * PhysicalConstants::avogadro<double>() * PhysicalConstants::electronVolt<double>() *
             (13.59844 * hCharge + 5.39172 * liCharge);
         EXPECT_NEAR(s.ionizationEnergy / energy, 1., 1.e-8);
         double const lost = (s.h2Fraction + s.d2Fraction + s.hdFraction) / 2 + pairs;
@@ -865,11 +866,11 @@ TEST(HelmholtzSahaHD, DissociationAndIsotopeExchange) {
              {5000, -77.412, -76.910, -28.902}, {6000, -139.368, -138.997, -34.740}}) {
         SCOPED_TRACE(ref.t);
         auto const equilibrium = [&](double gibbs) {
-            return 1.e6 / (1.380649e-16 * ref.t) * std::exp(-1000 * gibbs / (8.314462618 * ref.t));
+            return 1.e6 / (PhysicalConstants::boltzmann<double>() * ref.t) * std::exp(-1000 * gibbs / (static_cast<double>(1.e-7L * PhysicalConstants::gasConstant()) * ref.t));
         };
         double const n = equilibrium(2 * ref.h);
         SahaState s{};
-        ASSERT_TRUE(evaluateSaha(eos.tableView(), h, n * h.abar / 6.0221367e23, ref.t, s));
+        ASSERT_TRUE(evaluateSaha(eos.tableView(), h, n * h.abar / PhysicalConstants::avogadro<double>(), ref.t, s));
         double const x = 0.5 - s.h2Fraction - 0.5 * s.hdFraction;
         double const y = 0.5 - s.d2Fraction - 0.5 * s.hdFraction;
         ASSERT_GT(x, 0);
@@ -880,7 +881,7 @@ TEST(HelmholtzSahaHD, DissociationAndIsotopeExchange) {
         EXPECT_NEAR(scale * y * y / s.d2Fraction / equilibrium(2 * ref.d), 1., 0.025);
         EXPECT_NEAR(scale * x * y / s.hdFraction / equilibrium(ref.h + ref.d - ref.hd), 1., 0.025);
         double const exchange = s.hdFraction * s.hdFraction / (s.h2Fraction * s.d2Fraction);
-        EXPECT_NEAR(exchange * std::exp(2000 * ref.hd / (8.314462618 * ref.t)), 1., 0.015);
+        EXPECT_NEAR(exchange * std::exp(2000 * ref.hd / (static_cast<double>(1.e-7L * PhysicalConstants::gasConstant()) * ref.t)), 1., 0.015);
         EXPECT_NEAR(h.abar / s.molecularWeight, 0.5 * (1 + x + y) + s.freeCharge, 1.e-14);
     }
 }
@@ -923,7 +924,7 @@ TEST_F(HelmholtzLocalSaha, DeuteriumProjectionAndCache) {
         values[s] = 1;
         return values;
     });
-    constexpr double mass = 2.01410177812;
+    constexpr double mass = PhysicalConstants::deuteriumRelativeMass<double>();
     auto const count = [&](int i, bool d) {
         for (auto const& e : samples[i].elements)
             if (e.charge == 1 && e.deuterium == d)

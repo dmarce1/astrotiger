@@ -33,9 +33,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check source length and launcher
+      - name: Check source length, launcher and physical constants
         run: |
           python3 tests/check_source_size.py
+          python3 -B tests/check_physical_constants.py
           python3 -B tests/test_cuda_localities.py
 
       - name: Install build and test dependencies

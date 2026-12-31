@@ -1,3 +1,5 @@
+#include "physical_constants.hpp"
+
 // Included by test_saha.cpp with the common mixture and inversion helpers.
 TEST(HelmholtzSahaCarbon, MassActionChargeAndEnergy) {
     // Equal H, D and C counts. Direct finite vibrational sums and the
@@ -15,7 +17,7 @@ TEST(HelmholtzSahaCarbon, MassActionChargeAndEnergy) {
              {5000, 1.91258637379e20, 1.91546610350e20, 1.19295100981e20, 1.19493465898e20},
              {7000, 1.78748839629e21, 1.80437354208e21, 1.67541980210e21, 1.69058129272e21}}) {
         SCOPED_TRACE(r.t);
-        constexpr double rho = 1.e-5, avo = 6.0221367e23;
+        constexpr double rho = 1.e-5, avo = PhysicalConstants::avogadro<double>();
         ASSERT_TRUE(evaluateSaha(eos.tableView(), h, rho, r.t, s));
         double const ch = s.chFraction + s.chPlusFraction, cd = s.cdFraction + s.cdPlusFraction;
         double const nh = 1 - 2 * s.h2Fraction - s.hdFraction - ch;
@@ -23,7 +25,7 @@ TEST(HelmholtzSahaCarbon, MassActionChargeAndEnergy) {
         double const nc = 1 - ch - cd;
         ASSERT_GT(std::min({nh, nd, nc}), 0.);
         double const offset = s.eta - rho / 0.1;
-        double const beta = 1.602e-12 / (1.380658e-16 * r.t);
+        double const beta = PhysicalConstants::electronVolt<double>() / (PhysicalConstants::boltzmann<double>() * r.t);
         double const ion = 1 / (1 + 2 * std::exp(offset + 13.59844 * beta));
         double const ci = nc / (1 + 1.5 * std::exp(std::min(200. / 6, offset + 11.2603 * beta)));
         double const n = rho * avo / 15 * (1 - ion);
@@ -33,7 +35,7 @@ TEST(HelmholtzSahaCarbon, MassActionChargeAndEnergy) {
         EXPECT_NEAR(n * nd * ci / (r.cdPlus * s.cdPlusFraction), 1., 1.e-8);
         double const carbonIons = ci + s.chPlusFraction + s.cdPlusFraction;
         EXPECT_NEAR(((nh + nd) * ion + carbonIons) / (3 * s.freeCharge), 1., 2.e-6);
-        double const energy = ((nh + nd) * ion * 13.59844 + carbonIons * 11.2603) * avo * 1.602e-12 / 15;
+        double const energy = ((nh + nd) * ion * 13.59844 + carbonIons * 11.2603) * avo * PhysicalConstants::electronVolt<double>() / 15;
         EXPECT_NEAR(s.ionizationEnergy / energy, 1., 2.e-6);
         double const lost = ch + cd + s.h2Fraction + s.hdFraction + s.d2Fraction;
         EXPECT_NEAR(h.abar / s.molecularWeight, 1 + s.freeCharge - lost / 3, 2.e-15);

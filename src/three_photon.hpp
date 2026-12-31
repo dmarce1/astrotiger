@@ -7,6 +7,7 @@
 #include <numbers>
 #include <stdexcept>
 
+#include "physical_constants.hpp"
 #include "compton_quadrature.hpp"
 
 namespace radiation::angular::pairs {
@@ -164,7 +165,7 @@ inline void threePhoton(double s, double cutoff, auto const& add) {
     if (!(s >= 1 && std::isfinite(s) && cutoff > 0 && cutoff < 2. / 3)) {
         throw std::invalid_argument("Expected gamma_cm² >= 1 and 0 < three-photon cutoff < 2/3");
     }
-    constexpr double alpha = 7.2973525643e-3;    // CODATA 2022
+    constexpr double alpha = PhysicalConstants::fineStructure<double>();    // CODATA 2022
     // dPhi_3 = 4s dx1 dx2 / (128 pi³) after averaging orientations.
     // Ordering x1 <= x2 <= x3 cancels the identical-particle 1/3! factor.
     double const prefactor = 3 * alpha * s / (16 * std::numbers::pi);

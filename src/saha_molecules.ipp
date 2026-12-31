@@ -5,13 +5,14 @@
 #include <cmath>
 #include <numbers>
 
+#include "physical_constants.hpp"
 #include "saha.hpp"
 
 namespace stellar_eos {
 namespace {
 
     // Shared with the atomic Saha ladder, in CGS.
-    constexpr double k = 1.380658e-16, avo = 6.0221367e23;
+    constexpr double k = PhysicalConstants::boltzmann<double>(), avo = PhysicalConstants::avogadro<double>();
 
     // Dunham expansion of the H2 ground electronic state in cm^-1.
     // Popovas & Jorgensen (2016), Table 2 and eqs. 36-39:
@@ -38,8 +39,10 @@ namespace {
         return value;
     }
 
-    constexpr double planck = 6.62607015e-27, hc = planck * 2.99792458e10 / k;
-    constexpr double protium = 1.00782503223, deuterium = 2.01410177812;
+    constexpr double planck = PhysicalConstants::planck<double>();
+    constexpr double hc = PhysicalConstants::wavenumberToKelvin<double>();
+    constexpr double protium = PhysicalConstants::hydrogenRelativeMass<double>();
+    constexpr double deuterium = PhysicalConstants::deuteriumRelativeMass<double>();
 
     // Nuclear spin weights divided by the product of the two free spins.
     // Preserve the H2 energy zero. HD and D2 thresholds are from
@@ -48,7 +51,7 @@ namespace {
         double reducedMass, binding;    // u and kelvins
         int even, odd, divisor;
     };
-    constexpr Pair hh{protium / 2, 4.478007 * 1.602176634e-12 / k, 1, 3, 4};
+    constexpr Pair hh{protium / 2, 4.478007 * PhysicalConstants::electronVolt<double>() / k, 1, 3, 4};
     constexpr Pair hd{protium * deuterium / (protium + deuterium), 36405.782477 * hc, 1, 1, 1};
     constexpr Pair dd{deuterium / 2, 36748.362342 * hc, 2, 1, 3};
 
@@ -119,8 +122,8 @@ namespace {
     // Shift the 0 K proton affinity of H2 from the lowest allowed state
     // to ExoMol's J=0 origin. Widicus Weaver et al. (2009), Table 3.
     // https://atct.anl.gov/~ruscic/reprints/Widicus%20Weaver%202009.pdf
-    constexpr double protonAffinity = 417780 / 8.314462618 + 64.121 * hc;
-    constexpr double proton = 1.00727647;
+    constexpr double protonAffinity = 417780 / static_cast<double>(1.e-7L * PhysicalConstants::gasConstant()) + 64.121 * hc;
+    constexpr double proton = PhysicalConstants::protonRelativeMass<double>();
 
     // Evaluate each partition sum once per temperature, outside the
     // charge solve. Barklem & Collet (2016), eq. 7.
@@ -167,7 +170,7 @@ namespace {
     // https://webbook.nist.gov/cgi/cbook.cgi?ID=C16873179&Mask=21
     // https://arxiv.org/pdf/1703.07972#page=4
     constexpr double dAffinity = 6086.2 * hc;
-    constexpr double deuteron = 2.01355321;
+    constexpr double deuteron = PhysicalConstants::deuteronRelativeMass<double>();
 
     // Spin-normalized internal Boltzmann sums including the doublet.
     // Fit log Q, (H-H0)/RT - 5/2 and Cp/R - 5/2 with weights 1, 0.4, 0.12
@@ -291,8 +294,8 @@ namespace {
     // https://doi.org/10.1103/PhysRevA.108.042802
     // https://atct.anl.gov/Thermochemical%20Data/version%201.130/
     constexpr double coBinding = 89602.80 * hc;
-    constexpr double ohBinding = (216034 + 246844 - 37279) / 8.314462618;
-    constexpr double waterBinding = (2 * 216034 + 246844 + 238902) / 8.314462618;
+    constexpr double ohBinding = (216034 + 246844 - 37279) / static_cast<double>(1.e-7L * PhysicalConstants::gasConstant());
+    constexpr double waterBinding = (2 * 216034 + 246844 + 238902) / static_cast<double>(1.e-7L * PhysicalConstants::gasConstant());
 
     // Positive Boltzmann groups, omitting the free nuclear spin factors.
     // OD: NASA Glenn CEA OD record, 500..6000 K in steps of 100 K,
@@ -361,29 +364,29 @@ namespace {
     // https://webbook.nist.gov/cgi/cbook.cgi?ID=C630080&Mask=28
     // https://webbook.nist.gov/cgi/cbook.cgi?ID=C3352576&Mask=28
     // https://atct.anl.gov/Thermochemical%20Data/version%201.176/species/?species_number=495
-    constexpr double coIonization = 14.014 * 1.602176634e-12 / k;
-    constexpr double ohIonization = 13.017 * 1.602176634e-12 / k;
+    constexpr double coIonization = 14.014 * PhysicalConstants::electronVolt<double>() / k;
+    constexpr double ohIonization = 13.017 * PhysicalConstants::electronVolt<double>() / k;
     constexpr double waterIonization = 101766.3 * hc;
     // 0 K: H2O + H+ -> H3O+. ATcT v1.202 enthalpies, J/mol.
     // https://atct.anl.gov/Thermochemical%20Data/version%201.202/
-    constexpr double waterProtonAffinity = (1528084 - 238903 - 605890) / 8.314462618;
+    constexpr double waterProtonAffinity = (1528084 - 238903 - 605890) / static_cast<double>(1.e-7L * PhysicalConstants::gasConstant());
 
     // Adiabatic thresholds. Wiedmann et al. (1992) for OD and
     // Lauzin et al. (2015), Tables 1-3 for the water isotopologues.
     // https://webbook.nist.gov/cgi/cbook.cgi?ID=C13587547&Mask=20
     // https://doi.org/10.1080/00268976.2015.1049971
-    constexpr double odIonization = 13.029 * 1.602176634e-12 / k;
+    constexpr double odIonization = 13.029 * PhysicalConstants::electronVolt<double>() / k;
     constexpr double hdoIonization = 101840.1 * hc, d2oIonization = 101915.2 * hc;
 
     // 0 K, CO + H+ -> HCO+. Hydron, CO and oxomethylium, J/mol.
     // https://atct.anl.gov/Thermochemical%20Data/version%201.202/
     // The D shift is the zero-point difference on the same potential.
     // Mladenovic & Roueff (2014), Table 1, https://arxiv.org/pdf/1404.5487#page=4
-    constexpr double formylAffinity = (1528084 - 113799 - 827766) / 8.314462618;
+    constexpr double formylAffinity = (1528084 - 113799 - 827766) / static_cast<double>(1.e-7L * PhysicalConstants::gasConstant());
     constexpr double deuteroformylAffinity = formylAffinity + (3524.60 - 2944.22) * hc;
     // Same 0 K reference for the oxygen-bound isomer. ATcT [COH]+
     // already includes the HOC+ zero point. Only DOC+ needs the shift.
-    constexpr double isoformylAffinity = (1528084 - 113799 - 986010) / 8.314462618;
+    constexpr double isoformylAffinity = (1528084 - 113799 - 986010) / static_cast<double>(1.e-7L * PhysicalConstants::gasConstant());
     constexpr double deuteroisoformylAffinity = isoformylAffinity + (2871.08 - 2357.61) * hc;
 
     // Each pair has the same reactants, translational factor and charge.
@@ -478,8 +481,8 @@ namespace {
     void methylenePair(MethyleneLevels const& levels, double n, double t, double a, double b,
         Molecule& molecule, Molecule& ion) {
         // ATcT 1.202 at 0 K, C + 2H - CH2 and C+ + 2H - CH2+.
-        double const neutral = 752385 / 8.314462618 + levels.shift * hc;
-        double const charged = 836703 / 8.314462618 + levels.ionShift * hc;
+        double const neutral = 752385 / static_cast<double>(1.e-7L * PhysicalConstants::gasConstant()) + levels.shift * hc;
+        double const charged = 836703 / static_cast<double>(1.e-7L * PhysicalConstants::gasConstant()) + levels.ionShift * hc;
         double const pair = reduced(a, b);
         double const rotor = (a == b ? 0.5 : 1.) * (t / hc) * std::sqrt(t / hc);
         auto const triplet = rotorSpectrum<true>(t, neutral, 3 * levels.triplet * rotor, levels.ground);
@@ -641,7 +644,7 @@ namespace {
             if (mix.sahaCarbonHydrides && carbon > 0) {
                 // ATcT 1.202, 0 K, C + H - CH (J/mol). CH+ dissociation to C+ + H
                 // from Hechtfischer et al. (ATcT reaction 2452.1).
-                constexpr double neutral = (711393 + 216034 - 592977) / 8.314462618;
+                constexpr double neutral = (711393 + 216034 - 592977) / static_cast<double>(1.e-7L * PhysicalConstants::gasConstant());
                 constexpr double ion = 32946.7 * hc;
                 // B0 and fundamental in cm^-1. CD and CD+ thresholds use
                 // the vibrational zero-point differences in the same well.
@@ -673,7 +676,7 @@ namespace {
                 // Hajigeorgiou (1999) via Montes de Oca-Estevez & Prosmiti, S4.
                 // https://doi.org/10.1063/1.4768169
                 // https://doi.org/10.3389/fchem.2021.664693
-                constexpr double helium = 4.00260325413;
+                constexpr double helium = PhysicalConstants::helium4RelativeMass<double>();
                 if (h > 0)
                     hehPlus = associationPair(internal(hehIon, t), rho * avo, t, reduced(helium, proton),
                         14874.215 * hc, 1);

@@ -7,6 +7,8 @@
 #include <stdexcept>
 #include <vector>
 
+#include "physical_constants.hpp"
+
 namespace scf::detail {
 
 // Per-face data while reading profile.data. All physical conversions happen
@@ -33,7 +35,7 @@ struct SpinLaw {
         bool angularMomentum, bool speed, bool inertia, bool weights, bool masses) {
         if (!(mass > 0 && length > 0 && std::isfinite(mass * length)))
             throw std::invalid_argument("MESA rotation needs a positive stellar mass and radius");
-        double const scale = std::sqrt(6.67430e-8 * mass * length);
+        double const scale = std::sqrt(PhysicalConstants::gravitationalConstant<double>() * mass * length);
         double total = 0;
         for (std::size_t i = 0; i < rows.size(); ++i) {
             auto& a = rows[i];

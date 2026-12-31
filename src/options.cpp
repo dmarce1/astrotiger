@@ -13,6 +13,7 @@
 #include <hpx/serialization/vector.hpp>
 
 #if defined(OCTOII_NUCLEAR) && defined(OCTOII_HELMHOLTZ)
+#include "physical_constants.hpp"
 #include "nuclear_hydro.hpp"
 #endif
 #include "abel_frame.hpp"
@@ -880,9 +881,9 @@ bool processOptions(int argc, char* argv[]) {
     }
     if (values["radiation.clightRsla"].defaulted()) {
         if (benchmark.starts_with("pressure_tube")) {
-            opts.radiation.clightRsla = 2.99792458e10 / 4.03e8;
+            opts.radiation.clightRsla = PhysicalConstants::speedOfLight<double>() / 4.03e8;
         } else if (benchmark.starts_with("dusty_shell")) {
-            opts.radiation.clightRsla = 2.99792458e10 / (860 * 2e5);
+            opts.radiation.clightRsla = PhysicalConstants::speedOfLight<double>() / (860 * 2e5);
         }
     }
     if (!values.count("output.interval") && opts.run.problem == "sod") {

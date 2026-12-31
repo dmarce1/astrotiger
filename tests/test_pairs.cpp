@@ -9,6 +9,7 @@
 
 #include <gtest/gtest.h>
 
+#include "physical_constants.hpp"
 #include "../src/inverse_three.hpp"
 #include "../src/photon_pairs.hpp"
 #include "../src/positronium.hpp"
@@ -33,7 +34,7 @@ struct PairExchange : testing::Test {
     static constexpr double gamma = 4. / 3, mu = .5, ratio = 2.5, theta = .5;
     static constexpr std::array epsilon{.4, 1., 1.6, 2.4};    // h nu / (m_e c²)
     Constants const c = getCodeConstants();
-    double const electron = 9.1093837139e-28 * getUnits().g2code();
+    double const electron = PhysicalConstants::electronMass<double>() * getUnits().g2code();
     double const b = electron / (2 * mu * c.amu);
     double const rest = electron * c.c * c.c / c.kB;
     double const bb = c.aR * std::pow(theta * rest, 4);
@@ -433,7 +434,7 @@ TYPED_TEST(PairExchange, InvalidKineticGridOrStateLeavesInputsIntact) {
     reject(std::array{0., 1.});    // Pair kinetic pressure exceeds total pressure.
 }
 
-constexpr double alpha = 7.2973525643e-3, pi = std::numbers::pi;
+constexpr double alpha = PhysicalConstants::fineStructure<double>(), pi = std::numbers::pi;
 constexpr double coldThreeRate = alpha * (pi * pi - 9) / (2 * pi);
 
 double threeRate(double s, double cutoff) {

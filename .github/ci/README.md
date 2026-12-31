@@ -5,11 +5,12 @@ runs on pushes to `main` and pull requests targeting `main`. Use **Run workflow*
 to test a selected branch. A new pull request revision cancels its previous
 run. On `main`, the active run can finish while the newest revision waits.
 
-The [workflow](../workflows/tests.yml) checks source length and launcher logic,
+The [workflow](../workflows/tests.yml) checks source length, launcher logic and duplicate physical constants,
 then builds [HPX 2.0.0](build_hpx.sh) and OctoII with GCC 15 on Ubuntu 26.04.
 The job caches HPX by compiler and links `compare_patch_fields` and `grrad_tests`
 first to check compatibility with Ubuntu's HDF5 and GoogleTest libraries.
-CTest runs the full Release suite without filters, including the FFTW3 tests
+CTest runs the full Release suite without filters, including the generated
+physical constants binding check, the FFTW3 tests
 and the two-locality HPX TCP stacktrace checks.
 The job fails if no tests are found. See the **Run the full CPU suite** log
 and the **ctest-results** artifact for the JUnit report and CTest logs.

@@ -7,6 +7,9 @@ import random
 import subprocess
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from tools import physical_constants as pc
+
 
 def states():
     compositions = [(1.0, 1.0), (4.0, 2.0), (12.0, 6.0), (56.0, 26.0)]
@@ -35,8 +38,8 @@ def states():
     # Explicit gamma=1 transition and immediate neighbours.
     for abar, zbar in compositions:
         rho = 1.0e6
-        gamma_t = zbar*zbar*(4.8032042712e-10)**2 / 1.380650424e-16
-        gamma_t *= ((4.0/3.0)*math.pi*6.0221417930e23*rho/abar)**(1.0/3.0)
+        gamma_t = zbar*zbar*(pc.ELEMENTARY_CHARGE)**2 / pc.BOLTZMANN
+        gamma_t *= ((4.0/3.0)*math.pi*pc.AVOGADRO*rho/abar)**(1.0/3.0)
         for factor in (1.0 - 1.0e-8, 1.0 + 1.0e-8):
             result.append((gamma_t*factor, rho, abar, zbar))
     return result

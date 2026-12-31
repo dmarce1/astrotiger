@@ -6,6 +6,7 @@ Add --cuda to check both single-locality and distributed CUDA against the CPU re
 python3 benchmark/check_mcfld_hpx.py ./build/octoII --launcher /path/to/hpxrun.py
 """
 
+import sys
 import argparse
 import csv
 import math
@@ -16,6 +17,9 @@ import shlex
 import subprocess
 import tempfile
 from typing import NamedTuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools import physical_constants as pc
 
 
 class Case(NamedTuple):
@@ -170,7 +174,7 @@ def verify(stats, rows, case, sites, cuda):
             raise AssertionError(f"Expected multiple CUDA diffusion owners only {stats}")
     elif not (1 <= packets <= sites and 1 <= diffusion <= sites):
         raise AssertionError(f"Expected both CUDA packet and diffusion work {stats}")
-    close("physical end time", stats["time_s"], .02 * steps * LENGTH / 2.99792458e10, atol=0.)
+    close("physical end time", stats["time_s"], .02 * steps * LENGTH / pc.SPEED_OF_LIGHT, atol=0.)
     if stats["radiation_steps"] < steps or stats["passes"] < stats["radiation_steps"]:
         raise AssertionError(f"Too few radiation steps or replays {stats}")
     if case.subcycle and stats["radiation_steps"] <= steps:

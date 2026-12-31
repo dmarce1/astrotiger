@@ -1,5 +1,6 @@
 """Check the radial dusty shell in physical units on independent HPX runs."""
 
+import sys
 import argparse
 import csv
 import math
@@ -16,13 +17,16 @@ from check_amr_gaussian_moments import realizable
 from check_amr_planar_radiation import seed
 from check_amr_radiating_blast import AREA, angular, gas_flux, totals, volume
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools import physical_constants as pc
+
 
 # Skinner & Ostriker (2013), Eqs. 107, 112 and the atmosphere below
 # Eq. 112 (https://arxiv.org/abs/1306.0010). All distances in cm.
 W, B = 24, 4
-R0 = 5*1.496e13*648000/math.pi
+R0 = 5*pc.PARSEC
 T0 = R0/2.e5
-MASS, POWER, KAPPA = 5.e5*1.99e33, 2.e42, 20.
+MASS, POWER, KAPPA = 5.e5*pc.SOLAR_MASS, 2.e42, 20.
 MIN_RHO = 1.e-8*3*MASS/(AREA*R0**3)
 MIN_P = GAMMA*MIN_RHO*(2.e5)**2
 WIDTH = math.sqrt(2)*.3*R0

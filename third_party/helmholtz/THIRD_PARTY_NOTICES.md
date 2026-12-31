@@ -35,3 +35,9 @@ a76e72e174aa1440a2c8321968313f98f8d2cb8f488deb4283e3a2785058d427  third_party/ti
 e62d95098f636eb3d90871f3e1f07f462f184af4557a23cfdf3d7228a723b2ea  third_party/timmes/implno.dek
 4464b854adade72a7ebd4c222fed3fa05d6e5ab98513aa7249b8697abf8cda7e  third_party/timmes/README
 ```
+
+OctoII's C++ EOS uses the repository's [PhysicalConstants](../../include/physical_constants.hpp).
+The optional Fortran comparison compiles a build-directory copy of the Timmes
+routines with the generated CGS constants. The archived Timmes source and
+its original constants are kept for provenance. The electron table stays
+as published.

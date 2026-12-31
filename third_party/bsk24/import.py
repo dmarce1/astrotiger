@@ -6,6 +6,9 @@ from pathlib import Path
 import sys
 from zipfile import ZipFile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools import physical_constants as pc
+
 
 def read(archive, name, digest):
     data = archive.read(name)
@@ -25,9 +28,12 @@ def coefficients(path):
     # Continue the first segment to vacuum. Match the tabulated total
     # energy at the first knot with h(surface) = 1.
     mass = D(th[0][0]) * (1 + D(th[1][9])) - q[0] / slope[0]
-    # MeV/fm^3 -> Pa -> G = c = M_sun = 1, using nominal GM_sun.
-    c = D(299792458)
-    factor = D("1.602176634e32") * D("6.67430e-11") * (D("1.3271244e20") / c**2)**2 / c**4
+    # MeV/fm^3 -> erg/cm^3 -> G = c = M_sun = 1, using nominal GM_sun.
+    c = D(pc.CGS_SOURCE_DECIMALS["SPEED_OF_LIGHT"])
+    g = D(pc.CGS_SOURCE_DECIMALS["GRAVITATIONAL_CONSTANT"])
+    gm = D(pc.CGS_SOURCE_DECIMALS["SOLAR_MASS_PARAMETER"])
+    mev_fm3 = D(pc.CGS_SOURCE_DECIMALS["ELECTRON_VOLT"]) * D("1e45")
+    factor = mev_fm3 * g * (gm / c**2)**2 / c**4
     epsilon = q[0] / (mass * slope[0])
     for i, a in enumerate(slope):
         # Sound speed varies monotonically on a segment. Retain whole

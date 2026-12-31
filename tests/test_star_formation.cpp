@@ -15,6 +15,7 @@
 #include <gtest/gtest.h>
 #include <unistd.h>
 
+#include "physical_constants.hpp"
 #include "amr_gravity.hpp"
 #include "amr_io.hpp"
 #include "amr_star_formation.hpp"
@@ -551,7 +552,7 @@ TEST_F(StarFormation, LiveHydrogenTransfersMomentsHeatAndModes) {
     auto const before = u;
     star_formation::Feedback source;
     source.hydrogenNumber = 1.;
-    source.seconds = 1. / (hi::crossSection * 2.99792458e10);
+    source.seconds = 1. / (hi::crossSection * PhysicalConstants::speedOfLight<double>());
     source.electronVolt = 1.;
     source.lightSpeed = 10.;
     hi::advance(mesh, light, source, composition, 1., 2., 1.e-100, true);

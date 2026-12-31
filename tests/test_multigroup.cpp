@@ -11,6 +11,7 @@
 
 #include <gtest/gtest.h>
 
+#include "physical_constants.hpp"
 #include "constants.hpp"
 #include "gray_exchange_step.hpp"
 #include "m2_transport.hpp"
@@ -486,7 +487,7 @@ TYPED_TEST(Multigroup, RelativisticComptonRecoversColdKleinNishinaExtinction) {
     // At h nu = m_e c^2 the angle-integrated Klein-Nishina cross section
     // divided by sigma_T is 5/3 - (9/8) ln(3). Allow O(theta) thermal corrections.
     ThermalSpectrum const p;
-    double const rest = 9.1093837139e-28 * getUnits().g2code() * sqr(p.c.c) / p.c.kB;
+    double const rest = PhysicalConstants::electronMass<double>() * getUnits().g2code() * sqr(p.c.c) / p.c.kB;
     constexpr double theta = 1e-3, sigma = 2;
     std::array<FrequencyGroup, 3> const bands{
         {{.75 * rest, 0, sigma}, {1.25 * rest, 0, sigma}, {infinity, 0, sigma}}};
@@ -511,7 +512,7 @@ TYPED_TEST(Multigroup, RelativisticComptonColdElectronRecoil) {
     // r=1/3 to 1. The mean loss per incident photon per Thomson depth
     // includes the reduced collision probability.
     ThermalSpectrum const p;
-    double const rest = 9.1093837139e-28 * getUnits().g2code() * sqr(p.c.c) / p.c.kB;
+    double const rest = PhysicalConstants::electronMass<double>() * getUnits().g2code() * sqr(p.c.c) / p.c.kB;
     constexpr int source = 96;
     double const width = rest / (source + .5);
     std::vector<FrequencyGroup> bands(source + 2);
@@ -535,7 +536,7 @@ TYPED_TEST(Multigroup, RelativisticComptonSoftPhotonAmplification) {
     // For a dilute, soft line the Thomson energy gain in a Maxwell–Jüttner
     // gas is 4 <p^2>/3 = 4 theta K3(1/theta)/K2(1/theta) per Thomson depth.
     RelativisticSpectrum const p;
-    double const rest = 9.1093837139e-28 * getUnits().g2code() * sqr(p.c.c) / p.c.kB;
+    double const rest = PhysicalConstants::electronMass<double>() * getUnits().g2code() * sqr(p.c.c) / p.c.kB;
     double const theta = p.t / rest;
     double const expected = 4 * theta * std::cyl_bessel_k(3, 1 / theta) /
         std::cyl_bessel_k(2, 1 / theta);
@@ -699,7 +700,7 @@ TYPED_TEST(Multigroup, FullComptonColdRecoilAndMomentumTransfer) {
     // At x=1 the KN recoil loss integral L is known analytically. Because
     // r(1-z)=1-r, the transport loss integral of 1-rz is exactly 2L.
     ThermalSpectrum const p;
-    double const rest = 9.1093837139e-28 * getUnits().g2code() * sqr(p.c.c) / p.c.kB;
+    double const rest = PhysicalConstants::electronMass<double>() * getUnits().g2code() * sqr(p.c.c) / p.c.kB;
     std::array<FrequencyGroup, 4> const bands{
         {{.5 * rest, 0, 2}, {.75 * rest, 0, 2}, {1.25 * rest, 0, 2}, {infinity, 0, 2}}};
     TypeParam solver(bands, radiation::Redistribution::none, radiation::Compton::full);
@@ -978,7 +979,7 @@ TYPED_TEST(Multigroup, ComptonApproachesBlackbodyEnergyTransferRate) {
     // Integration of the continuum Kompaneets equation for Planck radiation
     // at Tr gives dE/dt = 4 (c/R) sigma E kB (T-Tr) / (me c^2).
     ThermalSpectrum const p;
-    double const rest = 9.1093837139e-28 * getUnits().g2code() * sqr(p.c.c) / p.c.kB;
+    double const rest = PhysicalConstants::electronMass<double>() * getUnits().g2code() * sqr(p.c.c) / p.c.kB;
     constexpr double sigma = 2;
     for (double r : {.5, 1.5}) {
         SCOPED_TRACE(r);

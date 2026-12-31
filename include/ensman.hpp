@@ -7,6 +7,7 @@
 #include <cmath>
 #include <numbers>
 
+#include "physical_constants.hpp"
 #include "constants.hpp"
 #include "dg/dg_matrices.hpp"
 #include "util.hpp"
@@ -23,7 +24,7 @@ struct Initial {
 
 // Fully ionized hydrogen. The mean particle mass is μ m_H, using the
 // hydrogen mass adopted by Octo-Tiger instead of the atomic mass unit.
-inline constexpr double kHydrogenMass = 1.6733e-24;
+inline constexpr double kHydrogenMass = PhysicalConstants::hydrogenMass<double>();
 inline constexpr double kMu = 0.5;
 inline constexpr double kGamma = 5.0 / 3.0;
 inline constexpr double kSphereDensity = 3e-11;

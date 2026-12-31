@@ -1,5 +1,6 @@
 """Independent finite-volume checks for the periodic, moving gray pulse."""
 
+import sys
 import argparse
 import csv
 import math
@@ -14,10 +15,13 @@ from check_amr_gaussian_fv import check
 from check_amr_gaussian_moments import RULE, realizable
 from check_amr_su_olson import admissible, hll, lf
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools import physical_constants as pc
 
-C, KB, PLANCK = 2.99792458e10, 1.380658e-16, 6.6260755e-27
-AR = 8*math.pi**5 * KB**4 / (15*PLANCK**3 * C**3)
-GAS = KB/(2.33*1.6733e-24)
+
+C, KB = pc.SPEED_OF_LIGHT, pc.BOLTZMANN
+AR = pc.RADIATION_CONSTANT
+GAS = KB/(2.33*pc.HYDROGEN_MASS)
 GAMMA = 5/3
 # Base grid, refinement levels/ratio, final time, c/c_hat, native mode.
 CASES = {

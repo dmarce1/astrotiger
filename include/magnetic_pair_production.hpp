@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "physical_constants.hpp"
 #include "compton_gas.hpp"
 #include "grrad_angles.hpp"
 #include "multigroup.hpp"
@@ -18,7 +19,7 @@ namespace radiation {
 
 class MagneticPairOpacity {
 public:
-    static constexpr double criticalGauss = 4.414e13;
+    static constexpr double criticalGauss = PhysicalConstants::criticalMagneticField<double>();
 
     explicit MagneticPairOpacity(grrad::Vec const &gauss) {
         double const strength = std::hypot(gauss[0], gauss[1], gauss[2]);
@@ -72,7 +73,7 @@ private:
             return 0;
         }
         // Timokhin & Harding (2019), Eqs. 2-5 and Appendix B.
-        constexpr double reducedComptonCm = 3.8615926744e-11;
+        constexpr double reducedComptonCm = PhysicalConstants::electronReducedComptonWavelength<double>();
         constexpr double scale = .23 * fineStructure / reducedComptonCm;
         double const f = 1 + correction_ * std::pow(transverse, -2.7);
         return scale * b_ * sine * std::exp((-4. / 3) * f / chi);

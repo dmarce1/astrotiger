@@ -5,13 +5,15 @@ from dataclasses import dataclass
 from math import ceil, exp, expm1, fsum, isclose, isfinite, pi, sqrt
 from typing import Optional
 
-DAY = 86400.0
-C = 2.99792458e10
+from .. import physical_constants as pc
+
+DAY = pc.DAY
+C = pc.SPEED_OF_LIGHT
 TAU_NI = 8.76 * DAY
 TAU_CO = 111.4 * DAY
-NUCLEI_PER_GRAM = 6.02214076e23 / 56
-MEV = 1.602176634e-6  # erg
-SIGMA = 5.670374419e-5  # Stefan-Boltzmann, cgs
+NUCLEI_PER_GRAM = pc.AVOGADRO / 56
+MEV = pc.MEGA_ELECTRON_VOLT  # erg
+SIGMA = pc.STEFAN_BOLTZMANN  # Stefan-Boltzmann, cgs
 GAMMA_NI = 1.73 * MEV * NUCLEI_PER_GRAM / TAU_NI
 GAMMA_CO = 3.57 * MEV * NUCLEI_PER_GRAM / TAU_CO
 POSITRON_CO = 0.12 * MEV * NUCLEI_PER_GRAM / TAU_CO

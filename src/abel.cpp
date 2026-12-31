@@ -9,13 +9,14 @@
 #include <string_view>
 #include <type_traits>
 
+#include "physical_constants.hpp"
 #include "abel_internal.hpp"
 
 namespace abel {
 namespace {
 
-    constexpr double eV = 1.602176634e-12;
-    constexpr double boltzmann = 1.380649e-16;
+    constexpr double eV = PhysicalConstants::electronVolt<double>();
+    constexpr double boltzmann = PhysicalConstants::boltzmann<double>();
 
     bool valid(double value) {
         return value >= 0. && std::isfinite(value);
@@ -201,7 +202,7 @@ Environment environment(std::span<PhotonBin const> bins, double lymanWernerFlux,
         }
         ionize(2, 54.4, hydrogenic(e / 54.4, 1.575e-18));
         if (e > 0.755) {
-            double constexpr planck = 6.62607015e-27 / 1.602176634e-12;    // eV s
+            double constexpr planck = PhysicalConstants::planckEv<double>();    // eV s
             double const a = (1. - 0.755 / e) * (planck / e);
             k[3] += flux * (7.928e5 * a * std::sqrt(a));
         }
@@ -839,7 +840,7 @@ void modern::advanceThermal(Densities& n, double& internal, double gamma, double
 Network::Network(chemistry::Composition const& composition) {
     constexpr std::array<std::string_view, electron> names{
         "H", "H+", "H-", "H2", "H2+", "He", "He+", "He++"};
-    constexpr double amu = 1.66053906892e-24;    // g, CODATA 2022
+    constexpr double amu = PhysicalConstants::atomicMass<double>();    // g, CODATA 2022
     if (composition.size() != names.size()) {
         throw std::invalid_argument("Abel chemistry requires eight transported species");
     }

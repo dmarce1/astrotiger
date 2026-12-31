@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Mixed 2LPT clocks, Abel source units and synchronized restart."""
+import sys
 import argparse
 import csv
 import math
@@ -9,6 +10,9 @@ import re
 import shlex
 import subprocess
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools import physical_constants as pc
 
 
 LENGTH = 8.
@@ -81,9 +85,9 @@ def run(path, *, time=3., live=True, chemistry="modern", sigma=0., restart=None,
 def clocks(a, elapsed):
     # Integrate the specified flat Friedmann model independently in physical
     # time, including photons and massless neutrinos. H0 is in c/Mpc.
-    c = 2.99792458e10
-    critical = 3 * (7.e6 / 3.085678e24)**2 / (8 * math.pi * 6.67259e-8)
-    photons = 4 * 5.67051e-5 * 2.7255**4 / (c**3 * critical)
+    c = pc.SPEED_OF_LIGHT
+    critical = 3 * (.7 * pc.HUBBLE_UNIT)**2 / (8 * math.pi * pc.GRAVITATIONAL_CONSTANT)
+    photons = 4 * pc.STEFAN_BOLTZMANN * 2.7255**4 / (c**3 * critical)
     radiation = photons * (1 + 3.046 * 7 / 8 * (4 / 11)**(4 / 3))
     matter = BARYON + COLD
 

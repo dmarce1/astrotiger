@@ -269,8 +269,8 @@ cmake --build build -j 1
 ctest --test-dir build --output-on-failure -j 1
 ```
 
-The oracle compiles unmodified upstream routines after removing only the example
-main program. It compares all 126 assigned outputs for 2,264 states spanning the
+The oracle compiles the upstream routines without the example main program and
+uses OctoII’s generated [CGS constants](../../docs/physical_constants.md). It compares all 126 assigned outputs for 2,264 states spanning the
 table, four compositions, grid endpoints and adjacent floats, random interiors,
 both Coulomb fits, and the suppression fallback. Embedded and file-loaded paths
 must agree. Separate tests check every embedded double against the original data,

@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "physical_constants.hpp"
 #include "amr_collectives.hpp"
 #include "amr_gravity.hpp"
 #include "amr_layout.hpp"
@@ -79,7 +80,7 @@ struct Domain {
 
     double gravity() const {
         auto const u = units();
-        return 6.67430e-8 * u.density * u.seconds * u.seconds;
+        return PhysicalConstants::gravitationalConstant<double>() * u.density * u.seconds * u.seconds;
     }
 
     double mass() const {

@@ -7,6 +7,7 @@
 #include <string_view>
 
 #ifdef OCTOII_NUCLEAR
+#include "physical_constants.hpp"
 #include "burn.hpp"
 #endif
 #include "euler_state.hpp"
@@ -142,7 +143,7 @@ namespace {
         if (u.empty()) {
             dheat[0] = lapse * q / 1.e17;
         } else if (gr) {
-            constexpr double c = 2.99792458e10;
+            constexpr double c = PhysicalConstants::speedOfLight<double>();
             double const energy = lapse * u[3] * q / (c * c);
             du[4] += energy;
             for (int i = 0; i < 3; ++i) {
@@ -268,7 +269,7 @@ void Physics::exact(double phase, double acceleration, Out state, Out flux, Out 
         if (heat) {
             heat(source)[0] = lapse * q / 1.e17;
         } else if (metric) {
-            constexpr double c = 2.99792458e10;
+            constexpr double c = PhysicalConstants::speedOfLight<double>();
             du[4] += lapse * lapse * grScale * rho * q / (c * c);
         } else {
             double const power = rho * q / 1.e17;

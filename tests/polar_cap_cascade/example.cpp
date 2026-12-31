@@ -10,13 +10,14 @@
 #include <utility>
 #include <vector>
 
+#include "physical_constants.hpp"
 #include "polar_cap_cascade.hpp"
 
 using namespace radiation;
 
 namespace {
 
-constexpr double length = 4000, radius = 1.e6, gauss = .5 * 4.414e13;
+constexpr double length = 4000, radius = 1.e6, gauss = .5 * PhysicalConstants::criticalMagneticField<double>();
 constexpr double fieldScale = 5.e6 * gap::rest / (gap::e * length);
 struct Run {
     int links = 32, steps = 64, bands = 4, angles = 1;
@@ -128,7 +129,7 @@ Result pilot(Run r, bool history = false) {
             std::cout << ',' << bin.energy;
         }
         std::cout << ',' << d.maxRatio << ',' << d.maxDelta << ','
-                  << std::pow(d.maxElectric / 4.414e13, 2. / 3) << ',' << d.retries
+                  << std::pow(d.maxElectric / PhysicalConstants::criticalMagneticField<double>(), 2. / 3) << ',' << d.retries
                   << ',' << charge << ',' << budget << ',' << balance << ',' << electronError
                   << ',' << positronError << ',' << countError << ',' << d.cyclotron.energy
                   << ',' << d.absorbed.energy << ',' << fieldError << ',' << gaussError

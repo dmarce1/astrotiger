@@ -15,11 +15,14 @@ import numpy as np
 
 from generate import DIGEST, compositions, write_layers
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools import physical_constants as pc
+
 # CODATA 2022 (CGS, keV) and CIAAW 2024 abridged standard atomic weights.
-M_U = 1.66053906892e-24
-SIGMA_T = 6.6524587051e-25
-REST_KEV = 510.99895069
-DENSITY_SCALE = 8 * pi / (2.42631023538e-10)**3
+M_U = pc.ATOMIC_MASS
+SIGMA_T = pc.THOMSON_CROSS_SECTION
+REST_KEV = pc.ELECTRON_REST_ENERGY_KEV
+DENSITY_SCALE = 8 * pi / (pc.ELECTRON_COMPTON_WAVELENGTH)**3
 MASS = dict(H=1.0080, He=4.0026, C=12.011, N=14.007, O=15.999, Ne=20.180,
             Na=22.990, Mg=24.305, Al=26.982, Si=28.085, P=30.974, S=32.06,
             Cl=35.45, Ar=39.95, K=39.098, Ca=40.078, Ti=47.867, Cr=51.996,
