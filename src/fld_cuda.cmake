@@ -1,5 +1,5 @@
 # FLD has its own CUDA target. Keep kernels, flags and storage out of gravity.
-add_library(fld_cuda STATIC src/fld_gpu.cu src/fld_material.cu)
+add_library(fld_cuda STATIC src/fld_gpu.cu src/fld_material.cu src/fld_startup.cu)
 set_target_properties(fld_cuda PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
 target_include_directories(fld_cuda PRIVATE ${PROJECT_SOURCE_DIR}/include)
 target_link_libraries(fld PRIVATE fld_cuda)

@@ -260,6 +260,18 @@ available. A selected GPU must be accessible on every participating site.
 A successful GPU run prints `fld_backend=cuda`. For direct calls, pass
 `fld::Options{.cuda = true}` to `fld::Solver` or `fld::Composite`.
 
+For distributed CUDA runs the executable can start creating the device
+context on each locality while HPX starts. Pass `--run.problem=fld` (or
+`radiation_fld`) and `--amr.distributed=true` explicitly on each process.
+For `auto`, also pass `--grid.cellsPerAxis` with a width of at least 16.
+This hint requires one visible GPU. The usual backend selection and checked
+setup still run. Launches without an explicit distributed request remain
+lazy. The hint runs before HPX determines the locality count or validates
+the command line. Even one locality can start setup early if given the
+distributed flags. Measure launch-to-exit time alongside
+`OCTOII_TIME_PROBLEM=1` because context setup can overlap work outside the
+problem timer.
+
 Uniform and adaptive GPU transport use the same composite operator. Each
 owner uploads its local hierarchy and evolves all bands and the material
 on one stream for the batch. A single device workspace serves successive
