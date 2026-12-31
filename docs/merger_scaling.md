@@ -1,0 +1,323 @@
+# Double_Det cost and capacity
+
+**Section C remains unresolved.** This independent reconstruction has no
+validated stream impact or reaction front, no matched MrCharlie intervals,
+no held-out larger pilot and no production allocation. The restricted
+detached restart is a synthetic coupling control. Artificial heating and
+angular momentum drift remain open in the [stability study](merger_stability.md).
+A negative or missing front must stay visible in the
+[detonation study](detonation_convergence.md). No cost here licenses an inspiral.
+
+The [end-to-end validation](supernova_validation.md) uses the same
+fixture names and origin labels. On base `00154e70`, nine offline tests
+passed, including synthetic missing-evidence and parity failures.
+GCC 15 accepted all six CPU syntax checks of the instrumented merger,
+distributed driver and hydro sources. Release used full storage and
+screening off. Debug used compact storage and screening on. These checks
+did not link, run the solver, compile CUDA, or validate native timings.
+No new HPX actions were introduced.
+
+## Existing evidence on Sagan
+
+The distributed reactive team measured the width-8, depth-1 regression on
+a Ryzen 3900X with one HPX worker per locality and **one shared RTX 3090**.
+The stock CPU1 checkpoint after cycle 1 had 1,184 active cells, Poisson
+width 16, 96 tracers and zero cumulative nuclear heat at 10⁻⁸ s. Each fresh
+process recovered that same checkpoint and advanced one cycle. Elapsed
+times include launch, guards, recovery, output, checkpoint and exit.
+They cannot be divided by that tiny time increment to budget a merger.
+
+The historical seed checkpoint had SHA-256
+`e61ca6172ec5a8a50a9ddc79fa2c6362ad341f68efb4a6ef620e8e75e28ca747`
+and the tracer prefix had SHA-256
+`077f48f6305140a4deccbf88c035cb25ba135fcfcbecf39f549e60f3b7567bb4`.
+The historical base was `8b9e3a758aefacef16e3223d2cf95d7e79ce6710`.
+The four joint arms used the owner's patch-set digest
+`284166c62b3b70f6a83ba3f773c5768cd28a883dfc1a4b190ad99511f4186623`.
+This predates integration at `63bcc7c3`. The single-GPU CUDA build also
+served the joint CPU arms with CUDA disabled at runtime. Compiling CUDA
+disables compact species scratch. Neither this comparison nor the earlier
+[species contact](../benchmark/species_dg_storage/README.md) isolates
+integrated storage and screening effects.
+
+The offline replay verified both input digests. Excluding five warm-ups
+leaves six balanced rounds. MAD below is the median absolute deviation
+about each arm's median, without normal-distribution scaling. Peaks are
+medians of sampled whole-run peaks across the arm's processes.
+
+| Arm | Build and localities | Median s | Range s | MAD s | RSS MiB | VRAM MiB |
+|---|---|---:|---|---:|---:|---:|
+| A | Stock CPU 1 | 10.678 | 10.117–11.295 | 0.324 | 348.7 | 0 |
+| B | Joint CPU 1 | 10.834 | 10.296–11.442 | 0.378 | 296.5 | 0 |
+| C | Joint CPU 2 | 7.157 | 6.849–7.438 | 0.151 | 591.3 | 0 |
+| D | Joint CUDA 1 | 5.905 | 5.650–6.204 | 0.107 | 452.1 | 1,740 |
+| E | Joint CUDA 2 | 5.744 | 5.602–5.922 | 0.096 | 903.5 | 3,480 |
+
+| Paired wall ratio | Median | Range | MAD |
+|---|---:|---|---:|
+| A/B | 0.98524 | 0.98165–0.99236 | 0.00310 |
+| B/C | 1.51423 | 1.49064–1.53822 | 0.01485 |
+| D/E | 1.01953 | 1.00865–1.06579 | 0.00854 |
+| B/D | 1.83480 | 1.77170–1.89910 | 0.02187 |
+| C/E | 1.25571 | 1.20423–1.26008 | 0.00379 |
+
+Ratios are computed within each round before taking the median. B took
+about 1.5% longer than A with a smaller sampled RSS. The owner observed
+upward CPU drift across rounds. A second locality on the same GPU almost
+doubled memory for a small wall-time gain. The separate owner-reported
+untimed checks saw 17 halo packets per site, 2,816,896 logical halo bytes
+and 56,832 field bytes. These counts omit other transfers. The historical
+series provides no per-phase cost or multi-GPU scaling measurement.
+
+## Design and limits
+
+The [HPX DWD performance study](https://arxiv.org/abs/2102.00223) follows
+changing refinement and worker load with application counters.
+[Distributed APEX profiling](https://arxiv.org/abs/2210.06437) correlates
+host work and device activity on separate systems. Here the independent
+variable is accepted physical time in each DWD phase. Keep cost estimates
+separate by hardware and phase. No published calibration was found for this
+particular DG3, aprox13, James gravity and checkpoint combination.
+
+[Mehta et al. §II.2](https://arxiv.org/html/2602.23414v1#S2.SS2) map an
+AREPO snapshot to FLASH. The [OctoII driver](../src/dwd_merger.cpp)
+initializes corotation and grows the mesh with a different tagger.
+
+| Case | Box and base | Dense / convergence target (km) | Refinement policy |
+|---|---|---|---|
+| Mehta-like | 55,000 km, 128³ | 26.8555 / 13.4277 | Dense stellar blocks within 6,000 km above 10⁵ g/cm³ and blocks hotter than 10⁹ K to level 4. Central compression above 5×10⁷ or 6.4×10⁶ g/cm³ to level 5. |
+| OctoII | 80,000 km, 128³ | 19.53125 / 9.765625 | Level 5 also protects cold helium above 100 g/cm³. L1 protection extends into the gap. Stream helium, hot fuel, the temperature and convergence criteria can reach level 6. |
+
+The current driver requires a box of at least 60,000 km and separation
+below half its length. Its 28,800 km initial separation violates the latter
+in the FLASH box. A Mehta-like comparison needs independently mapped data
+and the correct tags. Changing only the level cap cannot provide it.
+Do not retain shell or stream refinement without checking the associated
+observables. Compare actual **disjoint** leaf counts by level, including
+zero counts through the cap, with `capacity.py hierarchy layouts.json`.
+The input maps `mehta_like` and `octoII` to their respective measured
+histograms. The tool checks box coverage. If a histogram is unavailable,
+omit that entry and report the missing measurement. The DG state alone
+takes 18 × 10 × 8 = 1,440 bytes per active cell on the console. The base
+128³ alone needs 2.8125 GiB, or 3.515625 GiB with 25% margin. This lower
+bound excludes stages, gravity, network scratch, tracers, transfer buffers
+and regrid overlap. Do not infer a size or time ratio from spacing alone.
+
+## Reproduction
+
+Use a clean checkout at the frozen commit, installed HPX, James, Helmholtz and pinned aprox13
+dependencies as for [Double_Det](../DWD_MERGER.md). Run the offline tests
+from the repository root. No Python packages are required.
+
+```sh
+export TMPDIR=/var/tmp
+bench=$PWD/benchmark/merger_scaling
+python3 -B "$bench/test_scaling.py"
+python3 -B tests/check_source_size.py
+python3 -B "$bench/history.py" "$archive/timing_v2/runs"
+```
+
+The last command requires the original private sample and peak JSON files.
+It checks both full hashes, warm-up membership, elapsed times, complete
+rounds and deterministic within-arm tracer and budget hashes. It does not
+read solver output directories.
+
+### Prepare a benchmark build
+
+Use separate disposable exports of the **same** revision. The overlay
+generator refuses an existing destination, a destination inside the checkout,
+or ambiguous source matches. Apply its five files solely to an isolated
+scratch export. It changes the default DG screening template argument and
+the species scratch decision, retaining all 13 species and all ten modes.
+It adds conditional endpoint audits and per-interval telemetry. There are
+no new HPX actions or transfers. All builds need the same flags and libraries
+aside from the requested backend. After obtaining a build slot, choose an empty
+`work` directory under `/var/tmp` on Sagan. Run the following for each build.
+
+```sh
+backend=cpu storage=full screen=off
+tag=${backend}_${storage}_${screen}
+src=$work/src_$tag
+mkdir "$src"
+git archive HEAD | tar -x -C "$src"
+python3 -B "$bench/instrument.py" "$work/overlay_$tag" --screen "$screen" \
+  --storage "$storage" > "$work/overlay_$tag.json"
+cp -R "$work/overlay_$tag"/. "$src"/
+cuda=OFF
+if [ "$backend" = cuda ]; then cuda=ON; fi
+cmake -S "$src" -B "$work/$tag" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG -fno-fast-math -ffp-contract=off" \
+  -DOCTOII_BUILD_MMS=OFF -DBUILD_TESTING=ON -DOCTOII_HELMHOLTZ=ON \
+  -DOCTOII_JAMES=ON -DOCTOII_NUCLEAR_NETWORK=aprox13 \
+  -DOCTOII_CUDA="$cuda" -DOCTOII_WITH_APEX=ON
+cmake --build "$work/$tag" -j1 --target dwd_merger dwd_hot
+```
+
+Repeat for both screening settings with CPU full, CPU compact and CUDA
+full. Archive source and dependency revisions, build flags, overlay hashes,
+executable hashes and launch bindings. Use Debug and Release controls.
+Run the existing [owner/retry checks](distributed_reactive_gpu.md#verification)
+before collecting timing data. Require successful rollback, a clean direct
+step, matching synchronized histories and the remote APEX label. The small
+reacting jump and moving contact are component tests only.
+
+### Generate bounded recipes
+
+For an approved detached coupling run, start with one cycle of
+[smoke.ini](../benchmark/dwd_merger/smoke.ini) on CPU1 full screening off.
+Preserve the seed unchanged. The following commands create a seed only in
+a cleared solver window. A measured mixed stream or hot front must come
+from a synchronized archived state with matching profiles and histories.
+
+```sh
+cfg=$PWD/benchmark/dwd_merger/smoke.ini
+seed=$work/step1
+OCTOII_CUDA=0 APEX_DISABLE=1 "$work/cpu_full_off/dwd_merger" \
+  --hpx:threads=1 --hpx:use-process-mask --hpx:bind=none \
+  --run.configFile="$cfg" --dwd.directory="$seed" --dwd.steps=1
+cat > "$work/fixture.json" <<EOF
+{"source_revision":"$(git rev-parse HEAD)", "machine":"$machine",
+ "allocation":"$allocation", "fixture_id":"detached", "origin":"synthetic",
+ "warmup":1, "intervals":4, "threads_per_site":1, "stop_s":1e-7}
+EOF
+python3 -B "$bench/plan.py" "$work/fixture.json" "$cfg" "$seed" "$work" \
+  "$work/audit" --audit > "$work/audit.json"
+python3 -B "$bench/plan.py" "$work/fixture.json" "$cfg" "$seed" "$work" \
+  "$work/round1" > "$work/round1.json"
+```
+
+Set `machine` and `allocation` to the actual system and reserved layout.
+Use `fixture_id` values `detached`, `mixed_stream`, `hot_front` and
+`origin` values `synthetic`, `seeded`, `unseeded` as agreed with validation.
+Archive density and temperature ranges, reaction controls, composition,
+spin, separation and driving history for each fixture. Keep the stated
+independent reconstruction separate from any recovered original inputs.
+Never label a seeded jump or a composition contact as an observed merger phase.
+
+Each JSON array contains ten recipes, with full storage on CPU and CUDA
+at one and two HPX localities, plus CPU1 compact, each with cold screening
+off and on. The planner never launches a job. A missing executable yields
+no executable hash and the manifest cannot be reduced. In the assigned
+window pass each recipe's `argv` and `environment` to the site supervisor
+with the corresponding HPX launcher, affinity, device binding and parcelport.
+Start from a clean environment without `OCTOII_MERGER_AUDIT` or test
+overrides. Save the nested `manifest` and combined stdout/stderr separately.
+Validate exit status and hashes. Preserve failures. Avoid interleaving
+partial lines from HPX owners. Keep the untimed replay and unique round
+directories separate. Rotate or reverse execution order between repetitions.
+
+```sh
+python3 -B "$bench/measure.py" "$manifest" "$cfg" "$seed" "$run" "$log" > "$report"
+python3 -B "$bench/parity.py" "$reference_report" "$audit_report" "$reference_dir" "$audit_dir"
+python3 -B "$bench/crossings.py" "$pair_audit_report" "$pair_audit_dir" --track "$track"
+```
+
+Keep the raw output and its report together. Check that each diagnostic
+replay reproduces the corresponding timing run's accepted history before
+using its parity verdict. Require the input config and seed hashes as well
+as the actual executable to match the recipe. Restart recovery expects an
+intact, published prefix. Preserve interrupted directories separately.
+
+Run parity on all audit arms against CPU1 full screening off. It checks
+the prefix, accepted diagnostics including He and C/O peak coordinates,
+tracer samples, cell-mean gas energy, recovered pressure and partial
+densities with the existing scaled tolerance 2×10⁻¹⁰. Normalize signed
+residuals by the full budget. Compare endpoint layout and reconstructed
+shock vetoes exactly. The audit costs 160 bytes per cell per endpoint
+plus two-owner maps. It does not record each internal source mask. Keep
+the existing hot-jump checks for actual masked device work. For two sites
+the reducer also requires the remote action label
+`octoII.actions.dwd_reactive_interval.us`. Capture the complete executing
+locality's APEX output. Supply a consistently identified front in box-centered
+cm as `cycle,x_cm,y_cm,z_cm`, including the seed. Omitting the track leaves
+the front result unknown. Locate both endpoints in the same starting
+partition. Check a nonzero crossing count separately for each required
+track. Tracer sampling itself remains on the console.
+
+### Read the results
+
+Use the measured sum of wall seconds divided by the **sum of accepted
+seconds** after warm-up. The interval spread describes individual intervals
+and includes evolving physical work. The solver clock starts before
+advance, including subcycling, both reacting halves, gravity and failed
+attempts. It ends after any checkpoint. Separate timers cover adaptation,
+orbit and diagnostics, tracer and CSV reporting, and checkpointing.
+They exclude initial restart and the benchmark's post-interval output.
+Regrid counts require an actual layout change. Read the per-step leaf
+histogram and Poisson width at the endpoint. Owner cells describe the input
+mesh. `burn_points` counts points submitted to the source including cold
+screens and discarded trials, excluding masked cells. It does not count
+internal network iterations. Reject CPU replay, wrong storage activation,
+missing CUDA hydro, source or console Poisson work, and unexpected owner
+counts. Cross-check kernel execution and per-process device use externally.
+
+Logical bytes and packets combine the existing halo, distributed gravity
+and owner dispatch/reply counters. They exclude HPX framing and uncounted
+collectives. Record HPX parcel counters separately for transport totals.
+Owner elapsed max/mean includes synchronization stalls. Read it alongside
+cell imbalance. CSV, tracer growth and checkpoint sizes are file payload,
+excluding recovery copies and filesystem overhead. Linux RSS is a process
+high-water mark. The console value just after an actual regrid bounds the
+peak **through** regrid, including earlier work. It cannot isolate a
+regrid-only maximum. Sample every PID and GPU through exit to catch late
+peaks and retain attribution and sampling cadence.
+
+### Check capacity and test a forecast
+
+```sh
+python3 -B "$bench/capacity.py" resources run.json allocation.json
+python3 -B "$bench/capacity.py" forecast target.json repeat1.json repeat2.json > prediction.json
+sha256sum prediction.json
+# Only after the prediction is archived, unblind the larger pilot.
+python3 -B "$bench/capacity.py" verify prediction.json larger.json
+```
+
+For `resources`, name each physical host and device once per assigned site.
+For example, a hypothetical single-host allocation with two localities
+sharing one device could use the following file. All numbers here are
+examples in bytes.
+
+```json
+{"machine":"example", "allocation":"pair",
+ "host_by_site":["node0","node0"], "device_by_site":["gpu0","gpu0"],
+ "limits_bytes":{"host/node0":34359738368,"device/gpu0":8589934592,"disk":1099511627776},
+ "retained_bytes":10000000, "planned_history_bytes":800000000000}
+```
+
+Attach the observer's per-locality peaks in site order as
+`device_peak_bytes` and the archived evidence digest as
+`device_peak_evidence_sha256` in the CUDA manifest. Check the digest,
+device assignment and full PID coverage against the original observer
+records independently. The reducer checks format and sums peaks sharing
+a host or device conservatively. Supply total expected history growth
+(CSV plus 8 + 80 N bytes per tracer frame for N tracers), already retained
+input/output including seeds, and capacity for the live checkpoint and
+its replacement. Add any other retained files to the budget separately.
+Apply 25% above each requirement, rounded up. Missing regrid, rollback or
+device evidence leaves pilot fit unknown unless already over budget.
+A fit describes only the observed workload and the stated history plan.
+Check separately that the provided limits leave system and observer headroom.
+
+Use independent repetitions with the same inputs and allocation. Supply
+a predeclared workload envelope from the proposed larger layout, cadence
+and subcycling. For example, the following synthetic target assumes
+10–15 million accepted cell updates per simulated second, with up to
+20% extra time from **additional** imbalance.
+
+```json
+{"peak_cells":250000, "updates_per_physical_s":[10000000,15000000], "imbalance_factor":1.2}
+```
+
+For a phase let W be total wall seconds, T accepted simulated seconds
+and U accepted subcycled cell updates. Report the observed W/T distribution.
+The forecast multiplies the smallest and largest observed W/U by the
+low and high U/T scenarios respectively, then multiplies the upper estimate
+by the imbalance factor. Growth and imbalance assumptions must be documented
+before unblinding. Retry and I/O time already contribute to W. This
+scenario range is not a confidence interval. A change in Poisson width,
+burn fraction, retry frequency or checkpoint cost can invalidate a linear
+model. Compare predicted and actual rates, work, tagging and peaks on the
+larger pilot, retain misses and recalibrate on a new training set if
+necessary. Never transfer Sagan calibration to MrCharlie. Multiply by
+independently measured physical phase durations only after validating the
+range on the intended system.

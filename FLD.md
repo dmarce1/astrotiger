@@ -272,6 +272,15 @@ distributed flags. Measure launch-to-exit time alongside
 `OCTOII_TIME_PROBLEM=1` because context setup can overlap work outside the
 problem timer.
 
+For a single Linux node, see the
+[`--local-gpus` example](docs/cuda_localities.md#single-node-launches-with-dedicated-cpu-masks).
+With two GPUs and one HPX worker per locality, allocate four CPUs in total.
+On one GPU keep your existing launcher and omit both `--local-gpus` and
+`--amr.distributed=true` for an ordinary single-locality run.
+A short calculation can spend more time starting and stopping the two
+processes than it saves in FLD.
+Compare wall times at the intended mesh size and duration.
+
 Uniform and adaptive GPU transport use the same composite operator. Each
 owner uploads its local hierarchy and evolves all bands and the material
 on one stream for the batch. A single device workspace serves successive

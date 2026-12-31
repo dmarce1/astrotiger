@@ -154,6 +154,72 @@ class Launch(unittest.TestCase):
         _, child = self.command(env, "--bind-only")
         self.assertEqual(child, env)
 
+    def test_local_gpus_masks(self):
+        env = dict(OCTOII_CUDA="1", CUDA_VISIBLE_DEVICES="GPU-42,GPU-137",
+                   SLURM_LOCALID="0", SLURM_STEP_ID="batch", SLURM_JOB_NUM_NODES="1",
+                   SLURM_JOB_ID="42", SLURM_CPUS_ON_NODE="4",
+                   MPIEXEC_EXECUTABLE="/path to/openmpi/mpiexec")
+        with patch.object(os, "sched_getaffinity", return_value={1, 3, 5, 7}, create=True), \
+                patch.object(subprocess, "run") as version:
+            version.return_value = subprocess.CompletedProcess([], 0, "mpiexec (Open MPI) 5.0.11")
+            cmd, child = self.command(env, "--local-gpus")
+            self.assertEqual(cmd[0], env["MPIEXEC_EXECUTABLE"])
+            self.assertEqual(cmd.count(":"), 1)
+            for i, (device, mask) in enumerate([("GPU-42", "1,3"), ("GPU-137", "5,7")]):
+                part = cmd[:cmd.index(":")] if not i else cmd[cmd.index(":") + 1:]
+                self.assertIn("CUDA_VISIBLE_DEVICES=" + device, part)
+                self.assertEqual(part[part.index("taskset") + 2], mask)
+                self.assertIn("--hpx:localities=2", part)
+                self.assertIn("--hpx:threads=1", part)
+                self.assertIn("--hpx:use-process-mask", part)
+                self.assertIn("--hpx:ini=hpx.parcel.bootstrap=mpi", part)
+            self.assertEqual(child["OMPI_MCA_btl"], "self,sm")
+            self.assertEqual(child["OMPI_MCA_pml"], "ob1")
+            self.rejects(env, "--local-gpus", "--threads", "2")
+            self.rejects(dict(env, SLURM_CPUS_ON_NODE="3"), "--local-gpus")
+            self.rejects(step("1,2"), "--local-gpus")
+            self.rejects(dict(env, SLURM_STEP_ID="0"), "--local-gpus")
+            self.rejects(dict(env, SLURM_JOB_NUM_NODES="2"), "--local-gpus")
+            self.rejects(dict(env, OMPI_COMM_WORLD_RANK="1"), "--local-gpus")
+            self.rejects(dict(env, OCTOII_CUDA="0"), "--local-gpus")
+            self.rejects(dict(env, CUDA_VISIBLE_DEVICES=""), "--local-gpus")
+            self.assertEqual(version.call_count, 1)
+            version.return_value = subprocess.CompletedProcess([], 0, "mpiexec (Open MPI) 4.1")
+            self.rejects(env, "--local-gpus")
+
+    def test_qb_batch_shell(self):
+        # The batch shell exports local task zero but no SLURM_STEP_ID.
+        env = dict(OCTOII_CUDA="1", CUDA_VISIBLE_DEVICES="0,1", SLURM_LOCALID="0",
+                   SLURM_JOB_ID="42", SLURM_JOB_NUM_NODES="1", SLURM_CPUS_ON_NODE="64")
+        with patch.object(os, "sched_getaffinity", return_value={0, 1, 2, 3}, create=True), \
+                patch.object(subprocess, "run") as version:
+            version.return_value = subprocess.CompletedProcess([], 0, "mpiexec (Open MPI) 5.0.11")
+            cmd, _ = self.command(env, "--local-gpus")
+            self.assertEqual(cmd.count("taskset"), 2)
+            self.rejects(dict(env, SLURM_STEPID="3"), "--local-gpus")
+            self.rejects(dict(env, SLURM_STEP_ID="0"), "--local-gpus")
+            self.rejects(dict(env, SLURM_LOCALID="1"), "--local-gpus")
+            self.rejects(dict(env, SLURM_PROCID="2"), "--local-gpus")
+            self.rejects(dict(env, SLURM_SRUN_COMM_HOST="node"), "--local-gpus")
+            self.rejects(dict(env, PMIX_RANK="0"), "--local-gpus")
+            self.rejects(dict(env, SLURM_STEP_ID="batch", SLURM_STEPID="1"), "--local-gpus")
+            self.rejects(dict(env, SLURM_JOB_ID=""), "--local-gpus")
+            self.rejects(dict(env, SLURM_NNODES="2"), "--local-gpus")
+            self.rejects(dict(env, SLURM_STEP_NUM_TASKS="2"), "--local-gpus")
+            self.rejects(dict(env, SLURM_CPUS_ON_NODE=""), "--local-gpus")
+            self.assertEqual(version.call_count, 1)
+            self.command(dict(env, SLURM_STEP_ID="batch", SLURM_STEPID="batch"), "--local-gpus")
+            self.command(dict(env, SLURM_STEPID="batch"), "--local-gpus")
+
+    def test_local_gpus_requires_multiple_devices(self):
+        with patch.object(subprocess, "run") as version:
+            for mask in ("3", "GPU-42", "0,-1,1"):
+                env = dict(OCTOII_CUDA="1", CUDA_VISIBLE_DEVICES=mask)
+                self.rejects(env, "--local-gpus")
+                self.rejects(dict(env, OCTOII_CUDA="auto"), "--local-gpus")
+                self.rejects(dict(env, OCTOII_CUDA="0"), "--local-gpus", "--bind-only")
+            version.assert_not_called()
+
     def test_local_exec(self):
         # These children print their environment and flags. They never load HPX or CUDA.
         probe = 'import os, sys; print(os.environ["CUDA_VISIBLE_DEVICES"], *sys.argv[1:])'
