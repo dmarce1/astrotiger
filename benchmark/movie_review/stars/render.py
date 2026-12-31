@@ -7,7 +7,7 @@ import sys
 import numpy as np
 from PIL import Image, ImageDraw
 
-from history import KM, UNIT, RISO, Run
+from history import KM, MS, UNIT, RISO, Run
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from compact_planes import mesh, palette, pixels, ramp
@@ -26,6 +26,39 @@ DELTA = palette(["5cf8e1", "0c86b4", "194581", "0a1228", "78395a", "f18150", "ff
 SQRT = np.rint(np.sqrt(np.arange(1024)*1023)).astype(int)
 DENSITY, THERMAL = DENSITY[SQRT], THERMAL[SQRT]
 PRESSURE = UNIT * (2.99792458e10)**2 * 1.e-19  # 10^33 dyn/cm²
+
+
+# The original 48-cell half-grid film ends at this coordinate time.
+ORIGINAL_MS = 960 * .60 * .32 * MS
+EXTENDED = "bsk24_4_remnant"
+
+
+def compression(im, run, j):
+    d = ImageDraw.Draw(im)
+    label(d, 894, 593, "Peak rest density", 26, WHITE, bold=True)
+    label(d, 1546, 593, "10¹⁴ g/cm³", 23, MUTED, "rm")
+    y = run.peak*UNIT
+    low, high = np.floor(y.min()), np.ceil(y.max())
+    if high <= low:
+        high = low+1
+    for k in range(3):
+        v = low+(high-low)*k/2
+        row = 787-70*k
+        d.line((957, row, 1545, row), GRID, 2)
+        label(d, 945, row, f"{v:g}", 20, MUTED, "rm")
+    x = 957+588*run.ms/run.ms[-1]
+    yt = 787-140*(y-low)/(high-low)
+    mark = 957+588*ORIGINAL_MS/run.ms[-1]
+    for row in range(640, 796, 12):
+        d.line((mark, row, mark, row+6), GOLD, 2)
+    points = list(zip(x, yt))
+    d.line(points, "#52617b", 2)
+    d.line(points[:j+1], MINT, 4, joint="curve")
+    d.line((x[j], 638, x[j], 799), WHITE)
+    d.ellipse((x[j]-6, yt[j]-6, x[j]+6, yt[j]+6), MINT)
+    label(d, 957, 828, "0", 21, MUTED)
+    label(d, 1545, 828, f"{run.ms[-1]:.3f} ms", 21, MUTED, "rm")
+    label(d, min(1300, mark), 828, f"Original end  {ORIGINAL_MS:.4f} ms", 19, GOLD, "mm")
 
 
 def graph(im, run, j):
@@ -63,7 +96,7 @@ def graph(im, run, j):
     label(d, 1545, 828, f"{run.ms[-1]:.3f}", 21, MUTED, "rm")
 
 
-def frames(run, report, grid, indices=None):
+def frames(run, report, grid, indices=None, extended=False):
     size, mini = 808, 290
     span = 10.8 if not run.case else run.sep/2+11.
     if grid:
@@ -108,11 +141,13 @@ def frames(run, report, grid, indices=None):
         for x in (start_x, 812):
             d.line((x, 802, x, 816), WHITE, 3)
         label(d, (812+start_x)//2, 783, f"{length} km", 20, WHITE, "mm")
-        label(d, 894, 71, f"NEUTRON STARS    /    0{run.case+1}", 21, MINT, bold=True)
+        number = 4 if extended else run.case+1
+        label(d, 894, 71, f"NEUTRON STARS    /    0{number}", 21, MINT, bold=True)
         label(d, 1546, 71, f"{t:.4f} ms", 26, WHITE, "rm", True)
-        label(d, 891, 143, TITLES[run.case], 51, WHITE, bold=True)
+        label(d, 891, 143, "After contact" if extended else TITLES[run.case], 51, WHITE, bold=True)
         mass = "1.4 M☉" if not run.case else "1.4 + 1.4 M☉"
-        label(d, 895, 207, f"{mass}    /    BSk24    /    3D relativistic fluid", 24, MUTED)
+        model = f"Fixed grid · {2*run.n}³" if extended else "3D relativistic fluid"
+        label(d, 895, 207, f"{mass}    /    BSk24    /    {model}", 24, MUTED)
         label(d, 1213, 282, "Thermal pressure" if run.case else "Density change", 26, WHITE, bold=True)
         label(d, 1213, 322, "10³³ dyn/cm²" if run.case else "% of initial peak", 23, MUTED)
         ramp(im, table, 1214, 361, 330, 17)
@@ -122,7 +157,7 @@ def frames(run, report, grid, indices=None):
         label(d, 1213, 471, "Peak density", 20, MUTED)
         label(d, 1213, 514, f"{run.peak[j]*UNIT:.2f} × 10¹⁴ g/cm³", 26, GOLD, bold=True)
         d.line((894, 562, 1546, 562), GRID, 2)
-        graph(im, run, j)
+        (compression if extended else graph)(im, run, j)
         yield im
 
 
@@ -184,13 +219,34 @@ def description(run, report):
                 "Lengths are coordinate distances. No adaptive refinement was used.")
 
 
-def render(prefix, stats, output, fps):
+def extended_entry(run, report):
+    if (run.case != 2 or run.ms[-1] <= ORIGINAL_MS or run.sep != 20 or run.py != .29
+            or report["dense_center_ms"] is None or report["dense_center_ms"] >= ORIGINAL_MS):
+        raise ValueError("Expected a longer evolution of the same orbital encounter")
+    info = description(run, report)
+    post = run.peak[run.ms > ORIGINAL_MS]*UNIT
+    info.update(id=EXTENDED, title="BSk24 · After contact",
+                description="After the cores meet, the gas heats up and spreads away from the center. "
+                f"This separate run follows the same close encounter from 0 to {run.ms[-1]:.4f} ms. "
+                f"The fixed, stretched grid spans {2*run.edge*KM:.1f} km per side with "
+                f"{2*run.n}³ cells after symmetry and {run.h*KM:.2f} km spacing at the center. "
+                "The original has 96³ cells. Resolution affects the timing and strength of compression.",
+                cue="The gold line marks the end time of the original movie. "
+                f"After that time the maximum rest density ranges from {post.min():.2f} "
+                f"to {post.max():.2f} × 10¹⁴ g/cm³. Follow the thermal pressure in the inset. "
+                "This model adds approximate thermal pressure (Γₜₕ = 1.75) to cold BSk24. "
+                "These frames alone do not establish collapse or long-term stability.")
+    return info
+
+
+def render(prefix, stats, output, fps, extended=False):
     run = Run(prefix, stats)
     report = run.audit()
     print(json.dumps(report, allow_nan=False, indent=2), flush=True)
-    info = description(run, report)
+    info = extended_entry(run, report) if extended else description(run, report)
     for grid, name in [(False, "movies"), (True, "mesh")]:
-        encode(output/name/(info["id"]+".mp4"), frames(run, report, grid), fps, len(run.t))
+        encode(output/name/(info["id"]+".mp4"),
+               frames(run, report, grid, extended=extended), fps, len(run.t))
     (output/"mesh"/(info["id"]+".json")).write_text(
         json.dumps(info, ensure_ascii=False, allow_nan=False, indent=2))
 
@@ -201,4 +257,5 @@ if __name__ == "__main__":
     parser.add_argument("stats", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--fps", default="12")
+    parser.add_argument("--extended", action="store_true")
     render(**vars(parser.parse_args()))
