@@ -374,7 +374,7 @@ $U=\sum_i w_i\max(\tau_i-c_i,0)$. For $0<L\le U$ donors give up
 the fraction $L/U$ of their surplus. Deficient nodes receive exactly
 their shortfall. The candidate must pass ordinary recovery everywhere
 and conserve the element's integrated energy to roundoff before any
-write. A failed attempt leaves all inputs intact for the existing
+write. A failed attempt leaves all inputs intact for subsequent limiting,
 atmosphere and rejection checks. The subsequent atmosphere budget is
 separate. The procedure leaves the predictor and mesh transfer unchanged.
 
@@ -442,6 +442,74 @@ Its final absolute baryon residual was $1.13\times10^{-13}$ after
 atmosphere and outflow accounting. The reduction error still grew from
 $7.68\times10^{-4}$ initially. These short checks do not establish
 long-term constraint control or a physical merger.
+
+### An upper density bound in the frozen-shift binary
+
+The frozen-shift, $1+\log$ binary with four refinement levels stopped
+at step 746 during the atmosphere pass of a completed DG3 update.
+A replay from frame 64 matched frames 65–67 and reproduced the error.
+At one node the momentum was too small for any physical rest density
+in the BSk24 table. Retrying recovery with more iterations cannot
+extend its domain. The usual constant mean of the densitized fields
+also failed in a nodal metric.
+
+The last limiter attempt for this case uses proper volume. Write
+$V_i=\sqrt{\det\gamma_i}$ and let $U_i$ denote the five **densitized**
+Valencia fields. For the same Lobatto weights as the corrector, define
+
+$$
+C_i = V_i \frac{\sum_j w_j U_j}{\sum_j w_j V_j},
+\qquad U'_i = C_i + \theta (U_i-C_i).
+$$
+
+One contraction factor $\theta\in[0,1]$ applies to every node and
+component. Since $\sum_i w_i C_i=\sum_i w_i U_i$, this preserves
+the element integrals of mass, all three momenta and energy up to
+roundoff. The geometry is unchanged. [Wu, §III](https://arxiv.org/pdf/1610.06274#page=7)
+describes conservative scaling in metric-dependent GRHD. The local
+volume weighting and tabulated EOS checks here are specific to this
+fallback.
+
+The limiter tries this only for unmagnetized hybrid matter with an
+atmosphere, after ordinary contraction and energy redistribution fail.
+At least one unrecoverable node must have $D/V$ above the table maximum.
+A recoverable flow can exceed this density threshold at a large
+Lorentz factor and does not trigger the fallback.
+
+At step 772 the volume-weighted center also failed. At fixed $D/V$
+and $S_i/V$, the local inverse metric still determines the kinetic
+energy needed to carry that momentum. The last attempt applies the
+cold-energy redistribution above to the center $C_i$. This changes
+only its energy component and preserves the weighted energy integral.
+The limiter then contracts toward that adjusted center. Both the chosen
+center and the final state must recover at every node without a cold
+correction or an atmosphere change. If the center cannot supply the
+deficit, the original rejection path remains in force. Initialization,
+predictors, mesh transfers and the EOS table are unchanged.
+
+The synthetic regression in `check_relativistic_bsk24` exercises both
+centers and checks rejection for an overdense mean and insufficient
+integrated energy. A valid boosted state above the densitized mass
+threshold passes unchanged.
+
+In each failing element at steps 746 and 772, all 27 nodes recovered
+without an atmosphere adjustment and the geometry was unchanged. The
+absolute change in each conserved integral was at most $16\epsilon$
+times the weighted sum of absolute values of that component, where
+$\epsilon$ is double precision machine epsilon.
+
+The 24-core replay used ADER-DG3, base width 8, four refinement levels,
+length 384, CTT half-width 28, CFL 0.55 and regridding every four steps.
+Starting from frame 64 reproduced the original six sheets and
+diagnostics for frames 65–67. The full states at steps 745 and 746
+matched the run with just the volume center. Steps 771 and 772 matched
+an independent restart from step 771 byte for byte. Frames 68 and 69
+matched the earlier fluid-limited runs, and the mass and remap budgets
+passed.
+
+Both restarts stopped at step 776 when the FO-CCZ4 spatial metric
+failed its positive definiteness check. Frame 69 was the last completed
+output. This separate spacetime failure remains unresolved.
 
 ### Local CPU predictors
 

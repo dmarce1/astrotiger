@@ -137,17 +137,22 @@ class Limiter {
         for (std::size_t f = 0; f < mean.size(); ++f) {
             mean[f] += u[0].fluid[f];
         }
+        return contract(u, [&](int) -> Fields const & { return mean; }, physical);
+    }
+
+    static bool contract(auto &u, auto const &center, auto const &physical) {
         auto trial = [&](int p, double theta) {
+            auto const &base = center(p);
             Fields value;
-            for (std::size_t f = 0; f < mean.size(); ++f) {
-                value[f] = std::lerp(mean[f], u[p].fluid[f], theta);
+            for (std::size_t f = 0; f < value.size(); ++f) {
+                value[f] = std::lerp(base[f], u[p].fluid[f], theta);
             }
             return value;
         };
         double factor = 1;
         for (int p = 0; p < points; ++p) {
             auto const &g = metric(u[p].geometry);
-            if (!physical(g, mean)) {
+            if (!physical(g, center(p))) {
                 return false;
             }
             if (physical(g, trial(p, factor))) {
@@ -174,6 +179,95 @@ class Limiter {
             u[p].fluid = trial(p, factor);
         }
         return true;
+    }
+
+    // Solve for new tau values without modifying the element. The donors
+    // can be either the original nodes or a conservative limiting center.
+    static bool balanceEnergy(auto const &u, auto const &fluid, Eos eos, double cutoff,
+        std::array<double, points> &energy) {
+        long double need = 0, spare = 0;
+        try {
+            for (int p = 0; p < points; ++p) {
+                auto const &v = fluid(p);
+                auto const &g = metric(u[p].geometry);
+                energy[p] = coldEnergy(g, v, eos, cutoff);
+                if (!(energy[p] > 0 && std::isfinite(energy[p]))) return false;
+                long double const delta = weights[p] * (static_cast<long double>(v[tau]) - energy[p]);
+                if (delta < 0) need -= delta;
+                else spare += delta;
+            }
+        } catch (std::domain_error const &) {
+            return false;
+        } catch (std::runtime_error const &) {
+            return false;
+        }
+        if (!(need > 0 && spare >= need)) return false;
+        double const fraction = double(need / spare);
+        long double error = 0, total = 0;
+        for (int p = 0; p < points; ++p) {
+            auto v = fluid(p);
+            double const old = v[tau];
+            if (old > energy[p]) energy[p] = std::lerp(old, energy[p], fraction);
+            v[tau] = energy[p];
+            if (!admissible(metric(u[p].geometry), v, eos)) return false;
+            error += weights[p] * (static_cast<long double>(v[tau]) - old);
+            total += weights[p] * old;
+        }
+        if (std::abs(error) > 16 * std::numeric_limits<double>::epsilon() * total) return false;
+        return true;
+    }
+
+    // The coordinate mean of the densitized fields can exceed the table
+    // limit in a small volume. A constant state per unit proper volume
+    // gives a different center with the same five Lobatto integrals.
+    static bool rescaleTable(auto &u, Eos eos, Atmosphere const &a) {
+        if constexpr (!std::is_same_v<Fields, Conserved>) {
+            return false;
+        } else {
+            if (!eos.hybrid || !a.enabled()) return false;
+            std::array<double, points> volume;
+            std::array<long double, Conserved{}.size()> sum{};
+            long double weight = 0;
+            bool outside = false;
+            double const limit = maxDensity(), cutoff = a.cutoff * a.density;
+            for (int p = 0; p < points; ++p) {
+                auto const &g = metric(u[p].geometry);
+                auto const &v = u[p].fluid;
+                volume[p] = Point(g, {}, eos).volume;
+                if (!(v[mass] > cutoff * volume[p] && v[tau] > 0)) return false;
+                // D = rho W. High D alone is not evidence of overdensity.
+                if (v[mass] > limit * volume[p] && !admissible(g, v, eos, nullptr, true))
+                    outside = true;
+                weight += static_cast<long double>(weights[p]) * volume[p];
+                for (std::size_t f = 0; f < sum.size(); ++f)
+                    sum[f] += static_cast<long double>(weights[p]) * v[f];
+            }
+            if (!outside) return false;
+            Fields mean;
+            for (std::size_t f = 0; f < sum.size(); ++f) mean[f] = double(sum[f] / weight);
+            auto center = [&](int p) {
+                Fields v;
+                for (std::size_t f = 0; f < v.size(); ++f) v[f] = mean[f] * volume[p];
+                return v;
+            };
+            auto physical = [&](auto const &g, Fields const &v) {
+                if (!admissible(g, v, eos)) return false;
+                auto trial = v;
+                return !applyAtmosphere(g, trial, eos, a);
+            };
+            if (contract(u, center, physical)) return true;
+
+            // Even at constant D/V the metric changes the kinetic energy
+            // required by the momentum. Balance the center before limiting.
+            std::array<double, points> energy;
+            if (!balanceEnergy(u, center, eos, cutoff, energy)) return false;
+            auto balanced = [&](int p) {
+                auto v = center(p);
+                v[tau] = energy[p];
+                return v;
+            };
+            return contract(u, balanced, physical);
+        }
     }
 
     // At an underresolved front keep one layer of adjacent elements on
@@ -327,7 +421,8 @@ public:
                 if (recover(eos.hybrid && params.atmosphere.enabled())) {
                     check = false;
                 } else if (rescale(u, eos, eos.hybrid && params.atmosphere.enabled())
-                    || redistributeEnergy(u, eos, params.atmosphere)) {
+                    || redistributeEnergy(u, eos, params.atmosphere)
+                    || rescaleTable(u, eos, params.atmosphere)) {
                     ++stats.rescaledCells;
                     flags_[cell] = 1;
                 } else if (!params.atmosphere.enabled() || !positiveMeanMass(u)) {
@@ -367,35 +462,8 @@ public:
             if (!eos.hybrid || !atmosphere.enabled()) return false;
             double const cutoff = atmosphere.density * atmosphere.cutoff;
             std::array<double, points> energy;
-            long double need = 0, spare = 0;
-            try {
-                for (int p = 0; p < points; ++p) {
-                    auto const &node = u[p];
-                    auto const &g = metric(node.geometry);
-                    energy[p] = coldEnergy(g, node.fluid, eos, cutoff);
-                    if (!(energy[p] > 0 && std::isfinite(energy[p]))) return false;
-                    long double const delta = weights[p] * (static_cast<long double>(node.fluid[tau]) - energy[p]);
-                    if (delta < 0) need -= delta;
-                    else spare += delta;
-                }
-            } catch (std::domain_error const &) {
-                return false;
-            } catch (std::runtime_error const &) {
-                return false;
-            }
-            if (!(need > 0 && spare >= need)) return false;
-            double const fraction = double(need / spare);
-            long double error = 0, total = 0;
-            for (int p = 0; p < points; ++p) {
-                auto v = u[p].fluid;
-                double const old = v[tau];
-                if (old > energy[p]) energy[p] = std::lerp(old, energy[p], fraction);
-                v[tau] = energy[p];
-                if (!admissible(metric(u[p].geometry), v, eos)) return false;
-                error += weights[p] * (static_cast<long double>(v[tau]) - old);
-                total += weights[p] * old;
-            }
-            if (std::abs(error) > 16 * std::numeric_limits<double>::epsilon() * total) return false;
+            auto fluid = [&](int p) -> Fields const & { return u[p].fluid; };
+            if (!balanceEnergy(u, fluid, eos, cutoff, energy)) return false;
             for (int p = 0; p < points; ++p) u[p].fluid[tau] = energy[p];
             return true;
         }
