@@ -1,5 +1,6 @@
 """Checks for solver leaf provenance, matching movie pairs and analytical guides."""
 
+import sys
 import json
 from pathlib import Path
 import tempfile
@@ -13,6 +14,9 @@ from adaptive import _overlay, _read, render
 from build import HERE, assemble
 from mesh_movies import geometry, layers, stamps
 from radiation_comparisons import _chart, _cold_cells, shell_radius
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools import physical_constants as pc
 
 
 class MeshTests(unittest.TestCase):
@@ -80,8 +84,8 @@ class MeshTests(unittest.TestCase):
         self.assertEqual(r[0], 1.)
         self.assertTrue(np.all(np.diff(r) > 0.))
         u = np.sqrt(r-1.)
-        length = 5*1.496e13*648000/np.pi
-        k = 2.e42*20 / (4*np.pi*length*2.99792458e10)
+        length = 5*pc.PARSEC
+        k = 2.e42*20 / (4*np.pi*length*pc.SPEED_OF_LIGHT)
         np.testing.assert_allclose(u*np.sqrt(r)+np.arcsinh(u), np.sqrt(2*k)*times/2.e5)
         with self.assertRaises(ValueError):
             _chart("sample", "", "", "", [0., 1.], [1., np.nan], [])

@@ -14,6 +14,7 @@
 #include <helmholtz/eos.hpp>
 #include <hpx/hpx_init.hpp>
 
+#include "physical_constants.hpp"
 #include "amr_gravity.hpp"
 #include "detonation_amr.hpp"
 #include "dwd_distributed.hpp"
@@ -53,7 +54,7 @@ void check() {
     auto const rates = detonation::crossingRates(mesh);
     require(std::ranges::count(rates[0], 0.) == 16 && std::ranges::count(rates[1], 0.) == 64,
         "Incorrect coarse-fine shock mask");
-    double const gravityConstant = 6.67430e-8 * h.densityUnit * std::pow(options.burn.timeUnit, 2);
+    double const gravityConstant = PhysicalConstants::gravitationalConstant<double>() * h.densityUnit * std::pow(options.burn.timeUnit, 2);
     Field field(mesh, 1., gravityConstant, std::span<dark_matter::Particle>{},
         gravity::Method::multigrid, true);
     auto const initial = mesh.totals();

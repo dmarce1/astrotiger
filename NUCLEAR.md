@@ -1,5 +1,10 @@
 # Nuclear reaction networks
 
+The OctoII adapters supply the same [CGS constants](docs/physical_constants.md)
+to the CPU and CUDA paths, including the generated net90 Fortran module and
+the Microphysics constants interface. Reaction fits, partition functions,
+binding energies and weak-rate tables retain their provider data.
+
 Select one network per build. The default is `off`. A network adds the
 `astro_nuclear` library, a `nuclear_burn` problem in the usual driver, and
 the `nuclear_tests` target when testing is enabled. Hydro runs keep their

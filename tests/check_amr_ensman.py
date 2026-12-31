@@ -1,5 +1,6 @@
 """Independent fixed radial Ensman heating/cooling checks, in CGS throughout."""
 
+import sys
 import argparse
 import csv
 import math
@@ -13,6 +14,9 @@ from check_amr_emitting_sphere import close, interior, vacuum
 from check_amr_gaussian_fv import check
 from check_amr_gaussian_moments import quadrature, realizable
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools import physical_constants as pc
+
 
 # The octree and cut cases split a coarse/fine face with two and three
 # owners respectively. On the two-patch case the third locality is idle.
@@ -22,9 +26,9 @@ CASES = {
     "patch": (16, 1, 3, .05, 200., 1.5),
     "uniform": (32, 0, 2, .05, 160., 1.),
 }
-C, KB, PLANCK = 2.99792458e10, 1.380658e-16, 6.6260755e-27
-AR = 8*math.pi**5 * KB**4 / (15*PLANCK**3 * C**3)
-CV = 3*KB/1.6733e-24
+C, KB = pc.SPEED_OF_LIGHT, pc.BOLTZMANN
+AR = pc.RADIATION_CONSTANT
+CV = 3*KB/pc.HYDROGEN_MASS
 R, EDGE, RHO, CHI = 2.5e14, 2.e14, 3.e-11, 1.19e-11
 SOLID = 4*math.pi
 RADIAL = list(quadrature(4))

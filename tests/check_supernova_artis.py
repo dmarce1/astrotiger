@@ -12,12 +12,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.supernova.artis import export
 from tools.supernova.transport import C
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools import physical_constants as pc
+
 
 def reference(directory):
     # ARTIS docs/ownmodel.md, section 2. The reference uses this solar mass.
     speeds = [i * 7.5e7 for i in range(21)]
     weights = [(i**3 - (i-1)**3) * math.exp(-(i-.5)/4) for i in range(1, 21)]
-    masses = [1.989e33 * w / sum(weights) for w in weights]
+    masses = [pc.SOLAR_MASS * w / sum(weights) for w in weights]
     composition = []
     for i, mass in enumerate(masses):
         nickel = .7 * mass if i < 8 else 0.
@@ -47,7 +50,7 @@ class Artis(unittest.TestCase):
             self.assertEqual(fields[0], i)
             elemental = [float(x) for x in abundances.split()]
             self.assertEqual(elemental[0], i)
-            outer = fields[1] * 1.e5 * float(lines[1]) * 86400
+            outer = fields[1] * 1.e5 * float(lines[1]) * pc.DAY
             self.assertGreater(outer, inner)
             rho = 10**fields[2] if fields[2] > -90 else 0.
             mass = 4*math.pi/3 * (outer**3-inner**3) * rho
@@ -62,8 +65,8 @@ class Artis(unittest.TestCase):
         rows = list(self.read())
         self.assertEqual(len(rows), 20)
         self.assertEqual(rows[-1][1]["vel_r_max_kmps"], 15000.)
-        self.assertAlmostEqual(sum(m for m, _, _ in rows) / 1.989e33, 1., places=13)
-        nickel = sum(m*r["X_Ni56"] for m, r, _ in rows) / 1.989e33
+        self.assertAlmostEqual(sum(m for m, _, _ in rows) / pc.SOLAR_MASS, 1., places=13)
+        nickel = sum(m*r["X_Ni56"] for m, r, _ in rows) / pc.SOLAR_MASS
         self.assertAlmostEqual(nickel, .260, delta=.0005)
         for i, (_, r, x) in enumerate(rows):
             self.assertAlmostEqual(x[28], .7 if i < 8 else 0.)

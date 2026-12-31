@@ -5,8 +5,10 @@
 #include <cstddef>
 #include <vector>
 
+#include "physical_constants.hpp"
+
 namespace cosmology::eb_detail {
-inline constexpr float kBoltzmannEv = 8.617333262145e-5f;    // eV/K for background output.
+inline constexpr float kBoltzmannEv = PhysicalConstants::boltzmannEv<float>();    // eV/K for background output.
 
 // Spatially flat matter + radiation + cosmological constant background.
 // The radiation density includes photons and any massless neutrinos.

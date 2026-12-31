@@ -8,8 +8,11 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.supernova import transport as rt
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools import physical_constants as pc
 
-SUN = 1.98847e33
+
+SUN = pc.SOLAR_MASS
 V = 1.e9
 BALL = ([0, V], [SUN], [{"ni56": SUN}])
 

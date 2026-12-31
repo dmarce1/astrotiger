@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include "physical_constants.hpp"
 #include "bsk24.hpp"
 #include "grmhd_coupled.hpp"
 #include "tov_run.hpp"
@@ -18,7 +19,12 @@ constexpr valencia::Eos hybrid{1.75, true};
 TEST(BSk24, PublishedThermodynamics) {
     // CompOSE #253 eos.nb and eos.thermo rows 1, 181, 315, 342 and 414.
     // Check pressure and total energy independently of the interpolation.
-    constexpr double unit = 2.886514623283292e-6; // MeV/fm^3 to G=c=M_sun=1
+    // Convert MeV/fm^3 to G=c=M_sun=1 using the nominal solar length.
+    constexpr long double length = PhysicalConstants::solarGravitationalRadius();
+    constexpr long double c2 = PhysicalConstants::speedOfLightSquared();
+    constexpr double unit = static_cast<double>(
+        PhysicalConstants::massEnergyPerMevFm3() * PhysicalConstants::gravitationalConstant()
+        * length * length / (c2 * c2));
     constexpr double baryon = 930.4083866676964; // MeV
     auto check = [](double n, double pOverN, double scaledEnergy) {
         double const rho = n * (baryon * unit);
@@ -235,9 +241,9 @@ TEST(Tov, BSk24Structure) {
     // A separate dense configuration lies near the published maximum.
     tov::Profile const dense(hybrid, 0.0026);
     EXPECT_NEAR(dense.mass(), 2.28, 0.005);
-    EXPECT_NEAR(1.47662503805 * dense.arealRadius(), 11.08, 0.05);
+    EXPECT_NEAR((1.e-5 * PhysicalConstants::solarGravitationalRadius<double>()) * dense.arealRadius(), 11.08, 0.05);
     // CompOSE #253 eos.mr bracketing the 1.4 solar mass model.
-    EXPECT_NEAR(1.47662503805 * star.arealRadius(), 12.59, 0.06);
+    EXPECT_NEAR((1.e-5 * PhysicalConstants::solarGravitationalRadius<double>()) * star.arealRadius(), 12.59, 0.06);
     EXPECT_NEAR(star.sample({}).rho, valencia::bsk24CentralDensity, 1e-17);
     EXPECT_EQ(star.sample({star.radius(), 0, 0}).rho, 0);
     EXPECT_THROW(tov::Profile(hybrid, 0.), std::invalid_argument);
@@ -270,7 +276,7 @@ TEST(Tov, BSk24MassRadiusSequence) {
         }
         tov::Profile const star(hybrid, 0.5 * (lo + hi));
         EXPECT_NEAR(star.mass(), mass, 1e-6);
-        EXPECT_NEAR(1.47662503805 * star.arealRadius(), radiusKm, 0.05) << mass;
+        EXPECT_NEAR((1.e-5 * PhysicalConstants::solarGravitationalRadius<double>()) * star.arealRadius(), radiusKm, 0.05) << mass;
     };
     check(0.80915, 12.389);
     check(1.00664, 12.476);

@@ -263,8 +263,7 @@ inline void boundStates(auto& cache, PairModel const& model, std::size_t k, doub
         }
         return;
     }
-    // Spin-conserving vacuum E1 rates in inverse seconds. Keep the
-    // tabulated hydrogenic values for the nonrelativistic model.
+    // Spin-conserving vacuum E1 rates in inverse seconds.
     auto const index = k - free;
     auto const state = ps::channel(index, model.relativisticPositronium);
     double const mass = 2 - ps::energyDefect(state);
@@ -279,17 +278,17 @@ inline void boundStates(auto& cache, PairModel const& model, std::size_t k, doub
     };
     switch (state.level) {
     case ps::Level::twoP:
-        cascade(ps::Level::ground, 1 / ps::cascadeSeconds);
+        cascade(ps::Level::ground, ps::decay_rates::twoPToGround);
         return;
     case ps::Level::threeP:
-        cascade(ps::Level::ground, 8.367190534e7);
-        cascade(ps::Level::twoS, 1.123025303e7);
+        cascade(ps::Level::ground, ps::decay_rates::threePToGround);
+        cascade(ps::Level::twoS, ps::decay_rates::threePToTwoS);
         return;
     case ps::Level::threeD:
-        cascade(ps::Level::twoP, 3.234312873e7);
+        cascade(ps::Level::twoP, ps::decay_rates::threeDToTwoP);
         return;
     case ps::Level::threeS:
-        cascade(ps::Level::twoP, 3.158508665e6);
+        cascade(ps::Level::twoP, ps::decay_rates::threeSToTwoP);
         break;    // Competes with direct 3S annihilation.
     default: break;
     }

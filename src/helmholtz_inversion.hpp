@@ -5,6 +5,8 @@
 
 #include <helmholtz/device.hpp>
 
+#include "physical_constants.hpp"
+
 namespace stellar_eos {
 
 // A short Newton iteration suffices in the smooth, weakly coupled regime.
@@ -15,7 +17,7 @@ HELMHOLTZ_HD inline bool solve(helmholtz::TableView const& table, double rho, do
     helmholtz::Variable variable, double& t, helmholtz::Result& result,
     helmholtz::Composition plasma) {
     using namespace helmholtz;
-    constexpr double gasConstant = 8.314462618e7, radiationConstant = 7.5657e-15;
+    constexpr double gasConstant = PhysicalConstants::gasConstant<double>(), radiationConstant = PhysicalConstants::radiationConstant<double>();
     bool const energy = variable == Variable::energy;
     double const specific = energy ? target : target / rho;
     // mu = abar / (1 + zbar). Keep the fixed-composition operation order.

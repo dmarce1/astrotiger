@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 
+#include "physical_constants.hpp"
 #include "constants.hpp"
 #include "opacities.hpp"
 #include "radiation.hpp"
@@ -80,7 +81,7 @@ TEST(Opal, RejectsInvalidAndUnsupportedStates) {
 
 // Independent references from the LANL TOPS ATOMIC gray output. The stored
 // log10 values are rounded to 1e-8, or at most 1.16e-8 relative in kappa.
-constexpr double kKelvinPerKev = 1.602176634e-16 / 1.380649e-23;
+constexpr double kKelvinPerKev = static_cast<double>(1.e3L * PhysicalConstants::kelvinPerEv());
 constexpr double kTolerance = 1.16e-8;
 
 TEST(Tops, ReproducesPlanckAbsorptionOnTheNativeGrid) {

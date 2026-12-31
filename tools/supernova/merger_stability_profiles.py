@@ -3,8 +3,10 @@
 from dataclasses import dataclass
 from math import fsum, isclose, isfinite, pi, sqrt
 
-SUN = 1.98847e33
-G = 6.67430e-8
+from .. import physical_constants as pc
+
+SUN = pc.SOLAR_MASS
+G = pc.GRAVITATIONAL_CONSTANT
 
 
 @dataclass(frozen=True)

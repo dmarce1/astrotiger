@@ -43,7 +43,9 @@ namespace {
     }
 
     TEST(Boltzmann, SignedTransfers) {
-        // CosmicTiger 62522bf3d, native recombination, k=0.1 Mpc^-1.
+        // Native recombination as in CosmicTiger 62522bf3d, k=0.1 Mpc^-1.
+        // OctoII regression values use the current CGS and ASD constants.
+        // The independent CAMB references below retain their source values.
         BoltzmannBackground const bg;
         auto const modes = solveBoltzmannTransfers(bg, 0.1, {0.02, 0.02, 1.0});
         ASSERT_EQ(modes.size(), 3u);
@@ -54,18 +56,18 @@ namespace {
         EXPECT_EQ(early.deltaCdm, modes[1].deltaCdm);
         EXPECT_GT(today.acceptedSteps, early.acceptedSteps);
         EXPECT_EQ(today.scaleFactor, 1.0);
-        checkTransfer(early.deltaCdm, -428.47745372772829, 1.e-8);
-        checkTransfer(early.deltaBaryon, -363.67481484517748, 1.e-8);
-        checkTransfer(early.deltaNeutrino, -0.071505071937712772, 1.e-5);
-        checkTransfer(early.photonShear, 0.0035241930366576254, 1.e-5);
-        checkTransfer(early.neutrinoShear, 0.0032130983411820008, 1.e-5);
-        checkTransfer(today.deltaCdm, -16327.962933735389, 1.e-8);
-        checkTransfer(today.deltaBaryon, -16253.512503778395, 1.e-8);
-        checkTransfer(today.eta, 0.082124206410945699, 1.e-8);
-        checkTransfer(today.hPrime, 17182.311775158341, 1.e-8);
-        checkTransfer(today.etaPrime, -8.1673552876981026e-6, 1.e-5);
-        checkTransfer(today.thetaBaryonOverK, -0.0010265031566104644, 1.e-5);
-        checkTransfer(today.conformalTime, 14171.261629326262, 1.e-8);
+        checkTransfer(early.deltaCdm, -428.42546651511503, 1.e-8);
+        checkTransfer(early.deltaBaryon, -363.63499097698809, 1.e-8);
+        checkTransfer(early.deltaNeutrino, -0.071485389382498113, 1.e-5);
+        checkTransfer(early.photonShear, 0.0035168496146775101, 1.e-5);
+        checkTransfer(early.neutrinoShear, 0.0032082845466529721, 1.e-5);
+        checkTransfer(today.deltaCdm, -16325.972240286674, 1.e-8);
+        checkTransfer(today.deltaBaryon, -16251.536277468795, 1.e-8);
+        checkTransfer(today.eta, 0.082114197720902088, 1.e-8);
+        checkTransfer(today.hPrime, 17180.217642095773, 1.e-8);
+        checkTransfer(today.etaPrime, -8.1681957843555302e-6, 1.e-5);
+        checkTransfer(today.thetaBaryonOverK, -0.0010262586491475816, 1.e-5);
+        checkTransfer(today.conformalTime, 14171.230800579824, 1.e-8);
 
         // Independent CAMB 1.6.5 reference from the same upstream test.
         // No reionization. Reverse the sign to select initial eta=+1.
@@ -102,8 +104,8 @@ namespace {
         EXPECT_EQ(mode.deltaNeutrino, 0.0);
         EXPECT_EQ(mode.neutrinoShear, 0.0);
         EXPECT_LT(std::abs(mode.constraintResidual), 2.e-5);
-        checkTransfer(mode.deltaCdm, -21661.853164301116, 1.e-8);
-        checkTransfer(mode.deltaBaryon, -21543.467310731714, 1.e-8);
+        checkTransfer(mode.deltaCdm, -21659.138216114057, 1.e-8);
+        checkTransfer(mode.deltaBaryon, -21540.761586737215, 1.e-8);
     }
 
     TEST(Boltzmann, MinimalHierarchyAndFinalEndpoint) {

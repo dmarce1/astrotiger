@@ -8,9 +8,12 @@ from pathlib import Path
 import re
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools import physical_constants as pc
+
 HERE = Path(__file__).resolve().parent
 DIGEST = "a8cfb792b61ec05461fa35cb5cd7b873f782e4e7a8292d3c749103b1c66d6d2d"
-KELVIN_PER_KEV = 1000 * 1.602176634e-19 / 1.380649e-23
+KELVIN_PER_KEV = 1000 * pc.KELVIN_PER_EV
 
 
 def compositions():

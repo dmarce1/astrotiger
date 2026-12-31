@@ -1,10 +1,14 @@
 """Load and verify the OctoII profiles. Curves are unsmoothed cell averages."""
 
+import sys
 import csv
 import os
 from pathlib import Path
 import re
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from tools import physical_constants as pc
 
 ROOT = Path(os.environ.get("OCTOII_RESULTS", Path(__file__).resolve().parents[1]))
 LABELS = ("M1", "M2", "M3")
@@ -100,7 +104,7 @@ def load(spec, defaults=False):
             if name.startswith("ensman"):
                 metrics["inner_temperature_change_K"] = a["Tgas"][0] - a["Tgas_initial"][0]
         if "F" in a:
-            c = 2.99792458e10 if t > 1 else 1.0
+            c = pc.SPEED_OF_LIGHT if t > 1 else 1.0
             h = a["F"] / c / e
             assert np.max(abs(h)) < 1 + 1e-11
             if "Q" in a or "Qxxx" in a:

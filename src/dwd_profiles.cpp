@@ -14,13 +14,14 @@
 
 #include <helmholtz/eos.hpp>
 
+#include "physical_constants.hpp"
 #include "chemistry.hpp"
 #include "dwd_profiles.hpp"
 #include "scf_mesa.hpp"
 
 namespace dwd {
 namespace {
-    constexpr double solar = 1.98847e33, newton = 6.67430e-8;
+    constexpr double solar = PhysicalConstants::solarMass<double>(), newton = PhysicalConstants::gravitationalConstant<double>();
     constexpr double area = 4 * std::numbers::pi;
     constexpr int core = 120, count = core + 24;
     constexpr double mantle = .01;

@@ -20,6 +20,7 @@
 #include <H5Cpp.h>
 #include <helmholtz/eos.hpp>
 
+#include "physical_constants.hpp"
 #include "amr_gravity.hpp"
 #include "amr_io.hpp"
 #include "detonation_amr.hpp"
@@ -36,7 +37,7 @@ namespace {
     namespace fs = std::filesystem;
     using Mesh = OrbitMesh;
     using Field = amr::PeriodicGravity<Mesh>;
-    constexpr double solar = 1.98847e33, density = 1.e6, speed = 1.e8, floorDensity = 1.e-5;
+    constexpr double solar = PhysicalConstants::solarMass<double>(), density = 1.e6, speed = 1.e8, floorDensity = 1.e-5;
     static_assert(nuclear::name == "aprox13" && nuclear::count == 13);
 
     struct Evolution {
@@ -477,7 +478,7 @@ namespace {
         policy.validate();
         double const sec = getOptions().burn.timeUnit;
         double const stop = end / sec;
-        amr::GravityCheckpoint const gravity{.length = 1., .constant = 6.67430e-8 * density * sec * sec,
+        amr::GravityCheckpoint const gravity{.length = 1., .constant = PhysicalConstants::gravitationalConstant<double>() * density * sec * sec,
             .isolated = true};
         fs::path const dir(s.directory);
         if (!s.recoverFrom.empty()) {

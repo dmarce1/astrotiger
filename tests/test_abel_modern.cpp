@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include "physical_constants.hpp"
 #include "abel_modern.hpp"
 
 namespace {
@@ -14,7 +15,7 @@ using modern::D;
 using modern::Dp;
 using modern::HD;
 using Gas = modern::Densities;
-constexpr double kB = 1.380649e-16;
+constexpr double kB = PhysicalConstants::boltzmann<double>();
 
 std::array<double, 4> budgets(Gas const& n) {
     return {n[H] + n[Hp] + n[Hm] + 2. * (n[H2] + n[H2p]) + n[HD], n[He] + n[Hep] + n[Hepp],
@@ -104,7 +105,7 @@ TEST(AbelModern, DenseGasFormationAndOpacity) {
     EXPECT_GT(flux, 0.);
     EXPECT_DOUBLE_EQ(modern::source(n, isolated)[H2], flux);
     auto const q = modern::thermalRates(n, t);
-    EXPECT_NEAR(q.formationHeating, 4.48 * 1.602176634e-12 * flux, 1.e-14 * q.formationHeating);
+    EXPECT_NEAR(q.formationHeating, 4.48 * PhysicalConstants::electronVolt<double>() * flux, 1.e-14 * q.formationHeating);
     EXPECT_GT(q.collisionInduced, 0.);
     EXPECT_LT(q.base.lines, modern::lineCooling(n, t, 0.).hydrogen);
 }

@@ -9,16 +9,20 @@ The transport solutions include closure error. The P1, diffusion and linear
 predictions hold under the approximations indicated by their metric names.
 """
 
+from pathlib import Path
+import sys
 from functools import lru_cache
 from math import comb, erf
 
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools import physical_constants as pc
 
-_C = 2.99792458e10
-_KB = 1.380658e-16
-_HBAR = 6.6260755e-27 / (2 * np.pi)
-_AR = np.pi**2 * _KB**4 / (15 * _HBAR**3 * _C**3)
+
+_C = pc.SPEED_OF_LIGHT
+_KB = pc.BOLTZMANN
+_AR = pc.RADIATION_CONSTANT
 
 
 def _sphere(r, opacity):
@@ -403,7 +407,7 @@ def reference(base, rank, width, time, table, *, ratio=1.0, mode=""):
         # Wibking & Krumholz (2022), eqs. 59–60. The steady diffusion
         # prediction is constant p + Pxx. Derive M1 Pxx only for M1.
         t0 = 2.75e7
-        total = _KB / (2.33 * 1.6733e-24) * t0 + _AR * t0**4 / 3
+        total = _KB / (2.33 * pc.HYDROGEN_MASS) * t0 + _AR * t0**4 / 3
         kinetic = .5 * table["rho"] * sum(table[v]**2 for v in ("vx", "vy", "vz"))
         pressure = (table["gas_energy"] - kinetic) * (2/3)
         if rank == 1:
@@ -425,7 +429,7 @@ def reference(base, rank, width, time, table, *, ratio=1.0, mode=""):
         e, h = _front(x, 1. / width, elapsed)
         # Default length unit 1 cm. The front's dimensionless energy scale
         # uses a_R in code units, as does the original 1D initial condition.
-        hot = _AR * 6.67259e-8 / _C**4 * 5000.**4
+        hot = _AR * pc.GRAVITATIONAL_CONSTANT / _C**4 * 5000.**4
         return {"kinetic_front_E_scaled_l1": l1("E", hot*e) / hot,
                 "kinetic_front_Hx_scaled_l1": l1("Hx", hot*h) / hot}
 

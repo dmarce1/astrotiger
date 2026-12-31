@@ -14,7 +14,7 @@ if(TARGET ${OCTOII_LOCAL_FFTW})
   target_link_libraries(dark_matter PUBLIC astro_cuda)
 endif()
 target_include_directories(astro_cuda PUBLIC ${PROJECT_SOURCE_DIR}/include)
-set_target_properties(astro_cuda PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
+set_target_properties(astro_cuda PROPERTIES CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
 target_sources(astro_cuda PRIVATE src/cuda_radiation_exchange.cu)
 # The strict slab differential compares each stored double. Keep multiply and
 # add separate on both sides of the shared implicit solve.

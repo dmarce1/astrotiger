@@ -9,6 +9,7 @@
 
 #include <gtest/gtest.h>
 
+#include "physical_constants.hpp"
 #include "constants.hpp"
 #include "grrad_cuda_exchange.hpp"
 #include "grrad_parallel.hpp"
@@ -32,7 +33,7 @@ struct Plasma {
     static constexpr double gamma = 4. / 3, mu = .5, seed = .06, theta = .5;
     static constexpr std::array energies{.4, 1., 1.6, 2.4};
     Constants const c = getCodeConstants();
-    double const electron = 9.1093837139e-28 * getUnits().g2code();
+    double const electron = PhysicalConstants::electronMass<double>() * getUnits().g2code();
     double const b = electron / (2 * mu * c.amu);
     double const rest = electron * c.c * c.c / c.kB;
     double const bb = c.aR * std::pow(theta * rest, 4);

@@ -6,11 +6,13 @@ import sys
 
 import numpy as np
 import pynucastro as pyna
-from scipy.constants import Avogadro, elementary_charge
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.supernova.dense import _dense, replay
 from tools.supernova.network import network
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools import physical_constants as pc
 
 
 def reference():
@@ -54,7 +56,7 @@ def evolve(net, rho, temp, seconds, steps):
     final, _, _ = fields(ye)
     fuel = sum(.5*pyna.Nucleus(k).mass/a for k, a in (("c12", 12), ("o16", 16)))
     release = (fuel - math.fsum(n.mass*x/n.A for n, x in final.X.items()))
-    release *= Avogadro * elementary_charge * 1.e13
+    release *= pc.AVOGADRO * pc.MEGA_ELECTRON_VOLT
     return final, np.array([ye, release-loss, loss, final.X[pyna.Nucleus("ni56")],
                             math.fsum(x for n, x in final.X.items() if 22 <= n.Z <= 30)])
 

@@ -12,6 +12,7 @@
 
 #include <gtest/gtest.h>
 
+#include "physical_constants.hpp"
 #include "curvature_synchrotron.hpp"
 #include "separate_lepton_transport.hpp"
 
@@ -33,18 +34,18 @@ TEST(PulsarEmission, ReferencePowerAndPhotonRate) {
     // Geant4 physics reference, 10 GeV perpendicular to 1 T.
     std::array<Rate, 1> bands;
     auto const s = Orbit::synchrotron(1.e4, 1).spectrum(19569.5, full, bands);
-    EXPECT_NEAR(s.critical * 510.99895, 66.5, .05);
-    EXPECT_NEAR(2.99792458e8 / bands[0].photons, .16183, .00001);
+    EXPECT_NEAR(s.critical * PhysicalConstants::electronRestEnergyKeV<double>(), 66.5, .05);
+    EXPECT_NEAR((1.e-2 * PhysicalConstants::speedOfLight<double>()) / bands[0].photons, .16183, .00001);
     EXPECT_NEAR(bands[0].power / (bands[0].photons * s.critical), mean, 1.e-15);
 
     // Independent Gaussian cgs Lienard power and critical frequency.
-    constexpr double e = 4.80320471e-10, c = 2.99792458e10, m = 9.109383714e-28;
+    constexpr double e = PhysicalConstants::elementaryCharge<double>(), c = PhysicalConstants::speedOfLight<double>(), m = PhysicalConstants::electronMass<double>();
     double const reference =
         2 * std::pow(e, 4) * 1.e8 * std::pow(19569.5, 2) / (3 * m * m * c * c * c);
     EXPECT_NEAR(s.loss * m * c * c / reference, 1., 1.e-7);
     auto const u = Orbit::curvature(1.e8).spectrum(1.e7, full, bands);
     EXPECT_NEAR(u.loss * m * c * c / (2 * e * e * c * 1.e28 / 3.e16), 1., 1.e-7);
-    EXPECT_NEAR(u.critical * m * c * c / (1.5 * 1.054571817e-27 * c * 1.e13), 1., 1.e-8);
+    EXPECT_NEAR(u.critical * m * c * c / (1.5 * PhysicalConstants::reducedPlanck<double>() * c * 1.e13), 1., 1.e-8);
     EXPECT_DOUBLE_EQ(u.loss, bands[0].power);
     EXPECT_NEAR(u.loss / (bands[0].photons * u.critical), mean, 1.e-15);
 }
@@ -123,7 +124,7 @@ TEST(PulsarEmission, ZeroAndAsymptoticLimits) {
 
 TEST(PulsarEmission, EqualCurvaturesAverageOneSpectrum) {
     constexpr double gamma = 1.e5, field = 1.e4, pitch = .002;
-    double const radius = gamma * 3.8615926744e-11 * 4.4140052e13 / (field * pitch);
+    double const radius = gamma * PhysicalConstants::electronReducedComptonWavelength<double>() * PhysicalConstants::criticalMagneticField<double>() / (field * pitch);
     auto const s = total(Orbit::synchrotron(field, pitch), gamma);
     // For equal components, <chi^2> = 2 chi_g^2 but <chi> = 4 chi_g/pi.
     double const expected = 4 * s.loss / (std::numbers::pi * mean * s.critical);

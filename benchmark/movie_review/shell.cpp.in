@@ -84,7 +84,7 @@ int main(int argc, char **argv) {
     int const every = std::stoi(argv[3]);
     if (n < 4 || n > 128 || n % 2 || !(end > 0 && std::isfinite(end)) || every < 1)
         throw std::invalid_argument("Use even width 4–128, positive time and positive cadence");
-    globalOptions.radiation.clightRsla = 2.99792458e10 / (860 * 2e5);
+    globalOptions.radiation.clightRsla = PhysicalConstants::speedOfLight<double>() / (860 * 2e5);
     std::string const restart;
     problems::Run const run{"dusty_shell_3d_m1", end, n, 1, false, every, restart, 0};
     problems::volume::materialRun<problems::volume::M1>(run,

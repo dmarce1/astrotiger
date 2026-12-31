@@ -8,15 +8,16 @@
 #include <span>
 #include <stdexcept>
 
+#include "physical_constants.hpp"
 #include "compton_gas.hpp"
 #include "curvature_synchrotron.hpp"
 
 namespace radiation::emission {
 namespace {
 
-    constexpr double lambda = 3.8615926744e-11;    // Reduced Compton wavelength in cm
-    constexpr double criticalGauss = 4.4140052e13;
-    constexpr double scale = (2. / 3) * fineStructure * 2.99792458e10 / lambda;
+    constexpr double lambda = PhysicalConstants::electronReducedComptonWavelength<double>();    // Reduced Compton wavelength in cm
+    constexpr double criticalGauss = PhysicalConstants::criticalMagneticField<double>();
+    constexpr double scale = (2. / 3) * fineStructure * PhysicalConstants::speedOfLight<double>() / lambda;
     constexpr double pi = std::numbers::pi, root3 = std::numbers::sqrt3;
     constexpr double energyNorm = 9 * root3 / (8 * pi), numberNorm = 3 / (5 * pi);
 

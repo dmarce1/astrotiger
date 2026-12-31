@@ -9,15 +9,15 @@
 #ifndef INCLUDE_CONSTANTS123_HPP_
 #define INCLUDE_CONSTANTS123_HPP_
 
-#include <numbers>
 #include <ostream>
 
+#include "physical_constants.hpp"
 #include "util.hpp"
 
 class Units;
 
 struct Constants {
-    static constexpr double kPi = 3.14159265358979323846;
+    static constexpr double kPi = PhysicalConstants::pi<double>();
     double c;        // Speed of light.
     double g;        // Gravitational constant.
     double amu;      // Atomic mass unit.

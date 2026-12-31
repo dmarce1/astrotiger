@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "physical_constants.hpp"
 #include "constants.hpp"
 #include "options.hpp"
 
@@ -141,7 +142,7 @@ inline void configureAbelFrame(Options& options, auto const& values, bool lpt) {
             throw std::invalid_argument("cosmology_3d derives the Abel density, velocity and time units");
         auto const cgs = getCgsConstants();
         options.hydro.velocityUnit = cgs.c;
-        source.timeUnit = 1.e6 * cgs.pc / cgs.c;
+        source.timeUnit = PhysicalConstants::megaparsecLightCrossingTime<double>();
         options.hydro.densityUnit = getCodeConstants().g / (cgs.g * source.timeUnit * source.timeUnit);
         if (!(options.lptEpoch > 0 && std::isfinite(options.lptEpoch)))
             throw std::invalid_argument("Invalid Abel initial epoch");

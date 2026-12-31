@@ -10,6 +10,8 @@
 
 #include <helmholtz/eos.hpp>
 
+#include "physical_constants.hpp"
+
 namespace {
 
 void require(bool condition, std::string const &message) {
@@ -48,7 +50,7 @@ void sound_response(helmholtz::Thermodynamics const &state, helmholtz::Response 
     near(response.adiabatic_pressure_derivative, derivative, 3.0e-12, "adiabatic derivative identity");
     near(response.newtonian_sound_speed * response.newtonian_sound_speed, derivative, 3.0e-12,
          "Newtonian sound speed");
-    constexpr double c2 = 2.99792458e10 * 2.99792458e10;
+    constexpr double c2 = PhysicalConstants::speedOfLightSquared<double>();
     near(response.sound_speed * response.sound_speed,
          derivative / (1.0 + (state.energy.value + state.pressure.value / density) / c2), 3.0e-12,
          "relativistic sound speed");
@@ -201,9 +203,9 @@ int main() {
 
         auto const radiation = eos.evaluate({1.0e8, 1.0e-9, 4.0, 2.0}, {.coulomb_corrections = false});
         near(radiation.response.gamma1, 4.0 / 3.0, 1.0e-6, "radiation gamma1");
-        require(radiation.response.newtonian_sound_speed > 2.99792458e10,
+        require(radiation.response.newtonian_sound_speed > PhysicalConstants::speedOfLight<double>(),
                 "Newtonian and relativistic speeds differ");
-        near(radiation.response.sound_speed, 2.99792458e10 / std::sqrt(3.0), 1.0e-6,
+        near(radiation.response.sound_speed, PhysicalConstants::speedOfLight<double>() / std::sqrt(3.0), 1.0e-6,
              "radiation relativistic speed");
 
         for (bool entropy : {false, true}) {

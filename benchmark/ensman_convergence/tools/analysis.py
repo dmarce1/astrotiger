@@ -1,11 +1,15 @@
 """Compare cell averages on a common shell partition without smoothing across the surface."""
 
+import sys
 import csv
 import os
 from pathlib import Path
 import re
 from itertools import combinations
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from tools import physical_constants as pc
 
 ROOT = Path(os.environ.get("STUDY", Path(__file__).resolve().parents[1]))
 RUNS = Path(os.environ.get("RESULTS", ROOT / "runs"))
@@ -19,7 +23,7 @@ LEVELS = {
     "half": [160],
     "hll": [80, 160, 320, 640, 1280, 2560, 5120, 10240],
 }
-C = 2.99792458e10
+C = pc.SPEED_OF_LIGHT
 WINDOWS = {
     "inside": (0, 30),
     "surface": (30, 34),

@@ -7,7 +7,10 @@ import subprocess
 import sys
 import tempfile
 
-SUN = 1.98847e33
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools import physical_constants as pc
+
+SUN = pc.SOLAR_MASS
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "benchmark/dwd_merger/smoke.ini"
 
