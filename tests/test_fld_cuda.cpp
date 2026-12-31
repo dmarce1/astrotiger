@@ -2,9 +2,11 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <initializer_list>
 #include <limits>
 #include <numeric>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -12,11 +14,35 @@
 
 #include "fld_amr.hpp"
 #include "fld_gpu.hpp"
+#include "fld_startup.hpp"
 #include "options.hpp"
 
 namespace {
 
 constexpr int n = 8, cells = n * n * n;
+
+TEST(FldStartup, OnlyExplicitDistributedGpuLaunches) {
+    auto const requested = [](std::string_view mode, std::initializer_list<char const *> args) {
+        return fld::gpu::distributedRequest(mode, static_cast<int>(args.size()), args.begin());
+    };
+    auto const *on = "--amr.distributed=true";
+    auto const *problem = "--run.problem=fld";
+    EXPECT_TRUE(requested("1", {"app", problem, on}));
+    EXPECT_TRUE(requested("auto", {"app", "--run.problem", "radiation_fld",
+        "--amr.distributed", "1", "--grid.cellsPerAxis=16"}));
+    EXPECT_FALSE(requested("auto", {"app", on, problem, "--grid.cellsPerAxis=8"}));
+    EXPECT_FALSE(requested("auto", {"app", on, problem, "--grid.cellsPerAxis=32x"}));
+    EXPECT_FALSE(requested("auto", {"app", on, problem}));
+    EXPECT_FALSE(requested("0", {"app", on, problem}));
+    EXPECT_FALSE(requested("bad", {"app", on, problem}));
+    EXPECT_FALSE(requested("1", {"app", problem}));
+    EXPECT_FALSE(requested("1", {"app", "--run.problem=gravity", on}));
+    EXPECT_FALSE(requested("1", {"app", "--run.configFile=fld.ini", on}));
+    EXPECT_FALSE(requested("1", {"app", problem, on, "--help"}));
+    EXPECT_FALSE(requested("1", {"app", problem, on, "--run.listProblems"}));
+    EXPECT_FALSE(requested("1", {"app", problem, on, "--run.problem=gravity"}));
+    EXPECT_FALSE(requested("1", {"app", problem, "--amr.distributed"}));
+}
 
 class FldCuda : public ::testing::Test {
     Options::Amr saved = globalOptions.amr;

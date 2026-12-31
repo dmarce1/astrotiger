@@ -12,6 +12,9 @@
 #include <hpx/runtime_local/get_locality_id.hpp>
 #include <hpx/runtime_local/startup_function.hpp>
 
+#ifdef OCTOII_CUDA
+#include "fld_startup.hpp"
+#endif
 #include "options.hpp"
 #include "problems.hpp"
 #include "stack_trace.hpp"
@@ -46,6 +49,9 @@ int hpx_main(int argc, char* argv[]) {
 }
 
 int main(int argc, char* argv[]) {
+#ifdef OCTOII_CUDA
+    auto const fldStartup = fld::gpu::startContext(argc, argv);
+#endif
     // HPX sets its own handlers during initialization. The startup callback
     // also runs on workers that never enter hpx_main.
     octoII::debug::stacktrace_handler stacktrace;
