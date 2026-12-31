@@ -13,7 +13,6 @@
 #include <hpx/serialization/vector.hpp>
 
 #if defined(OCTOII_NUCLEAR) && defined(OCTOII_HELMHOLTZ)
-#include "physical_constants.hpp"
 #include "nuclear_hydro.hpp"
 #endif
 #include "abel_frame.hpp"
@@ -22,6 +21,7 @@
 #include "dwd.hpp"
 #include "options.hpp"
 #include "mhd_options.hpp"
+#include "physical_constants.hpp"
 #include "problem_catalog.hpp"
 #include "problems.hpp"
 #include "run_option_validation.hpp"
