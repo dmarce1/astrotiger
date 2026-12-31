@@ -30,7 +30,7 @@ def inventory(name="octoII"):
 def index():
     audit = (HERE / "equation_audit.md").read_text()
     rows = re.findall(r"^\| \[(\d+)\]\((.+?)\) \| (.+)$", audit, re.M)
-    assert len(rows) == 175
+    assert len(rows) == 183
     assert [(int(n), link) for n, link, _ in rows] == list(enumerate(inventory(), 1))
     assert all(re.search(r"/blob/[a-f0-9]{40}/.+#L\d+-L\d+", text) for _, _, text in rows)
 
@@ -659,7 +659,52 @@ def check_sources_and_signals():
     assert abs((by/c-ex/mu)/2-minus) < 1.e-14
 
 
+def reactive_controls():
+    # Manufactured hydrogen cell. Coefficients include n times dt.
+    x = z = F(1, 2)
+    a, b, q = F(1, 2), F(1, 4), F(1, 4)
+    loss = -math.expm1(-math.log(4) * float(z))
+    assert math.isclose(loss, .5)
+    for old, f in ((F(7, 16), 0), (F(5, 16), F(1, 2))):
+        assert x - old == q*f + a*x*z - b*x*x
+    assert 2*(1+x) - F(123, 40) == F(74, 10)*q/2 - x*(z+3*x)
+    # Half the directed photons are absorbed. Gas and light exchange momentum.
+    r, c, h, rho, p = 2, 2, 1, 2, 3
+    dp = F(r*h, 2*c)
+    assert p + F(r*h, c) == p + dp + F(r*h, 2*c)
+    assert dp*(p+dp/2)/rho == ((p+dp)**2-p**2)/(2*rho) == F(13, 16)
+
+    # Calibration and target use different amounts of subcycled work.
+    cost = [F(w,t)/F(u,t) for w, t, u in ((4, 2, 80), (9, 3, 150))]
+    assert (100*min(cost), 120*max(cost)*F(5, 4)) == (5, 9)
+    # Front speeds on unequal time intervals, with a common velocity boost.
+    t, path, adv = (0, 1, 3, 6), (0, 3, 11, 26), (0, 1, 3, 6)
+    for boost in (0, 23):
+        d = [(s+boost*u)-(a+boost*u) for s, a, u in zip(path, adv, t)]
+        dt = [b-a for a, b in zip(t, t[1:])]
+        v = [F(b-a,h) for a, b, h in zip(d, d[1:], dt)]
+        assert v == [2, 3, 4]
+        assert sum(u*h for u, h in zip(v, dt))/sum(dt) == F(d[-1]-d[0], t[-1]-t[0])
+
+    # Offset before division, and integrated transmission of two subsegments.
+    e0 = 847.
+    offsets = [((e0+i*math.ulp(e0))-e0)/e0 for i in range(-2, 3)]
+    assert all(a < b for a, b in zip(offsets, offsets[1:]))
+    assert offsets[1] == -offsets[3]
+    for b in (0., 1.e-15, .4, 20.):
+        def transmission(d):
+            return -math.expm1(-d)/d if d else 1.
+        part = (1 + math.exp(-b/2))*transmission(b/2)/2
+        assert math.isclose(transmission(b), part, rel_tol=2.e-15)
+    assert math.isclose(2.5*math.log10(10**.4), 1.)
+    # Child averaging preserves mass. Positive atmosphere and outflow oppose.
+    mass = sum(F(i, 8) for i in range(1, 9))
+    assert mass == F(9, 2)
+    assert mass - 5 - F(1, 4) + 3*F(1, 4) == 0
+
+
 if __name__ == "__main__":
+    reactive_controls()
     check_sources_and_signals()
     magnetic_start()
     check_discrete_controls()
@@ -683,4 +728,4 @@ if __name__ == "__main__":
     stellar_checks()
     coupled_checks()
     field_and_binary_checks()
-    print("175 indexed equations and selected independent algebra checks passed.")
+    print("183 indexed equations and selected independent algebra checks passed.")

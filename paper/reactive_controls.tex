@@ -1,0 +1,205 @@
+\newcommand{\binarycode}[2]{\href{https://github.com/dmarce1/octoII/blob/f7cbeb04e1e16f70655850902ba13c27ab430994/#1}{#2}}
+\subsection{Hydrogen Ionization and Momentum from Stellar Light}\label{sec:uvhydrogen}
+Absorption computed from the initial abundance alone can remove too many photons during a long step \citep{dengcoupled}.
+The \binarycode{include/stellar_hydrogen.hpp}{hydrogen solver} instead counts the same events in the photon loss and the production of photoions.
+It replaces the fixed opacity in Section~\ref{sec:starfeedback}.
+Let $n$ be the number density of hydrogen nuclei, $x$ their ionized fraction and $z=1-x$.
+For the 21~eV group, the available photon number per nucleus is $q=r\max(E-E_{\rm bg},0)/(n h\nu)$, where $r=c/\Rhat$.
+Over a physical substep $\delta t$, the absorbed fraction $f$ and final ionized fraction obey
+\begin{equation}\label{eq:uvbalance}
+ f=1-\exp(-n\sigma\Rhat\,\delta t\,z),\qquad
+ x-x_0=qf+n\delta t\left[k(T)xz-\alpha_B(T)x^2\right].
+\end{equation}
+Here $\sigma=\pow{1.93017}{-18}$~cm$^2$, $k$ describes collisional ionization and $\alpha_B$ assumes local reabsorption after recombination to the ground state.
+The photoionization count can exceed the net increase in ions when gas recombines within the step.
+
+Let $\eta$ count the nuclei and other neutral particles per hydrogen nucleus, excluding the free electrons supplied by hydrogen.
+Additional species, including helium, remain neutral.
+For initial thermal energy $u_0$ in eV per H nucleus, the temperature satisfies
+\begin{equation}\label{eq:uvthermal}
+ \frac{k_B T}{\gamma-1}(\eta+x)-u_0
+  = (7.4~{\rm eV})qf-n\delta t\,x\left[z\Lambda_0(T)+x\Lambda_+(T)\right].
+\end{equation}
+$\Lambda_0$ includes excitation and collisional ionization. $\Lambda_+$ includes recombination and free--free emission.
+The fits use $1$--$10^8$~K, with the ion cooling continued linearly to zero below 1~K.
+For each trial temperature a Newton iteration starts from a lower bound on $z$ obtained by allowing all photons to be absorbed.
+A complementary quadratic preserves small electron fractions. The outer iteration brackets the thermal balance and alternates bounded secant steps with bisection.
+The conversion transfers the same fraction of every donor mode to the other species, preserving the total hydrogen polynomial.
+In the absence of stars, ionized gas still cools and recombines.
+
+A directed photon transfers momentum $h\nu/c$ on absorption \citep{wisemoray}.
+Both opacity choices permit this \binarycode{include/amr_stellar_feedback.hpp}{optional force}.
+For the incoming moment $\vect H=\vect F/c$, initial gas momentum density $\vect m$ and mass density $\rho$, the impulse per volume and kinetic energy change per volume are
+\begin{equation}\label{eq:uvkick}
+ \Delta\vect m=\frac{fr}{c}\vect H,\qquad
+ \Delta K=\frac{\Delta\vect m\cdot(\vect m+\half\Delta\vect m)}{\rho}.
+\end{equation}
+The flux and excess energy both decrease by the fraction $f$.
+Isotropic radiation can heat without exerting a force.
+The energy update accounts for $\Delta K$ separately and neglects terms of order $v/c$ in the heating.
+Either option selects checkpoint format 17, which records the switches and initial fractions. The gas species fields carry the evolved ionization state.
+
+\subsection{Distributed Reactive White Dwarf Evolution}\label{sec:reactiveowners}
+The \binarycode{src/dwd_distributed.cpp}{binary driver} partitions the synchronized mesh of Section~\ref{sec:layeredwd} by the number of HPX localities.
+One action per remote owner carries the layout and that owner's gas and isotope modes for a coarse interval.
+The owner performs both reaction half-steps and all intervening Runge--Kutta substeps.
+The console retains a synchronized mesh for the orbit, tracer history, refinement and checkpoint output.
+
+At a reaction boundary, each distinct remote donor supplies its pressure and three velocity components.
+Both neighbors apply the compression and pressure test of Section~\ref{sec:ignition} on the same oriented subface.
+The \binarycode{include/nuclear_dg.hpp}{device batch} excludes flagged cells. Its guarded network is \code{aprox13}.
+The quadrature nodes of one active cell share the bound $B$ in Equation~\eqref{eq:burncap}.
+A shortened retry restores the original composition and disables cold screening.
+The separate heat limit for a hydrodynamic retry applies to the accepted burn.
+For the volume fluxes, the GPU can return Helmholtz pressure and sound speed, while the host assembles fluxes and handles pressure fallback, mortars and reflux.
+
+The \binarycode{include/amr_gravity_isolated.inc}{isolated gravity calculation} sends each remote cell three acceleration components and one potential for the initial kick.
+After transport the owner returns the density mean and three linear coefficients. The console solves on a common hierarchy and returns the updated field.
+These three transfers account for 12 doubles per remote cell, in addition to the modes, halos and control messages.
+The GPU can perform the two multigrid passes. The host computes the James boundary correction and the affine correction to the force.
+Each owner applies its share of Equation~\eqref{eq:dwdsharing} using the neighboring density and centered potential.
+If limiting removes a density slope, the mass centroid changes. The console then recomputes the force correction from the existing field solution.
+A \binarycode{tests/check_dwd_distributed.py}{mixed-level regression} compares the retried state with a direct step of the accepted duration.
+
+\runin{Execution and cost}
+On a single Linux node the optional \binarycode{launch_octoii.py}{dedicated launch} requires at least two assigned GPUs.
+It gives each locality one visible device and a disjoint slice of the allowed logical CPUs in ascending order.
+For $p$ HPX workers, each slice contains $p+1$ CPUs to leave room for runtime progress.
+The option uses the HPX MPI parcelport with Open MPI 5. The default single-node TCP launch retains the inherited CPU mask.
+
+\begin{table}[!ht]
+\centering
+\caption{One Cold Binary Restart on Sagan}\label{tab:binarytiming}
+\begin{tabular}{lrrrr}
+\toprule
+Build and backend & Localities & Time (s) & Host (MiB) & Device (MiB)\\
+\midrule
+Original CPU & 1 & 10.678 & 348.7 & 0\\
+Combined CPU & 1 & 10.834 & 296.5 & 0\\
+Combined CPU & 2 & 7.157 & 591.3 & 0\\
+Combined CUDA & 1 & 5.905 & 452.1 & 1740\\
+Combined CUDA & 2 & 5.744 & 903.5 & 3480\\
+\bottomrule
+\end{tabular}
+\par\raggedright\tablecomments{Medians over six rounds after one warm-up per configuration.
+Times include startup, recovery of the same 1184-cell checkpoint, one cycle, output and exit.
+Memory columns give medians of sampled peaks across the processes.
+The \binarycode{docs/merger_scaling.md}{historical measurement} used revision \texttt{8b9e3a75} and the preintegration changes identified by digest \texttt{284166c6}.
+The combined CPU cases used the CUDA build with device execution disabled.
+Each locality used one HPX worker on a Ryzen 3900X. Both CUDA cases used a single RTX 3090.}
+\end{table}
+
+In Table~\ref{tab:binarytiming} a second locality on the CPU reduced elapsed time by a median paired factor of 1.514.
+On the shared GPU the factor was only 1.020 and the sampled device memory doubled.
+The experiment measures neither multi-GPU scaling nor the cost of advancing a hot reaction front.
+
+The separate \binarycode{benchmark/merger_scaling/capacity.py}{cost estimate} requires repeated runs with the same configuration.
+Let $W_i$ be wall time, including retries and output, for $U_i$ accepted subcycled cell updates in run $i$.
+For a larger mesh, specify a range $[u_-,u_+]$ of updates per simulated second and an imbalance factor $g\ge1$.
+The predicted range of wall seconds per simulated second is
+\begin{equation}\label{eq:mergercost}
+ \left[u_-\min_i\frac{W_i}{U_i},\quad
+       g u_+\max_i\frac{W_i}{U_i}\right].
+\end{equation}
+This range depends on the assumed work and imbalance. Validation requires an independent run reaching the larger target size. The archived restart series supplies no such test.
+
+\subsection{From Stream Entry to a Propagating Front}\label{sec:frontstudy}
+Turning off both the imposed inspiral and the reaction source provides a control for interpreting heating.
+In the \binarycode{docs/merger_stability.md}{CPU comparisons} based on \texttt{669c1982}, the largest tracer temperature rise over two $10\,\mu$s steps was 35.227~MK with both sources off.
+It was the same to this precision with reactions enabled and imposed shrink rates of 0, 50 and 100~km~s$^{-1}$.
+All four runs recorded zero nuclear heat.
+Even without forcing, the absolute angular momentum residual reached $\pow{1.6323}{44}$~g~cm$^2$~s$^{-1}$.
+The imposed change at 100~km~s$^{-1}$ was only $-\pow{2.0288}{43}$ in the same units.
+The heating and angular momentum error remain unexplained.
+
+A separate \binarycode{docs/supernova_validation.md}{reanalysis of two unforced controls} used the \texttt{338f224c} binary sources with the changes subsequently integrated at \texttt{63bcc7c3}.
+The offline analysis used \texttt{00154e70}.
+Each run spanned $\pow{2.48}{-7}$ orbits. The initial primary shell depth was only 0.13239 times the minimum cell width.
+Both continuations from the first step reproduced the recorded endpoints and histories in the compared fields.
+Neither run reached impact. The reduced cutoff of $0.002$~g~cm$^{-3}$ in the separate restart test exercises the irreversible switch in the driving term.
+
+The \binarycode{tools/supernova/validation/events.py}{event analysis} distinguishes an entry candidate from impact.
+After release from driving, it requires a free crossing and a tracer entering the primary, with independent evidence of a continuous stream and surface shock at that tracer and time.
+A temperature maximum cannot supply these data.
+For passage times $t_i$, path distances $s_i$ and integrated upstream displacements $a_i$ along the path, the speeds relative to the incoming fuel are
+\begin{equation}\label{eq:frontpath}
+ v_{ij}=\frac{(s_j-s_i)-(a_j-a_i)}{t_j-t_i},\qquad
+ v_{\rm front}=v_{1N},\qquad N\ge4 .
+\end{equation}
+Both distance and time must increase and every adjacent speed must be positive.
+Each passage must sample fresh fuel, at least a pressure doubling, consumption of at least one fifth of the fuel, positive heating and a positive shock-to-burn separation.
+The helium front must reach path coordinate $\pi R_{\rm shell}$ or beyond before or at shock focus.
+Carbon ignition can be flagged at or after focus. A separate outgoing sequence in C/O must occur after both that flag and the end of compression.
+
+The comparison uses three independently initialized grids at a common step and a fourth calculation at half the step on the finest grid.
+The last three runs must all reach postcompression propagation.
+For both front speeds and the interval between the helium and carbon candidates, each of the last two changes must be less than 5\% of the finer value.
+A zero denominator cannot satisfy this target.
+\binarycode{tests/test_supernova_validation.py}{Synthetic records} test the successful sequence, loss of propagation under time refinement and truncation at impact.
+No unseeded binary in this study establishes a double detonation.
+
+\subsection{Ejecta Diagnostics and Spectral Bins}\label{sec:linebins}
+The \binarycode{tools/supernova/validation/late.py}{intermediate abundance comparison} requires the phase of primary ejecta reaching the secondary at 7.5~s on the reference FLASH clock, as in the comparison of \citet{mehtabinary}.
+The cube spans 55,000~km about the binary center of mass. It must contain more than 99\% of the stellar mass, with the interior and exterior masses summing to $1.6\,M_\odot$.
+The diagnostic subtracts each network's reference mass for each of 13 isotopes without renormalizing the aperture.
+Burning can continue after this epoch.
+
+The \binarycode{tools/supernova/network.py}{160-isotope replay} promotes half- and single-precision temperature, density and time samples before arithmetic. The carbon budget and the substitution of $^{22}$Ne use the same precaution.
+The ejecta remap promotes the internal energy before checking whether it could unbind a mechanically bound parcel. It also promotes each density before taking the dilution ratio.
+These operations preserve differences in the stored values. They cannot recover precision lost at output.
+
+For the unscattered $^{56}$Co line, let $E_0=847$~keV, $t$ be the expansion age, and $\rho_v=t^3\rho$ the shell density in velocity space.
+A bin cuts a chord segment over projected velocity width $\Delta v$.
+If $\mathcal C$ is the velocity-space column from the near edge of this overlap to the observer and $A$ the unattenuated photon rate per unit velocity for the segment, the contribution is
+\begin{equation}\label{eq:linepiece}
+ v(E)=c\,\frac{E-E_0}{E_0},\quad
+ b=\frac{\kappa_{\rm line}\rho_v\Delta v}{t^2},\qquad
+ \Delta\dot N=A\Delta v\,e^{-\kappa_{\rm line}\mathcal C/t^2}
+              \frac{1-e^{-b}}{b}.
+\end{equation}
+The last factor approaches unity for transparent matter.
+The \binarycode{tools/supernova/transport.py}{integrator} subtracts the line energy before dividing and clips a receding segment that ends at zero velocity relative to that endpoint.
+Otherwise, subtracting a large segment offset can erase a bin immediately below line center.
+A transparent uniform sphere tests four consecutive bins one floating-point spacing wide about $E_0$.
+
+For the synthetic two-shell ejecta, the validation script checks the instantaneous deposition and escape budget and the integrated energy equation of Section~\ref{sec:tracers}.
+It samples the bolometric luminosity daily on days 1--60 and reports the decline from the sampled peak at $t_p$,
+\begin{equation}\label{eq:boldecline}
+ \Delta m_{15,{\rm bol}}=2.5\log_{10}
+ \frac{L(t_p)}{L(t_p+15~{\rm days})}.
+\end{equation}
+This is a bolometric diagnostic of prescribed ejecta. The five continuum samples at peak do not establish a photometric band decline.
+
+\subsection{Adaptive Resolution in a Neutron Star Encounter}\label{sec:adaptiveorbit}
+The \binarycode{benchmark/movie_review/stars/ADAPTIVE.md}{BSk24 encounter tests} use standalone drivers based on \texttt{49515967}.
+The extended fixed-grid calculation uses a stretched $56^3$ grid after symmetry reconstruction and a central spacing of 1.447~km.
+It is a separate realization from the earlier $96^3$ calculation.
+The fixed-grid solver uses limited linear reconstruction and third-order Runge--Kutta stepping.
+It reached 2.001845~ms in 1296 steps.
+The peak rest density reached $\pow{1.196}{15}$~g~cm$^{-3}$ at 1.0102~ms and fell to $\pow{5.64}{14}$~g~cm$^{-3}$ at 1.5987~ms.
+This measures central compression without diagnosing a horizon.
+
+The \binarycode{benchmark/movie_review/stars/adaptive.cpp}{adaptive driver} evolves the first-order spacetime variables and the fluid on the same cells with synchronized first-order Godunov steps.
+The fixed calculation reconstructs spatial derivatives and uses different damping terms.
+After initialization the densitized baryon density $D$ requests refinement above $10^{-5}$ and permits coarsening below $\pow{5}{-6}$ in units with $G=c=M_\odot=1$.
+For a proposed restriction the driver averages the eight children in the same order as the mesh update.
+It projects the averaged geometry on a copy and retains the fine cells if ordinary primitive recovery fails.
+Recovery with a correction to the cold energy serves only to classify failures.
+
+Following the separation of atmosphere effects from mesh errors in \citet{dietrichmesh}, the driver records the mass jump at each mesh change independently of the cumulative residual
+\begin{equation}\label{eq:baryonbudget}
+ M_n=\sum_{i\ {\rm active}}D_i^n\Delta V_i,\qquad
+ R_n=M_n-M_0-\Delta M_{{\rm atm},n}
+      +\sum_{k=0}^{n-1}\Delta t_k\,\Phi_{{\rm out},k}.
+\end{equation}
+Here $\Delta V_i$ is coordinate volume, $\Delta M_{{\rm atm},n}$ is the signed cumulative atmosphere adjustment and $\Phi_{{\rm out},k}$ is the net outward flux before step $k$.
+In the six-level run 291,784 of 751,188 candidate averages failed ordinary recovery.
+Over 92 changes of topology the largest mass jump stayed below $\pow{1.78}{-14}\,M_\odot$ and the largest $|R_n|$ was $\pow{7.11}{-14}\,M_\odot$.
+
+Small mass errors coexist with substantial changes in the density distribution.
+At 0.189139~ms the peak had fallen to 51.1\% of its initial value in the pilot and 62.3\% on the finer mesh.
+Both the box width and the finest spacing changed, precluding an order estimate.
+Through 0.94569408~ms on the finer mesh, the mean density of the eight cells adjoining the origin reached at most 3.945\% of the instantaneous three-dimensional peak.
+The fixed calculation exceeded 90\% in two successive frames by 0.66265~ms.
+The adaptive first-order reduction residual grew from 0.000504 to 0.05751 in the sampled rms norm.
+The disagreement and constraint growth prevent an inference about whether the stars physically merge.
