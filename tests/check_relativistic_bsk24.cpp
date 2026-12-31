@@ -260,6 +260,88 @@ void tableLimit(bool balance) {
     for (auto const &s : data.front()) require(s.fluid == boosted, "changed valid matter");
 }
 
+// The completed corrector can leave excessive momentum even when every
+// densitized density is within the EOS table. Energy alone cannot repair
+// the original distribution, nor can ordinary contraction repair a mean
+// that lies outside the cone in one of the nodal metrics.
+void momentumLimit() {
+    using Element = std::array<valencia::State, 27>;
+    using Limiter = valencia::Coupled::Limiter<3, 3>;
+    auto const params = parameters();
+    Element u;
+    u.fill(cold(0., 1.e-5));
+    for (auto &s : u) s.fluid = {1.e-6, 2.e-7, -1.e-7, 1.e-5, 1.e-6};
+    auto &g = u[0].geometry;
+    g[fo::metric(0, 0)] = .01;
+    g[fo::metric(1, 1)] = g[fo::metric(2, 2)] = 10.;
+    g[fo::logPhi] = .1;
+    u[0].fluid[0] = 1.e-4;
+    require(!valencia::admissible(g, u[0].fluid, eos, nullptr, true), "need a cone violation");
+    auto const weight = [](int p) {
+        return (p % 3 == 1 ? 4 : 1) * (p / 3 % 3 == 1 ? 4 : 1) * (p / 9 == 1 ? 4 : 1);
+    };
+    valencia::Conserved mean{};
+    for (int p = 0; p < 27; ++p) {
+        auto const &s = u[p];
+        valencia::Point const frame(s.geometry, {}, eos);
+        require(s.fluid[valencia::mass] < frame.volume * valencia::maxDensity(), "need an in-table state");
+        for (int f = 0; f <= valencia::tau; ++f) mean[f] += weight(p) * s.fluid[f] / 216.;
+    }
+    require(!valencia::admissible(g, mean, eos, nullptr, true), "need an inadmissible coordinate mean");
+    auto unchanged = u;
+    require(!Limiter::redistributeEnergy(unchanged, eos, params.atmosphere),
+        "energy alone must not repair the original momentum distribution");
+    for (int p = 0; p < 27; ++p) require(unchanged[p].fluid == u[p].fluid, "failed transfer mutated fluid");
+
+    std::vector<Element> data{u}, scratch(9);
+    Limiter limiter;
+    limiter.finish(data, scratch, 1, params, false, {1., false});
+    require(limiter.limited(0) && limiter.stats.rescaledCells == 1
+        && !limiter.stats.atmosphereResets && !limiter.stats.energyChange
+        && !limiter.stats.massChange, "unexpected atmosphere or limiter budget");
+    std::array<long double, 5> error{}, norm{};
+    for (int p = 0; p < 27; ++p) {
+        auto const &s = data[0][p];
+        require(s.geometry == u[p].geometry && valencia::admissible(s.geometry, s.fluid, eos),
+            "invalid balanced volume limit");
+        for (int f = 0; f <= valencia::tau; ++f) {
+            error[f] += weight(p) * (static_cast<long double>(s.fluid[f]) - u[p].fluid[f]);
+            norm[f] += weight(p) * std::abs(u[p].fluid[f]);
+        }
+    }
+    for (int f = 0; f <= valencia::tau; ++f)
+        require(std::abs(error[f]) <= 16 * std::numeric_limits<double>::epsilon() * norm[f],
+            "nonconservative momentum limiting");
+
+    // The new center still cannot create energy. Reject an in-table state
+    // without enough integrated excess energy to supply the cold minimum.
+    for (auto &s : u) s.fluid[valencia::tau] = 1.e-9;
+    data[0] = u;
+    Limiter reject;
+    try {
+        reject.finish(data, scratch, 1, params, false, {1., false});
+        throw std::runtime_error("volume limiter accepted insufficient energy");
+    } catch (std::domain_error const &) {
+        require(!reject.stats.rescaledCells && !reject.stats.atmosphereResets,
+            "failed momentum limit changed counters");
+        for (int p = 0; p < 27; ++p)
+            require(data[0][p].geometry == u[p].geometry && data[0][p].fluid == u[p].fluid,
+                "failed momentum limit changed state");
+    }
+
+    // Well within the cone and the table, these same metrics need no
+    // correction. The fallback must not change an already valid state.
+    for (auto &s : u) s.fluid = valencia::fromPrimitive(s.geometry,
+        {1.e-5, {}, valencia::cold(1.e-5).pressure + 1.e-7}, eos);
+    data[0] = u;
+    Limiter valid;
+    valid.finish(data, scratch, 1, params, false, {1., false});
+    require(!valid.stats.rescaledCells && !valid.stats.atmosphereResets, "modified valid in-table flow");
+    for (int p = 0; p < 27; ++p)
+        require(data[0][p].geometry == u[p].geometry && data[0][p].fluid == u[p].fluid,
+            "changed valid in-table matter");
+}
+
 // The coarse samples [1,1,64] have a negative mass at the first quarter
 // point. A fluid donor is needed, but the smooth K trace is continuous.
 void independentFace() {
@@ -482,6 +564,7 @@ int main() try {
     coldRedistribution();
     tableLimit(false);
     tableLimit(true);
+    momentumLimit();
     independentFace();
     independentSplit();
     restriction<1>();
