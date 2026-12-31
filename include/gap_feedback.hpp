@@ -159,6 +159,16 @@ struct Site {
     }
 };
 
+inline double surfaceField(Drive const &d, std::vector<kinetic::Particle> const &p) {
+    // Integral of the CIC Gauss solution. Choose its free constant
+    // so the link mean initially equals the resolved parallel field.
+    double offset = .5 * d.corotation * d.length;
+    for (auto const &a : p) {
+        offset -= kinetic::e * static_cast<int>(a.sign) * a.weight * (1 - a.s / d.length) / d.area;
+    }
+    return d.parallel + fourPi * offset;
+}
+
 class Tube {
     kinetic::Tube tube_;
     std::size_t links_;
@@ -173,13 +183,7 @@ class Tube {
         }
         auto mesh = kinetic::Geometry::uniform(links, d.length / links, d.area, d.corotation);
         std::ranges::fill(mesh.lapse, site.lapse);
-        // Integral of the CIC Gauss solution. Choose its free constant
-        // so the link mean initially equals the resolved parallel field.
-        double offset = .5 * d.corotation * d.length;
-        for (auto const &a : p) {
-            offset -= kinetic::e * static_cast<int>(a.sign) * a.weight * (1 - a.s / d.length) / d.area;
-        }
-        return {std::move(mesh), d.parallel + fourPi * offset, std::move(p)};
+        return {std::move(mesh), surfaceField(d, p), std::move(p)};
     }
 
 public:
