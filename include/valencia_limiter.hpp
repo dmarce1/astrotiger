@@ -210,7 +210,8 @@ private:
     void detectJumps(auto const &elements, auto &scratch, int cells, std::size_t cell,
         std::array<double, points> const &pressure, double threshold, fo_ccz4::Box box, bool facesOnly) {
         // A resolved stellar pressure gradient can be large even with
-        // continuous face traces. For BSk24 only flag actual face jumps.
+        // continuous face traces. BSk24 and balanced adaptive stars
+        // use only actual face jumps for shock detection.
         auto flag = [&](std::size_t index) {
             if (facesOnly) {
                 flags_[index] = 1;
@@ -270,7 +271,7 @@ public:
     // Limit the completed state before it is used by either the next
     // predictor or a diagnostic. Initialization never silently rescales data.
     void finish(auto &elements, auto &scratch, int cells, auto const &params, bool initial,
-        fo_ccz4::Box box = {}) {
+        fo_ccz4::Box box = {}, bool facesOnly = false) {
         if (initial) {
             stats = {};
         }
@@ -326,7 +327,7 @@ public:
                 throw std::domain_error("Inadmissible Valencia state");
             }
             if (detect) {
-                detectJumps(elements, scratch, cells, cell, pressure, params.shockThreshold, box, eos.hybrid);
+                detectJumps(elements, scratch, cells, cell, pressure, params.shockThreshold, box, facesOnly || eos.hybrid);
             }
         }
     }

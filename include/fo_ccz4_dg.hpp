@@ -60,8 +60,12 @@ struct Vacuum {
 // D counts spatially varying coordinates, while all
 // tensors retain three components per index. N is the number of nodes per axis.
 // N=1 gives a cell-centered finite-volume Euler step.
+template <int D, int N, class System>
+class ElementSolver;
+
 template <int D, int N, class System = Vacuum>
 class Dg {
+    friend class ElementSolver<D, N, System>;
     static_assert(D >= 1 && D <= 3 && N >= 1 && N <= 4);
     using State = typename System::State;
     using Parameters = typename System::Parameters;
@@ -277,9 +281,8 @@ class Dg {
             -1, none, nullptr, [](int, State const &) {});
     }
 
-    Predictor predict(std::size_t cell, double dt, Element *&spare, bool limited, auto &source,
+    Predictor predict(std::size_t cell, Element const &u, double dt, Element *&spare, bool limited, auto &source,
         Element const *balance) {
-        auto const &u = elements_[cell];
         Predictor q;
         for (int t = 0; t < N; ++t) {
             q[t] = &scratch_[t];
@@ -570,6 +573,50 @@ public:
     }
 
 private:
+    // Shared by the uniform sweep and the adaptive element driver.
+    Predictor volume(std::size_t cell, Element &u, double dt, bool limited, auto &source,
+        Element *balance, auto const &rebalance) {
+        auto *spare = &scratch_[N];
+        if (balance) rebalance(limited);
+        auto q = predict(cell, u, dt, spare, limited, source, balance);
+        if constexpr (differentiateFlux) {
+            if (!q[0] && parameters_.limiter) {
+                // Retry this element with first-order HLL subcells.
+                // Freeze its original trace in time, before updating u.
+                // Both sides of each face still use a single paired flux.
+                ++limiter_.stats.predictorFallbacks;
+                if (balance && !limited) rebalance(true);
+                limited = true;
+                spare = &scratch_[N];
+                scratch_[0] = u;
+                q.fill(&scratch_[0]);
+            }
+            if (!q[0]) {
+                throw std::domain_error("Inadmissible Valencia predictor, reduce the timestep");
+            }
+            if (limited) {
+                ++limiter_.stats.limitedCells;
+            }
+        }
+        auto const mode = limited ? Volume::subcells : Volume::dg;
+        bool const constant = q.front() == q.back();
+        for (int t = 0; t < (constant ? 1 : N); ++t) {
+            double const scale = constant ? dt : 0.5 * dt * Time::weights[t];
+            rates(cell, *q[t], *spare, mode, constant ? -1 : t, source, balance,
+                [&](int p, State const &r) {
+                    for (std::size_t f = 0; f < r.size(); ++f) {
+                        u[p][f] += scale * r[f];
+                    }
+                });
+        }
+        return q;
+    }
+
+    explicit Dg(Parameters const &parameters, std::nullptr_t)
+      : cells_(1), parameters_(parameters), inverseWidth_(1), scratch_(N + 1) {
+        if constexpr (differentiateFlux) fluxes_.resize(points);
+    }
+
     void advance(double dt, auto &source, auto &&equilibrium) {
         requireState();
         if (!(dt > 0 && std::isfinite(dt))) {
@@ -584,50 +631,12 @@ private:
         }
         ready_ = false;
         for (std::size_t cell = 0; cell < elements_.size(); ++cell) {
-            auto &u = elements_[cell];
-            auto *spare = &scratch_[N];
             bool limited = false;
-            if constexpr (differentiateFlux) {
-                limited = limiter_.limited(cell);
-            }
-            if constexpr (balanced) {
-                equilibriumRates(cell, limited, equilibrium, *balance);
-            }
-            auto q = predict(cell, dt, spare, limited, source, balance.get());
-            if constexpr (differentiateFlux) {
-                if (!q[0] && parameters_.limiter) {
-                    // Retry this element with first-order HLL subcells.
-                    // Freeze its original trace in time, before updating u.
-                    // Both sides of each face still use a single paired flux.
-                    ++limiter_.stats.predictorFallbacks;
-                    if constexpr (balanced) {
-                        if (!limited) {
-                            equilibriumRates(cell, true, equilibrium, *balance);
-                        }
-                    }
-                    limited = true;
-                    spare = &scratch_[N];
-                    scratch_[0] = u;
-                    q.fill(&scratch_[0]);
-                }
-                if (!q[0]) {
-                    throw std::domain_error("Inadmissible Valencia predictor, reduce the timestep");
-                }
-                if (limited) {
-                    ++limiter_.stats.limitedCells;
-                }
-            }
-            auto const mode = limited ? Volume::subcells : Volume::dg;
-            bool const constant = q.front() == q.back();
-            for (int t = 0; t < (constant ? 1 : N); ++t) {
-                double const scale = constant ? dt : 0.5 * dt * Time::weights[t];
-                rates(cell, *q[t], *spare, mode, constant ? -1 : t, source, balance.get(),
-                    [&](int p, State const &r) {
-                        for (std::size_t f = 0; f < r.size(); ++f) {
-                            u[p][f] += scale * r[f];
-                        }
-                    });
-            }
+            if constexpr (differentiateFlux) limited = limiter_.limited(cell);
+            auto rebalance = [&](bool flag) {
+                if constexpr (balanced) equilibriumRates(cell, flag, equilibrium, *balance);
+            };
+            auto const q = volume(cell, elements_[cell], dt, limited, source, balance.get(), rebalance);
             faces(cell, q, dt);
         }
         for (auto &u : elements_) {
@@ -639,6 +648,43 @@ private:
             limiter_.finish(elements_, scratch_, cells_, parameters_, false, box_);
         }
         ready_ = true;
+    }
+};
+
+// One reusable local space-time solver, without a uniform mesh or face
+// buffers. Returned predictor slices remain valid until the next solve.
+template <int D, int N, class System>
+class ElementSolver {
+    using Solver = Dg<D, N, System>;
+    using Element = typename Solver::Element;
+    Solver solver_;
+    std::unique_ptr<Element> balance_;
+
+public:
+    explicit ElementSolver(typename System::Parameters const &params) : solver_(params, nullptr) {}
+
+    auto advance(Element &u, double inverseWidth, double dt, bool limited, Element const *reference) {
+        solver_.inverseWidth_ = inverseWidth;
+        std::nullptr_t none{};
+        if (reference && !balance_) balance_ = std::make_unique_for_overwrite<Element>();
+        auto rebalance = [&](bool flag) {
+            auto const mode = flag ? Solver::Volume::subcells : Solver::Volume::dg;
+            solver_.rates(0, *reference, *balance_, mode, -1, none, nullptr,
+                [&](int p, auto const &r) {
+                    if constexpr (!Solver::differentiateFlux) (*balance_)[p] = r;
+                });
+        };
+        return solver_.volume(0, u, dt, limited, none, reference ? balance_.get() : nullptr, rebalance);
+    }
+
+    auto const &statistics() const requires (Solver::differentiateFlux) {
+        return solver_.limiter_.stats;
+    }
+
+    template <int vectorStart>
+    auto gradient(Element const &u, int p, double inverseWidth, double &divergence) {
+        solver_.inverseWidth_ = inverseWidth;
+        return solver_.template derivative<0, vectorStart>(u, p, &divergence);
     }
 };
 

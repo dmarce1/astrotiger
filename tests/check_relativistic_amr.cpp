@@ -14,6 +14,8 @@
 #include "grmhd_wave.hpp"
 #include "relativistic_star_amr.hpp"
 
+void checkRelativisticDg();
+
 namespace {
 
 using namespace amr::relativistic;
@@ -285,13 +287,17 @@ int run(po::variables_map &vm) {
     int status = 0;
     try {
         require(int(dist::sites()) == vm["sites"].as<int>(), "wrong locality count");
-        if (dist::sites() == 1) {
-            convergence();
-            stars();
+        if (vm.count("dg")) {
+            checkRelativisticDg();
+        } else {
+            if (dist::sites() == 1) {
+                convergence();
+                stars();
+            }
+            rejection();
+            owners<valencia::Coupled>([](auto x) { return pulse(x); });
+            owners<grmhd::Coupled>([](auto x) { return alfven(x); });
         }
-        rejection();
-        owners<valencia::Coupled>([](auto x) { return pulse(x); });
-        owners<grmhd::Coupled>([](auto x) { return alfven(x); });
     } catch (std::exception const &e) {
         std::fprintf(stderr, "Relativistic AMR test failed: %s\n", e.what());
         status = 1;
@@ -305,7 +311,7 @@ int run(po::variables_map &vm) {
 
 int main(int argc, char **argv) {
     po::options_description options("Relativistic AMR checks");
-    options.add_options()("sites", po::value<int>()->default_value(1), "Required locality count");
+    options.add_options()("dg", "Run ADER-DG checks")("sites", po::value<int>()->default_value(1), "Required locality count");
     hpx::init_params params;
     params.cfg = {"hpx.run_hpx_main!=1", "hpx.stacks.small_size=1048576"};
     params.desc_cmdline = options;
