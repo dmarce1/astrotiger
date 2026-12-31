@@ -10,6 +10,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.supernova.artis import export
+from tools.supernova.transport import C
 
 
 def reference(directory):
@@ -109,6 +110,19 @@ class Artis(unittest.TestCase):
         with self.assertWarnsRegex(UserWarning, "trace free neutrons"):
             export(self.directory, [0., 1.e9], [np.float32(1.)], [dict(n=1.e-12, h1=1.-1.e-12)])
         self.assertEqual(next(self.read())[2][1], 1.)
+
+    def test_velocity_round_trip(self):
+        speed = math.nextafter(C, 0.)
+        self.assertEqual((speed / 1.e5) * 1.e5, C)
+        with self.assertRaisesRegex(ValueError, "velocity boundaries"):
+            export(self.directory, [0., speed], [1.], [{"ni56": 1.}])
+        self.assertFalse(self.directory.exists())
+
+        valid = math.nextafter(speed, 0.)
+        export(self.directory, [0., valid], [1.], [{"ni56": 1.}])
+        (mass, row, _), = self.read()
+        self.assertEqual(row["vel_r_max_kmps"] * 1.e5, valid)
+        self.assertAlmostEqual(mass, 1.)
 
     def test_thin_shell_mass(self):
         inner = 1.e9
