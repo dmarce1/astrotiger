@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check the coupled cosmology start, AMR gas + DM steps and restart across locality counts."""
 
+import sys
 import argparse
 import csv
 from itertools import product
@@ -12,13 +13,16 @@ import tempfile
 
 from check_hpx_patches import check_poisson, diagnostics, run, traffic
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools import physical_constants as pc
+
 
 BASE = "cosmology_3d_gravity_dm"
 N = 8
 LENGTH = 100 * 0.02  # Physical Mpc at the initial epoch, held fixed by this solver.
 OMEGA_B, OMEGA_C = 0.049389, 0.26503
 # H0 / c in inverse Mpc and G=1. The input box is comoving.
-CRITICAL_MASS = 3 * (0.6732e7 / 2.99792458e10)**2 * 100**3 / (8 * math.pi)
+CRITICAL_MASS = 3 * (0.6732 * pc.REDUCED_HUBBLE_PER_MPC)**2 * 100**3 / (8 * math.pi)
 
 
 def close(label, actual, expected):

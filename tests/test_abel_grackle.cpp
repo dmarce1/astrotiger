@@ -10,6 +10,7 @@
 
 #include <grackle.h>
 
+#include "physical_constants.hpp"
 #include "abel_modern.hpp"
 
 namespace {
@@ -18,8 +19,8 @@ namespace modern = abel::modern;
 constexpr double hydrogenFraction = 0.76;
 constexpr double deuteriumRatio = 2.5e-5;    // D nuclei per H nucleus
 constexpr double gammaGas = 5. / 3.;
-constexpr double boltzmann = 1.380649e-16;
-constexpr double year = 31557600.;
+constexpr double boltzmann = PhysicalConstants::boltzmann<double>();
+constexpr double year = PhysicalConstants::julianYear<double>();
 constexpr int steps = 128;
 
 enum class Signal { formH2, formHD, coolHD, recombine };
@@ -76,7 +77,7 @@ struct Grackle {
         require(gr_check_consistency(), "gr_check_consistency");
         units.comoving_coordinates = 0;
         units.a_units = units.a_value = 1.;      // z = 0
-        units.density_units = 1.67262171e-24;    // Grackle's mh in grams
+        units.density_units = PhysicalConstants::protonMass<double>();    // Density unit for the Grackle comparison.
         units.length_units = 1.e5 * timeUnit;
         units.time_units = timeUnit;
         set_velocity_units(&units);

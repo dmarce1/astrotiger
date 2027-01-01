@@ -12,6 +12,7 @@
 
 #include <mathlib/physics/periodic_table.hpp>
 
+#include "physical_constants.hpp"
 #include "chemistry.hpp"
 
 namespace chemistry {
@@ -61,12 +62,11 @@ namespace {
         if (atom.A == 0) {
             return PeriodicTable::find(atom.Z)->atomicMass;
         }
-        // https://physics.nist.gov/cgi-bin/Compositions/stand_alone.pl?ele=H
         if (atom.Z == 1 && atom.A == 1) {
-            return 1.00782503223;
+            return PhysicalConstants::hydrogenRelativeMass<double>();
         }
         if (atom == D) {
-            return 2.01410177812;
+            return PhysicalConstants::deuteriumRelativeMass<double>();
         }
         return atom.A;
     }
@@ -281,10 +281,16 @@ void Composition::useMassNumbers() {
     for (std::size_t s = 0; s < size(); ++s) {
         auto const parts = (*this)[s];
         auto const id = parts.size() == 1 ? parts[0].particle.nuclide() : std::nullopt;
-        if (!id || !id->A || parts[0].massFraction != 1)
+        if (!id || !id->A || parts[0].massFraction != 1) {
             throw std::invalid_argument("Mass-number weights require pure isotope slots");
-        double const y = 1. / id->A;
-        weights_[s] = {y, 0, y, y * id->Z};
+        }
+    }
+    // Every slot now corresponds to exactly one component. No validation
+    // can fail after the first weight is changed.
+    for (std::size_t s = 0; s < size(); ++s) {
+        auto const& particle = components_[s].particle;
+        double const y = 1. / particle.A_;
+        weights_[s] = {y, 0, y, y * particle.Z_};
     }
 }
 

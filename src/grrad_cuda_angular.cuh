@@ -6,6 +6,7 @@
 #include <cuda_runtime.h>
 #include <math_constants.h>
 
+#include "physical_constants.hpp"
 #include "grrad_cuda_kinetics.hpp"
 
 // Collision quadrature is the union of the lab and comoving spheres.
@@ -229,7 +230,7 @@ __global__ void invert(Model p, Zone *zones) {
 
 // Energy integral only. Match planck.cpp on narrow intervals and in the
 // Wien tail, where subtracting rounded cumulative fractions loses mass.
-constexpr double pi = 3.14159265358979323846;
+constexpr double pi = PhysicalConstants::pi<double>();
 constexpr double normalization = 15 / ((pi * pi) * (pi * pi));
 
 __device__ double narrow(Table const &table, double lo, double width) {

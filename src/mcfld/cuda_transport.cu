@@ -12,6 +12,7 @@
 #include <cuda_runtime.h>
 #include <math_constants.h>
 
+#include "physical_constants.hpp"
 #include "../cuda_common.cuh"
 #include "mcfld/cuda_transport.hpp"
 
@@ -27,7 +28,7 @@ bool cudaTransportAvailable() {
 namespace cuda_detail {
     namespace {
 
-        constexpr double pi = 3.141592653589793238462643383279502884;
+        constexpr double pi = PhysicalConstants::pi<double>();
         constexpr unsigned eventLimit = 1000000;
 
         struct Control {

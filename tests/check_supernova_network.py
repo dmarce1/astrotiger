@@ -13,6 +13,20 @@ from tools.supernova.network import network, postprocess, replace_carbon
 
 
 class ReplayChecks(unittest.TestCase):
+    def test_tolerance_precision(self):
+        cold = [(0., 1.e6, 1.e6), (1., 1.e6, 1.e6)]
+        fuel = {"c12": .5, "o16": .5}
+        # float32 rounds the lower limit down, float16 rounds the upper limit up.
+        lower, upper = np.float32(1.e-11), np.float16(1.e-4)
+        for tol in (np.float16(0.), lower, upper):
+            with self.subTest(invalid=tol), self.assertRaisesRegex(ValueError, "rtol"):
+                postprocess(cold, fuel, rtol=tol, freeze_cold=True)
+        for tol in (1.e-11, 1.e-4, np.nextafter(lower, np.float32(1.)),
+                    np.nextafter(upper, np.float16(0.))):
+            with self.subTest(valid=tol):
+                result = postprocess(cold, fuel, rtol=tol, freeze_cold=True)
+                self.assertEqual(result["c12"], .5)
+
     def test_published_fluxes(self):
         # https://pynucastro.github.io/pynucastro/alternate-rates.html
         # "Pure ReacLib" example, printed to eight significant digits.

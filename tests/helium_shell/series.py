@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Seeded controls. Save exact commands, raw histories and pair decisions."""
+import sys
 import argparse
 import csv
 import hashlib
@@ -7,6 +8,9 @@ import json
 import math
 from pathlib import Path
 import subprocess
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools import physical_constants as pc
 
 
 def profile(path):
@@ -27,7 +31,7 @@ def profile(path):
     if not first or any(row[4] != 0 for row in rows[first:]):
         raise ValueError("Expected a single He shell over 50/50 C/O")
     base, mass = rows[first][:2]
-    g = 6.67430e-8 * mass * 1.98847e33 / base ** 2
+    g = pc.GRAVITATIONAL_CONSTANT * mass * pc.SOLAR_MASS / base ** 2
     return dict(base=base, height=rows[0][0] - base, gravity=g, helium=rows[first-1][4],
                 rho=rows[first-1][2], temperature=rows[first-1][3]), dict(
                     rho=rows[-1][2], temperature=rows[-1][3])

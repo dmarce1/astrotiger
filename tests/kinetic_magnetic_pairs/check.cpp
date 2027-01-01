@@ -8,13 +8,14 @@
 #include <utility>
 #include <vector>
 
+#include "physical_constants.hpp"
 #include "kinetic_magnetic_pairs_slab.hpp"
 
 namespace {
 
 using namespace radiation::magnetic;
 constexpr auto par = Mode::parallel, perp = Mode::perpendicular;
-constexpr double bohr = 5.29177210544e-9;
+constexpr double bohr = PhysicalConstants::bohrRadius<double>();
 
 void check(bool condition, char const *message) {
     if (!condition) {

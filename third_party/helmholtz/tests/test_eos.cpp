@@ -12,6 +12,8 @@
 
 #include <helmholtz/eos.hpp>
 
+#include "physical_constants.hpp"
+
 namespace {
 
 void require(bool condition, std::string const &message) {
@@ -54,15 +56,15 @@ int main(int argc, char **argv) {
         require(r.total.pressure.value == loaded.evaluate(sample).total.pressure.value,
                 "embedded matches loaded table");
         require(r.total.pressure.value > 0.0 && r.total.energy.value > 0.0, "positive totals");
-        require(r.response.sound_speed > 0.0 && r.response.sound_speed < 2.99792458e10, "causal sound speed");
+        require(r.response.sound_speed > 0.0 && r.response.sound_speed < PhysicalConstants::speedOfLight<double>(), "causal sound speed");
         require(std::abs(r.consistency.entropy_energy) < 2.0e-13 &&
                     std::abs(r.consistency.pressure_energy) < 2.0e-13 &&
                     std::abs(r.consistency.entropy_pressure) < 2.0e-13,
                 "Maxwell relations");
         auto const ideal = eos.evaluate(sample, {.coulomb_corrections = false});
-        constexpr double k = 1.380650424e-16;
-        constexpr double na = 6.0221417930e23;
-        constexpr double arad = 4.0 * 5.6704e-5 / 2.99792458e10;
+        constexpr double k = PhysicalConstants::boltzmann<double>();
+        constexpr double na = PhysicalConstants::avogadro<double>();
+        constexpr double arad = PhysicalConstants::radiationConstant<double>();
         near(ideal.ions.pressure.value, sample.density / mean.abar * na * k * sample.temperature, 5.0e-15,
              "ideal ion pressure");
         near(ideal.ions.energy.value, 1.5 * na * k * sample.temperature / mean.abar, 5.0e-15,

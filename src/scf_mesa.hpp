@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "physical_constants.hpp"
 #include "scf.hpp"
 #include "scf_cells.hpp"
 #include "scf_particle.hpp"
@@ -219,7 +220,7 @@ class MesaProfile {
                     throw std::invalid_argument(
                         "expected positive density and pressure and nonnegative radius");
                 if (star.mesaRotation) {
-                    spin.radius = z.radius * (scales.cm ? 1. : 6.957e10);
+                    spin.radius = z.radius * (scales.cm ? 1. : PhysicalConstants::solarRadius<double>());
                     spin.rho = z.rho;
                     spin.mass = zoneMass;
                     scales.masses = mass.position >= 0;
@@ -282,7 +283,7 @@ public:
         };
         double const surface = table.front().radius;
         if (thermal)
-            thermal->radiusCm = surface * (scales.cm ? 1. : 6.957e10);
+            thermal->radiusCm = surface * (scales.cm ? 1. : PhysicalConstants::solarRadius<double>());
         if (!(surface > 0))
             fail("invalid surface radius");
         for (auto& z : table)
@@ -332,7 +333,7 @@ public:
                 // Named MESA radii are solar unless marked _cm. Older
                 // OctoTiger exports store log10 of the radius in cm.
                 auto const fit = detail::fitParticle(
-                    scales.mass * 1.98847e33, surface * (scales.cm ? 1. : 6.957e10), r, b.h, b.rho,
+                    scales.mass * PhysicalConstants::solarMass<double>(), surface * (scales.cm ? 1. : PhysicalConstants::solarRadius<double>()), r, b.h, b.rho,
                     hc, [&](double h) { return density(h); }, seedCore);
                 hUnit = fit.h;
                 particleFraction = fit.mass;
@@ -342,7 +343,7 @@ public:
         if (thermal && star.mesaRotation)
             scales.mass = scales.spin.front().mass;
         if (star.mesaRotation)
-            rotation.build(scales.spin, scales.mass * 1.98847e33, scales.spin.front().radius,
+            rotation.build(scales.spin, scales.mass * PhysicalConstants::solarMass<double>(), scales.spin.front().radius,
                 particleFraction, scales.j >= 0, scales.omega < 0, scales.inertia >= 0,
                 scales.weight >= 0, scales.masses);
         if (!(rhoUnit > 0 && std::isfinite(rhoUnit)))

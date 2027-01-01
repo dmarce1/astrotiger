@@ -1,3 +1,5 @@
+#include "physical_constants.hpp"
+
 // Included in test_saha.cpp to share the mixture and EOS fixtures.
 TEST(HelmholtzSahaOxygen, MassActionChargeAndParticleCount) {
     // 4 H, 1 C and 2 O. K_n from the NASA Glenn CO and OH records and
@@ -22,12 +24,12 @@ TEST(HelmholtzSahaOxygen, MassActionChargeAndParticleCount) {
         ASSERT_GT(freeO, 0);
         double const offset = s.eta - ref.rho / 0.1;
         auto const ion = [&](double ratio, double threshold) {
-            double const r = ratio * std::exp(-offset - 1.602e-12 * threshold / (1.380658e-16 * ref.t));
+            double const r = ratio * std::exp(-offset - PhysicalConstants::electronVolt<double>() * threshold / (PhysicalConstants::boltzmann<double>() * ref.t));
             return r / (1 + r);
         };
         // Higher ionization stages are negligible at these state points.
         double const p = ion(0.5, 13.59844), ci = ion(6. / 9, 11.2603), oi = ion(4. / 9, 13.61806);
-        double const n = ref.rho * 6.02214076e23 / 48;
+        double const n = ref.rho * PhysicalConstants::avogadro<double>() / 48;
         double const nh = n * freeH * (1 - p), nc = n * freeC * (1 - ci), o = freeO * (1 - oi);
         EXPECT_NEAR(nc * o / (co * ref.co), 1, 5.e-4);
         EXPECT_NEAR(nh * o / (oh * ref.oh), 1, 5.e-4);
@@ -62,7 +64,7 @@ TEST(HelmholtzSahaOxygen, ColdCompetitionAndHydrogenFreeCO) {
     EXPECT_NEAR(s.molecularWeight, 28., 1.e-12);
     // CO ground state energy is zero. Translation plus internal excitation
     // from the JANAF C-093 enthalpy increment at 1000 K, minus RT.
-    EXPECT_NEAR(s.energy.value / (8.31446e7 * 1000 / 28), (21690 + 8671) / 8314.46 - 1, 0.002);
+    EXPECT_NEAR(s.energy.value / (PhysicalConstants::gasConstant<double>() * 1000 / 28), (21690 + 8671) / (1.e-4 * PhysicalConstants::gasConstant<double>()) - 1, 0.002);
     checkMolecularResponse(co);
 }
 
@@ -191,7 +193,7 @@ TEST(HelmholtzSahaOxygen, DeuteratedMassAction) {
              {6000., 1.6175730e20, 3.1032743e40, 5.5709499e40}}) {
         SCOPED_TRACE(ref.t);
         double const n = std::sqrt(ref.hdo);
-        double const rho = 19 * n / 6.02214076e23;
+        double const rho = 19 * n / PhysicalConstants::avogadro<double>();
         SahaState s{};
         ASSERT_TRUE(evaluateSaha(eos.tableView(), h, rho, ref.t, s));
         double const common = s.hdFraction + s.hdoFraction;
@@ -203,7 +205,7 @@ TEST(HelmholtzSahaOxygen, DeuteratedMassAction) {
         ASSERT_GT(freeD, 0.);
         ASSERT_GT(freeO, 0.);
         double const eta = s.eta - rho / 0.1;
-        double const beta = 1.602e-12 / (1.380658e-16 * ref.t);
+        double const beta = PhysicalConstants::electronVolt<double>() / (PhysicalConstants::boltzmann<double>() * ref.t);
         double const x = 1 / (1 + 0.5 * std::exp(-eta - 13.59844 * beta));
         double const o = freeO / (1 + (4. / 9) * std::exp(-eta - 13.61806 * beta));
         double const nd = n * freeD * x, nh = n * freeH * x;
@@ -383,9 +385,9 @@ TEST(HelmholtzSahaOxygen, MolecularIonChargeAndMassAction) {
     auto h = mixture({{4. / 48, 1, 1}, {12. / 48, 12, 6}, {32. / 48, 16, 8}});
     h.sahaH2 = h.sahaDeuterium = h.sahaOxygenMolecules = h.sahaOxygenIons = true;
     helmholtz::Eos const eos;
-    for (auto const& ref : {Point{1000., 1.e-12, 4.6007702e-71, 2.2456969e-66, 5.8118784e-64, 5.212234e-12},
-             {3000., 1.e-6, 5.5506666e-24, 1.2868762e-22, 1.5595025e-21, 4.1394673e12},
-             {6000., 1.e-4, 3.3500468e-12, 1.2111984e-11, 7.0569770e-11, 2.6580343e18}}) {
+    for (auto const& ref : {Point{1000., 1.e-12, 4.5958955214e-71, 2.2434866991e-66, 5.8063338908e-64, 5.212234e-12},
+             {3000., 1.e-6, 5.5487055314e-24, 1.2864538829e-22, 1.5590064225e-21, 4.1394673e12},
+             {6000., 1.e-4, 3.3494549565e-12, 1.2109996428e-11, 7.0558544990e-11, 2.6580343e18}}) {
         SCOPED_TRACE(ref.t);
         SahaState s{};
         ASSERT_TRUE(evaluateSaha(eos.tableView(), h, ref.rho, ref.t, s));
@@ -403,9 +405,9 @@ TEST(HelmholtzSahaOxygen, MolecularIonChargeAndMassAction) {
         EXPECT_GT(freeH, 0.);
         EXPECT_GE(freeO, -1.e-14);
         EXPECT_LE(co, 1. + 1.e-14);
-        double const beta = 1.602e-12 / (1.380658e-16 * ref.t);
+        double const beta = PhysicalConstants::electronVolt<double>() / (PhysicalConstants::boltzmann<double>() * ref.t);
         double const protons = freeH / (1 + 2 * std::exp(13.59844 * beta + eta));
-        double const n = ref.rho * 6.02214076e23 / 48;
+        double const n = ref.rho * PhysicalConstants::avogadro<double>() / 48;
         EXPECT_NEAR(n * protons * s.h2oFraction / (s.h3oPlusFraction * ref.proton), 1., 3.e-4);
         double const loss = 2 * s.h2Fraction + co + oh + 2 * water + 3 * hydronium;
         EXPECT_NEAR(h.abar / s.molecularWeight, 1 + s.freeCharge - loss / 7, 2.e-15);
@@ -417,7 +419,7 @@ TEST(HelmholtzSahaOxygen, MolecularIonChargeAndMassAction) {
         double const atomic = (protons + hydronium) * 13.59844 + c * 11.2603 + o * 13.61806;
         double const molecular = 2 * (s.coPlusFraction * 14.014 + s.ohPlusFraction * 13.017 +
             s.h2oPlusFraction * 12.6174131);
-        double const energy = (atomic * 1.602e-12 + molecular * 1.602176634e-12) * 6.0221367e23 / 48;
+        double const energy = (atomic * PhysicalConstants::electronVolt<double>() + molecular * PhysicalConstants::electronVolt<double>()) * PhysicalConstants::avogadro<double>() / 48;
         EXPECT_NEAR(s.ionizationEnergy / energy, 1., 1.e-6);
     }
 }
@@ -544,7 +546,7 @@ TEST(HelmholtzSahaOxygen, HeavyIonMassActionAndCharge) {
         EXPECT_NEAR(c / (a * r * r * ref.hd2o), 1., 2.e-5);
         EXPECT_NEAR(d / (a * r * r * r * ref.d3o), 1., 2.e-5);
         double const eta = s.eta - ref.rho / 0.1;
-        double const beta = 1.602e-12 / (1.380658e-16 * ref.t);
+        double const beta = PhysicalConstants::electronVolt<double>() / (PhysicalConstants::boltzmann<double>() * ref.t);
         double const hydrogen = (freeH + freeD) / (1 + 2 * std::exp(13.59844 * beta + eta));
         double const oxygen = freeO / (1 + 2.25 * std::exp(std::min(25., 13.61806 * beta + eta)));
         double const ions = s.ohPlusFraction + s.odPlusFraction + s.h2oPlusFraction + s.hdoPlusFraction +
@@ -618,9 +620,9 @@ void checkFormylAssociationAndCharge(bool isoformyl) {
         double const p = 1 - 2 * s.h2Fraction - s.hdFraction - s.ohFraction - 2 * s.h2oFraction - f;
         double const d = 1 - 2 * s.d2Fraction - s.hdFraction - g;
         double const offset = s.eta - ref.rho / 0.1;
-        double const beta = 1.602e-12 / (1.380658e-16 * ref.t);
+        double const beta = PhysicalConstants::electronVolt<double>() / (PhysicalConstants::boltzmann<double>() * ref.t);
         double const ion = 1 / (1 + 2 * std::exp(offset + 13.59844 * beta));
-        double const co = s.coFraction * ref.rho * 6.02214076e23 / 31;
+        double const co = s.coFraction * ref.rho * PhysicalConstants::avogadro<double>() / 31;
         EXPECT_NEAR(co * p * ion / (s.hcoPlusFraction * ref.kh), 1., 4.e-5);
         EXPECT_NEAR(co * d * ion / (s.dcoPlusFraction * ref.kd), 1., 4.e-5);
         // Only the first C and O ionization stages matter here.
@@ -628,7 +630,7 @@ void checkFormylAssociationAndCharge(bool isoformyl) {
         double const oi = o / (1 + 2.25 * std::exp(std::min(25., offset + 13.61806 * beta)));
         EXPECT_NEAR(((p + d) * ion + ci + oi + f + g) / (4 * s.freeCharge), 1., 2.e-6);
         double const atomic = ((p + d) * ion + f + g) * 13.59844 + ci * 11.2603 + oi * 13.61806;
-        EXPECT_NEAR(s.ionizationEnergy / (atomic * 1.602e-12 * 6.0221367e23 / 31), 1., 2.e-6);
+        EXPECT_NEAR(s.ionizationEnergy / (atomic * PhysicalConstants::electronVolt<double>() * PhysicalConstants::avogadro<double>() / 31), 1., 2.e-6);
         double const loss = s.h2Fraction + s.hdFraction + s.d2Fraction + s.coFraction + s.ohFraction +
             2 * (s.h2oFraction + f + g);
         EXPECT_NEAR(h.abar / s.molecularWeight, 1 + s.freeCharge - loss / 4, 2.e-15);
@@ -662,9 +664,10 @@ TEST(HelmholtzSahaOxygen, IsoformylRatios) {
     for (bool others : {false, true}) {
         h.sahaDeuteratedOxygen = h.sahaOxygenIons = h.sahaDeuteratedOxygenIons = others;
         for (double rho : {1.e-10, 1.e-4}) {
-            for (auto const& r : {Ratio{2000, 0.0006011800546650, 0.0005580305362894},
-                     {4000, 0.08583147374829, 0.07859288532877}, {6000, 0.4495414788594, 0.4097883794070},
-                     {8250, 1.101993231444, 1.003010154700}}) {
+            for (auto const& r : {Ratio{2000, 6.0117851684333e-04, 5.5802920250165e-04},
+                     {4000, 8.5831356420783e-02, 7.8592785028288e-02},
+                     {6000, 4.4954107743483e-01, 4.0978803546369e-01},
+                     {8250, 1.1019927687244e+00, 1.0030097451265e+00}}) {
                 SCOPED_TRACE(r.t);
                 ASSERT_TRUE(evaluateSaha(eos.tableView(), h, rho, r.t, s));
                 ASSERT_GT(s.hcoPlusFraction, 0.);

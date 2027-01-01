@@ -1,3 +1,5 @@
+#include "physical_constants.hpp"
+
 // Equal numbers of H, D and C. Reference dissociation constants in
 // cm^-6 from explicit oscillator sums (one Boltzmann term per level),
 // the bounded rotor integral and the three-body translational ratio.
@@ -12,15 +14,15 @@ TEST(HelmholtzSahaCarbon, MethyleneMassAction) {
         double t, hh, hd, dd, hhPlus, hdPlus, ddPlus;
     };
     constexpr Point samples[] = {
-        {3000, 1.19777059538e+35, 5.71045018026e+34, 1.08899336462e+35,
-            3.22202242852e+33, 1.54596757171e+33, 2.96710601698e+33},
-        {5000, 1.63439182245e+40, 8.03167077409e+39, 1.57875482080e+40,
-            1.53093417231e+39, 7.54013586167e+38, 1.48546778703e+39},
-        {7000, 2.18824793326e+42, 1.08449453791e+42, 2.14989525473e+42,
-            3.46843703519e+41, 1.72086884658e+41, 3.41525522279e+41}};
+        {3000, 1.1977699111536e+35, 5.7104434489949e+34, 1.0889914192974e+35,
+            3.2220253048802e+33, 1.5459681420131e+33, 2.9671055571819e+33},
+        {5000, 1.6343959378674e+40, 8.0316891925676e+39, 1.5787580863831e+40,
+            1.5309398093016e+39, 7.5401621589435e+38, 1.4854726789930e+39},
+        {7000, 2.1882566367662e+42, 1.0844987266905e+42, 2.1499033113528e+42,
+            3.4684539886893e+41, 1.7208770861064e+41, 3.4152712337785e+41}};
     for (auto const& r : samples) {
         SCOPED_TRACE(r.t);
-        constexpr double rho = 1.e-5, avo = 6.0221367e23;
+        constexpr double rho = 1.e-5, avo = PhysicalConstants::avogadro<double>();
         ASSERT_TRUE(evaluateSaha(eos.tableView(), h, rho, r.t, s));
         double const ch = s.chFraction + s.chPlusFraction, cd = s.cdFraction + s.cdPlusFraction;
         double const hh = s.ch2Fraction + s.ch2PlusFraction, hd = s.chdFraction + s.chdPlusFraction;
@@ -30,7 +32,7 @@ TEST(HelmholtzSahaCarbon, MethyleneMassAction) {
         double const nc = 1 - ch - cd - hh - hd - dd;
         ASSERT_GT(std::min({nh, nd, nc}), 0.);
         double const offset = s.eta - rho / 0.1;
-        double const beta = 1.602e-12 / (1.380658e-16 * r.t);
+        double const beta = PhysicalConstants::electronVolt<double>() / (PhysicalConstants::boltzmann<double>() * r.t);
         double const ion = 1 / (1 + 2 * std::exp(offset + 13.59844 * beta));
         double const ci = nc / (1 + 1.5 * std::exp(std::min(200. / 6, offset + 11.2603 * beta)));
         double const n = rho * avo / 15 * (1 - ion), H = n * nh, D = n * nd;
@@ -47,7 +49,7 @@ TEST(HelmholtzSahaCarbon, MethyleneMassAction) {
         double const charged = ci + s.chPlusFraction + s.cdPlusFraction +
             s.ch2PlusFraction + s.chdPlusFraction + s.cd2PlusFraction;
         EXPECT_NEAR(((nh + nd) * ion + charged) / (3 * s.freeCharge), 1., 2.e-6);
-        double const energy = ((nh + nd) * ion * 13.59844 + charged * 11.2603) * avo * 1.602e-12 / 15;
+        double const energy = ((nh + nd) * ion * 13.59844 + charged * 11.2603) * avo * PhysicalConstants::electronVolt<double>() / 15;
         EXPECT_NEAR(s.ionizationEnergy / energy, 1., 2.e-6);
         double const lost = ch + cd + 2 * (hh + hd + dd) + s.h2Fraction + s.hdFraction + s.d2Fraction;
         EXPECT_NEAR(h.abar / s.molecularWeight, 1 + s.freeCharge - lost / 3, 2.e-15);

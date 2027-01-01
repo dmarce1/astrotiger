@@ -7,6 +7,7 @@
 
 #include <helmholtz/device.hpp>
 
+#include "physical_constants.hpp"
 #include "gpu90_data.cuh"
 
 namespace nuclear::gpu90 {
@@ -259,11 +260,13 @@ HELMHOLTZ_HD inline void lightDerivatives(double temp, Rates& r) {
 // both the screening potential and the energy correction vanish.
 HELMHOLTZ_HD inline void screen(Data const& d, double temp, double rho, double ye,
     Rates& r, double* coulomb) {
-    constexpr double pi = 3.14159265358979323846;
-    constexpr double na = 6.0221408576e23, kb = 1.380649e-16, charge = 4.80320425e-10;
+    constexpr double pi = PhysicalConstants::pi<double>();
+    constexpr double na = PhysicalConstants::avogadro<double>();
+    constexpr double kb = PhysicalConstants::boltzmann<double>();
+    constexpr double chargeSquared = PhysicalConstants::elementaryChargeSquared<double>();
     double const ne = rho * na * ye;
     double const radius = std::pow(3. / (4. * pi * ne), third);
-    double const scale = charge * charge / (kb * temp * radius);
+    double const scale = chargeSquared / (kb * temp * radius);
     double mu[31], energy[31];
     mu[0] = energy[0] = 0.;
     for (int z = 1; z <= 30; ++z) {

@@ -7,22 +7,24 @@
 
 #include <helmholtz/types.hpp>
 
+#include "physical_constants.hpp"
+
 namespace helmholtz {
 namespace detail {
 
-constexpr double pi = 3.1415926535897932384;
-constexpr double h = 6.6260689633e-27;
-constexpr double qe = 4.8032042712e-10;
-constexpr double avo = 6.0221417930e23;
-constexpr double clight = 2.99792458e10;
-constexpr double kerg = 1.380650424e-16;
-constexpr double amu = 1.66053878283e-24;
-constexpr double asol = 4.0 * 5.6704e-5 / clight;
-constexpr double sioncon = (2.0 * pi * amu * kerg) / (h * h);
+constexpr double pi = PhysicalConstants::pi<double>();
+constexpr double h = PhysicalConstants::planck<double>();
+constexpr double qe = PhysicalConstants::elementaryCharge<double>();
+constexpr double avo = PhysicalConstants::avogadro<double>();
+constexpr double clight = PhysicalConstants::speedOfLight<double>();
+constexpr double kerg = PhysicalConstants::boltzmann<double>();
+constexpr double amu = PhysicalConstants::atomicMass<double>();
+constexpr double asol = PhysicalConstants::radiationConstant<double>();
+constexpr double sioncon = PhysicalConstants::helmholtzIonEntropyFactor<double>();
 constexpr double forth = 4.0 / 3.0;
-constexpr double kergavo = kerg * avo;
+constexpr double kergavo = PhysicalConstants::gasConstant<double>();
 constexpr double asoli3 = asol / 3.0;
-constexpr double light2 = clight * clight;
+constexpr double light2 = PhysicalConstants::speedOfLightSquared<double>();
 constexpr double a1 = -0.898004;
 constexpr double b1 = 0.96786;
 constexpr double c1 = 0.220703;
@@ -32,7 +34,7 @@ constexpr double a2 = 0.29561;
 constexpr double b2 = 1.9885;
 constexpr double c2 = 0.288675;
 constexpr double third = 1.0 / 3.0;
-constexpr double esqu = qe * qe;
+constexpr double esqu = PhysicalConstants::elementaryChargeSquared<double>();
 
 template <typename T> HELMHOLTZ_HD inline T minimum(T a, T b) { return b < a ? b : a; }
 template <typename T> HELMHOLTZ_HD inline T maximum(T a, T b) { return a < b ? b : a; }

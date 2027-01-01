@@ -9,13 +9,14 @@
 #include <string_view>
 #include <type_traits>
 
+#include "physical_constants.hpp"
 #include "abel_internal.hpp"
 
 namespace abel {
 namespace {
 
-    constexpr double eV = 1.602176634e-12;
-    constexpr double boltzmann = 1.380649e-16;
+    constexpr double eV = PhysicalConstants::electronVolt<double>();
+    constexpr double boltzmann = PhysicalConstants::boltzmann<double>();
 
     bool valid(double value) {
         return value >= 0. && std::isfinite(value);
@@ -201,7 +202,7 @@ Environment environment(std::span<PhotonBin const> bins, double lymanWernerFlux,
         }
         ionize(2, 54.4, hydrogenic(e / 54.4, 1.575e-18));
         if (e > 0.755) {
-            double constexpr planck = 6.62607015e-27 / 1.602176634e-12;    // eV s
+            double constexpr planck = PhysicalConstants::planckEv<double>();    // eV s
             double const a = (1. - 0.755 / e) * (planck / e);
             k[3] += flux * (7.928e5 * a * std::sqrt(a));
         }
@@ -589,8 +590,12 @@ namespace {
             (7.5e-19 * std::exp(-118348. / t) * neutral +
                 9.1e-27 * excited * std::exp(-13179. / t) * n[modernModel ? Hep : He] +
                 5.54e-17 * std::pow(t, -0.397) * std::exp(-473638. / t) * n[Hep]);
-        q.ionization =
-            ne * (2.18e-11 * k[0] * neutral + 3.94e-11 * k[2] * n[He] + 8.72e-11 * k[4] * n[Hep]) +
+        double hIonization = PhysicalConstants::hydrogenIonization<double>() * n[H];
+        if constexpr (modernModel)
+            hIonization += PhysicalConstants::deuteriumIonization<double>() * n[D];
+        q.ionization = ne * (k[0] * hIonization +
+            PhysicalConstants::heliumIonization<double>() * k[2] * n[He] +
+            PhysicalConstants::heliumPlusIonization<double>() * k[4] * n[Hep]) +
             5.01e-27 * suppression * excited * std::exp(-55338. / t) * n[Hep];
         double const cooling = modernModel ?
             8.7e-27 * root * std::pow(t / 1.e3, -0.2) / (1. + std::pow(t / 1.e6, 0.7)) :
@@ -603,7 +608,11 @@ namespace {
                     n[Hep]);
         q.bremsstrahlung = 1.43e-27 * root * (1.1 + 0.34 * std::exp(-gaunt * gaunt / 3.)) * ne *
             (ionized + n[Hep] + (modernModel ? 4. : 1.) * n[Hepp]);
-        q.compton = 5.65e-36 * z * z * z * z * (t - 2.73 * z) * ne;
+        // Keep the CMB temperature adopted by the Anninos cooling model.
+        constexpr long double cmb = 2.73L;
+        constexpr double compton = static_cast<double>(PhysicalConstants::comptonEnergyExchange() *
+            cmb * cmb * cmb * cmb);
+        q.compton = compton * z * z * z * z * (t - static_cast<double>(cmb) * z) * ne;
 
         // Abel et al. sections 3, 5 and 6.1. Use the stated 1.83 eV for reaction
         // 10 and its event rate (the displayed formation expression omits k10).
@@ -839,7 +848,7 @@ void modern::advanceThermal(Densities& n, double& internal, double gamma, double
 Network::Network(chemistry::Composition const& composition) {
     constexpr std::array<std::string_view, electron> names{
         "H", "H+", "H-", "H2", "H2+", "He", "He+", "He++"};
-    constexpr double amu = 1.66053906892e-24;    // g, CODATA 2022
+    constexpr double amu = PhysicalConstants::atomicMass<double>();    // g, CODATA 2022
     if (composition.size() != names.size()) {
         throw std::invalid_argument("Abel chemistry requires eight transported species");
     }

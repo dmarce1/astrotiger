@@ -218,6 +218,7 @@ def _replay_knot(sample):
 
 def postprocess(history, initial, rtol=1.e-7, *, freeze_cold=False):
     """Return final X by isotope from (seconds, g/cm³, K) knots and initial X."""
+    rtol = _widen(rtol)
     if not 1.e-11 <= rtol <= 1.e-4:
         raise ValueError("Require 1e-11 <= rtol <= 1e-4")
     net = network()

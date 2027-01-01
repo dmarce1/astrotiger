@@ -95,8 +95,9 @@ zone mass logR logRho logT he4 c12 o16
 * `mass` is the positive enclosed outer-face mass in solar units. Supply
   the whole star down to the innermost zone. Its inner face is zero.
   The maximum sets each physical mass, with the heavier star first.
-  The solver infers q and total mass. Adopt 1.98847e33 g per solar mass.
-* `logR` or `radius` uses 6.957e10 cm per solar radius, while `logR_cm`
+  The solver infers q and total mass using the [nominal solar mass
+  conversion](docs/physical_constants.md).
+* `logR` or `radius` uses the nominal solar radius, while `logR_cm`
   and `radius_cm` give cm. `logRho` or `rho` is in CGS and `logT`,
   `temperature` or `T` is in K. All logs are base ten. Radius and
   mass must increase outward. Density and rebuilt pressure must decrease.
@@ -117,7 +118,7 @@ zone mass logR logRho logT he4 c12 o16
 The code cube has unit side. The length unit is velocity unit times
 `burn.timeUnit`. For density, length, velocity and time units D, L, V, t,
 the mass unit is D L³, pressure and energy-density unit D V², and
-`data.gravitationalConstant` is 6.67430e-8 D t². Use this G for the
+`data.gravitationalConstant` is G_CGS × D t². Use this value for the
 isolated gravity solve. This is a library handoff. A problem driver should
 call this initializer once in place of its ordinary gas and fuel setup,
 then pass the filled mesh to the [reactive solver](NUCLEAR.md). The

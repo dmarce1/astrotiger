@@ -14,6 +14,7 @@
 
 #include <cuda_runtime.h>
 
+#include "physical_constants.hpp"
 #include "cuda_common.cuh"
 #include "cuda_euler_field.hpp"
 #include "cuda_euler_particles.cuh"
@@ -468,7 +469,7 @@ struct EulerField::Impl {
         int shift = 0;
         for (int n = width; n > 1; n /= 2) ++shift;
         double const h = length / width;
-        constexpr long double pi = 3.141592653589793238462643383279502884L;
+        constexpr long double pi = PhysicalConstants::pi();
         int power;
         double const units = double(std::frexp(4 * pi * constant * h * h, &power));
         return {width, shift, (width + tile - 1) / tile, h, length, units, power};

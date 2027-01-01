@@ -7,8 +7,11 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools import physical_constants as pc
+
 observe, pencil = sys.argv[1:]
-c = 29979245800.
+c = pc.SPEED_OF_LIGHT
 header = ("schema,frame,t_s,phase_cycles,x_cm,y_cm,z_cm,nx,ny,nz,e1x,e1y,e1z,"
           "nu_hz,dnu_hz,I_erg,Q_erg,U_erg,V_erg,normalization,escape,provenance")
 
@@ -163,7 +166,7 @@ def pilot(alpha, n):
     near(float(source["daughters_erg"]) / float(source["injected_erg"]), 10.5 / 49)
     near(b["selected_erg"], b["band_erg"], 1.e-5)
     check(int(b["rows"]) == 10*n*n, b)
-    reference = 38.5 * 8.18710578e-7
+    reference = 38.5 * pc.ELECTRON_REST_ENERGY
     # Compare piecewise-constant map to independent analytic samples within each bin.
     err = []
     a = math.radians(alpha)

@@ -1,8 +1,12 @@
 """Prepare the pinned net90 sources without writing to the dependency tree."""
 
 from pathlib import Path
+import re
 import struct
 import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools import physical_constants as pc
 
 
 def replace(text, old, new):
@@ -28,7 +32,18 @@ def module(source):
     for i, row in enumerate(records, 1):
         data(f"(data_rate({i}, j),j=1,nc)", row[3:-1])
     end = "    END MODULE nuclear90_module"
-    return replace((source / "nuclear90_module.f90").read_text(), end, "\n".join(lines + [end]))
+    constants = {
+        "pi": pc.PI, "na": pc.AVOGADRO, "kb": pc.BOLTZMANN,
+        "e_charge": pc.ELEMENTARY_CHARGE, "e2": pc.ELEMENTARY_CHARGE_SQUARED,
+        "MeV2erg": pc.MEGA_ELECTRON_VOLT, "MeVperparticle2erg": pc.MOLAR_ENERGY_PER_MEV,
+    }
+    text = (source / "nuclear90_module.f90").read_text()
+    for name, value in constants.items():
+        number = f"{value:.16e}".replace("e", "d")
+        text, count = re.subn(rf"(PARAMETER::{name}=)[^!\n]*", rf"\g<1>{number} ", text)
+        if count != 1:
+            raise ValueError(f"Unexpected net90 constant declaration: {name}")
+    return replace(text, end, "\n".join(lines + [end]))
 
 
 def solver(source):

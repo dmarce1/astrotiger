@@ -30,6 +30,34 @@ def summarize(label, result):
 
 
 class DenseReplay(unittest.TestCase):
+    def test_replay_tolerance_precision(self):
+        cold = bath(1.e6, 1.e7, 1.)
+        # Binary16 rounds the lower limit to zero and the upper limit up.
+        upper = np.float16(1.e-4)
+        for tol in (np.float16(0.), upper, math.nextafter(1.e-10, 0.),
+                    math.nextafter(1.e-4, math.inf)):
+            with self.subTest(invalid=tol), self.assertRaisesRegex(ValueError, "rtol"):
+                replay(cold, CO, rtol=tol, freeze_cold=True)
+        for tol in (1.e-10, 1.e-4, np.float16(2.**-24), np.nextafter(upper, np.float16(0.))):
+            with self.subTest(valid=tol):
+                result = replay(cold, CO, rtol=tol, freeze_cold=True)
+                self.assertEqual(result.frozen_s, 1.)
+
+    def test_neon_limit_precision(self):
+        cold = bath(1.e6, 1.e7, 1.)
+        # Compare the represented fraction, even for a normalized mixture.
+        upper = np.float32(.025)
+        for neon in (upper, np.nextafter(np.longdouble(.025), np.longdouble(1.))):
+            fuel = {"ne22": neon, "c12": 1. - float(neon)}
+            with self.subTest(invalid=neon), self.assertRaisesRegex(ValueError, "Ne22"):
+                replay(cold, fuel, freeze_cold=True)
+        for neon in (.025, np.nextafter(upper, np.float32(0.))):
+            fuel = {"ne22": neon, "c12": 1. - float(neon)}
+            with self.subTest(valid=neon):
+                result = replay(cold, fuel, freeze_cold=True)
+                self.assertEqual(result.frozen_s, 1.)
+                self.assertAlmostEqual(result.x["ne22"], float(neon), places=16)
+
     def test_langanke(self):
         # Pynucastro's published 56Ni/56Co rate example, equal X=0.5.
         model = _dense()

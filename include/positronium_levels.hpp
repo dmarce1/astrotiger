@@ -5,9 +5,11 @@
 #include <cmath>
 #include <cstddef>
 
+#include "physical_constants.hpp"
+
 namespace radiation {
 
-inline constexpr double fineStructure = 7.2973525643e-3;
+inline constexpr double fineStructure = PhysicalConstants::fineStructure<double>();
 
 namespace angular::pairs::ps {
 

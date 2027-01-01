@@ -4,12 +4,13 @@
 
 #include <cmath>
 
+#include "physical_constants.hpp"
 #include "grrad_cuda_ps.hpp"
 
 namespace grrad::gpu::collisions::ps {
 
-constexpr double alpha = 7.2973525643e-3;
-constexpr double pi = 3.14159265358979323846;
+constexpr double alpha = PhysicalConstants::fineStructure<double>();
+constexpr double pi = PhysicalConstants::pi<double>();
 
 namespace radial {
 

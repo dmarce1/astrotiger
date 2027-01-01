@@ -7,6 +7,7 @@
 
 #include <helmholtz/device.hpp>
 
+#include "physical_constants.hpp"
 #include "saha.hpp"
 #include "saha_data.hpp"
 #include "saha_inventory.ipp"
@@ -16,8 +17,8 @@
 namespace stellar_eos {
 namespace {
 
-    // Retain the CGS constants used for the ionization thresholds and Coulomb fit.
-    constexpr double ev = 1.602e-12, qe = 4.8032068e-10;
+    constexpr double ev = PhysicalConstants::electronVolt<double>();
+    constexpr double qe = PhysicalConstants::elementaryCharge<double>();
     constexpr double densityScale = 0.1;
     constexpr double diluteMaxTemperature = 5e7;
 
@@ -921,7 +922,8 @@ bool invertSaha(helmholtz::TableView const& table, SahaMixture const& h, double 
         high = diluteMaxTemperature;
     }
     double const ideal = (energy ? target / 1.5 : target / rho) * h.abar / (avo * k * (1 + h.zbar));
-    double const photons = std::sqrt(std::sqrt((energy ? rho * target : 3 * target) / 7.5657e-15));
+    constexpr double radiation = PhysicalConstants::radiationConstant<double>();
+    double const photons = std::sqrt(std::sqrt((energy ? rho * target : 3 * target) / radiation));
     t = std::clamp(std::min(ideal, photons), low, high);
     // Newton can alternate between the bracket ends in an ionization
     // transition. Keep its usual budget, then bisect in log temperature.

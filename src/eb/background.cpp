@@ -6,20 +6,20 @@
 #include <numbers>
 #include <stdexcept>
 
+#include "physical_constants.hpp"
 #include "boltzmann.hpp"
 #include "recombination.hpp"
 
 namespace cosmology {
 namespace {
-    // Keep CosmicTiger's CGS conversion constants for transfer reproducibility.
-    // The effective atom uses the separate SI constants of RECFAST.
-    constexpr double c = 2.99792458e10;
-    constexpr double gravity = 6.67259e-8;
-    constexpr double stefanBoltzmann = 5.67051e-5;
-    constexpr double thomson = 6.6524587158e-25;
-    constexpr double kelvinPerEv = 11604.5250061657;
-    constexpr double hubbleUnit = 1.e7 / 3.085678e24;    // s^-1 for h=1
-    constexpr double inverseMpc = 1.e7 / c;              // H0/c in Mpc^-1 for h=1
+    // The background uses CGS. The RECFAST equations convert these constants to SI.
+    constexpr double c = PhysicalConstants::speedOfLight<double>();
+    constexpr double gravity = PhysicalConstants::gravitationalConstant<double>();
+    constexpr double stefanBoltzmann = PhysicalConstants::stefanBoltzmann<double>();
+    constexpr double thomson = PhysicalConstants::thomsonCrossSection<double>();
+    constexpr double kelvinPerEv = PhysicalConstants::kelvinPerEv<double>();
+    constexpr double hubbleUnit = PhysicalConstants::hubbleUnit<double>();    // s^-1 for h=1
+    constexpr double inverseMpc = PhysicalConstants::reducedHubblePerMpc<double>();
     constexpr int intervals = 4096;
 
     struct Densities {

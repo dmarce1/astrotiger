@@ -5,6 +5,7 @@
 #include <span>
 #include <stdexcept>
 
+#include "physical_constants.hpp"
 #include "constants.hpp"
 #include "positronium_levels.hpp"
 #include "srhd_state.hpp"
@@ -13,7 +14,7 @@ namespace radiation {
 
 // CODATA 2022 mass in grams, converted once per local solve.
 inline double electronMass() {
-    return 9.1093837139e-28 * getUnits().g2code();
+    return PhysicalConstants::electronMass<double>() * getUnits().g2code();
 }
 
 // One net electron per singly charged ion. mu counts both the background

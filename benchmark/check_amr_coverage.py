@@ -48,6 +48,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools import physical_constants as pc
+
 import check_hpx_patches as patches
 import check_mcfld_hpx as mc
 
@@ -729,7 +732,7 @@ def check_equilibrium_balance(state):
 
 
 def check_wave_balance(state):
-    c = 2.99792458e10
+    c = pc.SPEED_OF_LIGHT
     mass, energy, momentum = (float(state[k]) for k in ("initial_mass", "initial_energy", "initial_momentum"))
     if (not 0 < min(mass, energy) or not all(math.isfinite(x) for x in (mass, energy, momentum)) or
             not math.isclose(mass, float(state["mass"]), rel_tol=1e-10) or
@@ -754,7 +757,7 @@ def check_wave_balance(state):
         raise ValueError("inconsistent radiative acoustic fit")
 
 
-DUST_RADIUS = 5 * 1.496e13 * 648000 / math.pi  # Five parsecs in cm.
+DUST_RADIUS = 5 * pc.PARSEC  # Five parsecs in cm.
 DUST_POWER = 2.e42  # erg/s
 
 
@@ -811,9 +814,8 @@ def check_blast_balance(state):
 def check_blast_profile(rows, name, state):
     degree = BLAST_SLAB[name]
     check_thermal_header(rows, degree, spacing="dr")
-    c, kb, hbar = 2.99792458e10, 1.380658e-16, 6.6260755e-27 / (2 * math.pi)
-    ar = math.pi**2 * kb**4 / (15 * (hbar * c)**3)
-    cv = 3 * kb / 1.6733e-24
+    c, kb, ar = pc.SPEED_OF_LIGHT, pc.BOLTZMANN, pc.RADIATION_CONSTANT
+    cv = 3 * kb / pc.HYDROGEN_MASS
     energy = mass = peak = speed = 0.
     count = 0
     for i, row in enumerate(rows):
@@ -855,7 +857,7 @@ def check_boundary_balance(state, tube):
     for key in ("mass", "energy", "momentum"):
         initial, incoming, final = (float(state[prefix + key]) for prefix in ("initial_", "boundary_", ""))
         # Momentum can be small compared with the incoming boundary impulses.
-        atol = 1e-8 * float(state["initial_energy"]) / 2.99792458e10 if key == "momentum" else 0.
+        atol = 1e-8 * float(state["initial_energy"]) / pc.SPEED_OF_LIGHT if key == "momentum" else 0.
         if (not all(map(math.isfinite, (initial, incoming, final))) or
                 (key != "momentum" and min(initial, final) <= 0) or
                 (not tube and key != "momentum" and incoming <= 0) or
@@ -879,9 +881,8 @@ def check_boundary_profile(rows, name, state):
     if rows.fieldnames != fields + ["level", "dx"]:
         raise ValueError("wrong wall profile columns")
     length, origin = (128., 0.) if tube else (7e10, -3.5e10)
-    c, kb, hbar = 2.99792458e10, 1.380658e-16, 6.6260755e-27 / (2 * math.pi)
-    ar = math.pi**2 * kb**4 / (15 * (hbar * c)**3)
-    gas_constant = kb / ((2.33 if tube else .5) * 1.6733e-24)
+    c, kb, ar = pc.SPEED_OF_LIGHT, pc.BOLTZMANN, pc.RADIATION_CONSTANT
+    gas_constant = kb / ((2.33 if tube else .5) * pc.HYDROGEN_MASS)
     equilibrium = gas_constant * 2.75e7 + ar * 2.75e7**4 / 3
     mass = energy = peak = speed = drift = 0.
     momentum = []
@@ -959,9 +960,8 @@ def check_advected_profile(rows, degree, state, *, wave=False):
         raise ValueError("wrong advected pulse profile")
     # Native gas models, CGS units, gamma = 5/3 and c/chat = 1.
     length, origin = (1, 0) if wave else (1024, -512)
-    c, kb, hbar = 2.99792458e10, 1.380658e-16, 6.6260755e-27 / (2 * math.pi)
-    ar = math.pi**2 * kb**4 / (15 * (hbar * c)**3)
-    gas_constant = .01 * c**2 / 1e7 if wave else kb / (2.33 * 1.6733e-24)
+    c, kb, ar = pc.SPEED_OF_LIGHT, pc.BOLTZMANN, pc.RADIATION_CONSTANT
+    gas_constant = .01 * c**2 / 1e7 if wave else kb / (2.33 * pc.HYDROGEN_MASS)
     mass = momentum = energy = peak = speed = 0.
     edge = count = 0
     for row in rows:
@@ -1018,9 +1018,8 @@ def check_ensman_balance(name, state):
 def check_ensman_profile(rows, name, state):
     check_thermal_header(rows, ENSMAN[name])
     # Physical CGS constants and hydrogen heat capacity as in getCgsConstants / ensman::initial.
-    c, kb, hbar = 2.99792458e10, 1.380658e-16, 6.6260755e-27 / (2 * math.pi)
-    ar = math.pi**2 * kb**4 / (15 * (hbar * c)**3)
-    cv = 3 * kb / 1.6733e-24
+    c, kb, ar = pc.SPEED_OF_LIGHT, pc.BOLTZMANN, pc.RADIATION_CONSTANT
+    cv = 3 * kb / pc.HYDROGEN_MASS
     luminosity = 3.16e36 if name.startswith("ensman_heating") else 1.e38
     initial = energy = peak = factor = 0.
     count = 0

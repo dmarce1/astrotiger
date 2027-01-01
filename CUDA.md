@@ -1,5 +1,10 @@
 # CUDA solvers
 
+CUDA targets that consume [PhysicalConstants](include/physical_constants.hpp)
+use C++20. Request `float` or `double` in device code. The immediate functions
+evaluate using host `long double` and embed the converted value in device code.
+`Physics.CudaConstants` checks host and device parity when a GPU is available.
+
 The CUDA backend is optional. Use the normal OctoII build dependencies,
 plus a CUDA compiler with C++17 support. Keep a C++23 compiler for the host
 solver. Select the architecture of the GPU that will run the executable.

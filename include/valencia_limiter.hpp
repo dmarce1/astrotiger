@@ -6,7 +6,9 @@
 #include <cmath>
 #include <cstddef>
 #include <functional>
+#include <limits>
 #include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 #include "dg/dg_layout.hpp"
@@ -23,6 +25,28 @@ struct Statistics {
 };
 
 namespace detail {
+
+// Minimum densitized tau for a given D and S_i. The zero-internal-energy
+// kinetic bound is a lower bracket, not a new admissibility threshold.
+// The hybrid recovery then solves its exact cold branch at fixed D and S_i.
+inline double coldEnergy(fo_ccz4::State const &g, Conserved v, Eos eos, double cutoff) {
+    Point const frame(g, {}, eos);
+    double const d = v[mass];
+    if (!(d > frame.volume * cutoff && v[tau] > 0 && std::isfinite(v[tau]))) return 0;
+    double q2 = 0;
+    for (int i = 0; i < 3; ++i) {
+        auto const &r = frame.metric.inv[i];
+        q2 += (v[i] / d) * ((r[0] * v[0] + r[1] * v[1] + r[2] * v[2]) / d);
+    }
+    q2 *= frame.phi2;
+    if (q2 == 0) return d * cold(d / frame.volume).epsilon;
+    if (!(q2 > 0 && std::isfinite(q2))) return 0;
+    v[tau] = d * (q2 / (1 + std::sqrt(1 + q2)));
+    double energy;
+    Point const gas(g, v, eos, &energy);
+    if (!(gas.primitive.rho > cutoff)) return 0;
+    return energy;
+}
 
 struct Bounds {
     double lower, upper;
@@ -113,17 +137,22 @@ class Limiter {
         for (std::size_t f = 0; f < mean.size(); ++f) {
             mean[f] += u[0].fluid[f];
         }
+        return contract(u, [&](int) -> Fields const & { return mean; }, physical);
+    }
+
+    static bool contract(auto &u, auto const &center, auto const &physical) {
         auto trial = [&](int p, double theta) {
+            auto const &base = center(p);
             Fields value;
-            for (std::size_t f = 0; f < mean.size(); ++f) {
-                value[f] = std::lerp(mean[f], u[p].fluid[f], theta);
+            for (std::size_t f = 0; f < value.size(); ++f) {
+                value[f] = std::lerp(base[f], u[p].fluid[f], theta);
             }
             return value;
         };
         double factor = 1;
         for (int p = 0; p < points; ++p) {
             auto const &g = metric(u[p].geometry);
-            if (!physical(g, mean)) {
+            if (!physical(g, center(p))) {
                 return false;
             }
             if (physical(g, trial(p, factor))) {
@@ -150,6 +179,91 @@ class Limiter {
             u[p].fluid = trial(p, factor);
         }
         return true;
+    }
+
+    // Solve for new tau values without modifying the element. The donors
+    // can be either the original nodes or a conservative limiting center.
+    static bool balanceEnergy(auto const &u, auto const &fluid, Eos eos, double cutoff,
+        std::array<double, points> &energy) {
+        long double need = 0, spare = 0;
+        try {
+            for (int p = 0; p < points; ++p) {
+                auto const &v = fluid(p);
+                auto const &g = metric(u[p].geometry);
+                energy[p] = coldEnergy(g, v, eos, cutoff);
+                if (!(energy[p] > 0 && std::isfinite(energy[p]))) return false;
+                long double const delta = weights[p] * (static_cast<long double>(v[tau]) - energy[p]);
+                if (delta < 0) need -= delta;
+                else spare += delta;
+            }
+        } catch (std::domain_error const &) {
+            return false;
+        } catch (std::runtime_error const &) {
+            return false;
+        }
+        if (!(need > 0 && spare >= need)) return false;
+        double const fraction = double(need / spare);
+        long double error = 0, total = 0;
+        for (int p = 0; p < points; ++p) {
+            auto v = fluid(p);
+            double const old = v[tau];
+            if (old > energy[p]) energy[p] = std::lerp(old, energy[p], fraction);
+            v[tau] = energy[p];
+            if (!admissible(metric(u[p].geometry), v, eos)) return false;
+            error += weights[p] * (static_cast<long double>(v[tau]) - old);
+            total += weights[p] * old;
+        }
+        if (std::abs(error) > 16 * std::numeric_limits<double>::epsilon() * total) return false;
+        return true;
+    }
+
+    // The coordinate mean of the densitized fields can fail recovery in
+    // varying metrics. A constant state per unit proper volume gives a
+    // different center with the same five Lobatto integrals. Its kinetic
+    // energy requirement can vary with the metric even inside the EOS table.
+    static bool rescaleVolume(auto &u, Eos eos, Atmosphere const &a) {
+        if constexpr (!std::is_same_v<Fields, Conserved>) {
+            return false;
+        } else {
+            if (!eos.hybrid || !a.enabled()) return false;
+            std::array<double, points> volume;
+            std::array<long double, Conserved{}.size()> sum{};
+            long double weight = 0;
+            double const cutoff = a.cutoff * a.density;
+            for (int p = 0; p < points; ++p) {
+                auto const &g = metric(u[p].geometry);
+                auto const &v = u[p].fluid;
+                volume[p] = Point(g, {}, eos).volume;
+                if (!(v[mass] > cutoff * volume[p] && v[tau] > 0)) return false;
+                weight += static_cast<long double>(weights[p]) * volume[p];
+                for (std::size_t f = 0; f < sum.size(); ++f)
+                    sum[f] += static_cast<long double>(weights[p]) * v[f];
+            }
+            Fields mean;
+            for (std::size_t f = 0; f < sum.size(); ++f) mean[f] = double(sum[f] / weight);
+            auto center = [&](int p) {
+                Fields v;
+                for (std::size_t f = 0; f < v.size(); ++f) v[f] = mean[f] * volume[p];
+                return v;
+            };
+            auto physical = [&](auto const &g, Fields const &v) {
+                if (!admissible(g, v, eos)) return false;
+                auto trial = v;
+                return !applyAtmosphere(g, trial, eos, a);
+            };
+            if (contract(u, center, physical)) return true;
+
+            // Even at constant D/V the metric changes the kinetic energy
+            // required by the momentum. Balance the center before limiting.
+            std::array<double, points> energy;
+            if (!balanceEnergy(u, center, eos, cutoff, energy)) return false;
+            auto balanced = [&](int p) {
+                auto v = center(p);
+                v[tau] = energy[p];
+                return v;
+            };
+            return contract(u, balanced, physical);
+        }
     }
 
     // At an underresolved front keep one layer of adjacent elements on
@@ -179,6 +293,15 @@ public:
     template <class Model>
     static void subcells(auto const &u, auto &rate, auto &flux, auto const &params,
         double inverseWidth, auto &&derivative) {
+        // A system may specialize its limited internal volume while
+        // preserving the shared strong-form DG exterior face operator.
+        if constexpr (D == 3 && N == 3 && requires {
+            Model::limitedVolume(u, rate, flux, params, inverseWidth, derivative);
+        }) {
+            if (Model::limitedVolume(u, rate, flux, params, inverseWidth, derivative)) {
+                return;
+            }
+        }
         std::array<std::array<Bounds, D>, points> speeds;
         for (int p = 0; p < points; ++p) {
             rate[p] = Model::template rhs<D>(u[p], derivative(p), params, flux[p], speeds[p].data());
@@ -210,7 +333,8 @@ private:
     void detectJumps(auto const &elements, auto &scratch, int cells, std::size_t cell,
         std::array<double, points> const &pressure, double threshold, fo_ccz4::Box box, bool facesOnly) {
         // A resolved stellar pressure gradient can be large even with
-        // continuous face traces. For BSk24 only flag actual face jumps.
+        // continuous face traces. BSk24 and balanced adaptive stars
+        // use only actual face jumps for shock detection.
         auto flag = [&](std::size_t index) {
             if (facesOnly) {
                 flags_[index] = 1;
@@ -270,7 +394,7 @@ public:
     // Limit the completed state before it is used by either the next
     // predictor or a diagnostic. Initialization never silently rescales data.
     void finish(auto &elements, auto &scratch, int cells, auto const &params, bool initial,
-        fo_ccz4::Box box = {}) {
+        fo_ccz4::Box box = {}, bool facesOnly = false) {
         if (initial) {
             stats = {};
         }
@@ -301,7 +425,9 @@ public:
                 // mass and momentum. Check the repaired state strictly.
                 if (recover(eos.hybrid && params.atmosphere.enabled())) {
                     check = false;
-                } else if (rescale(u, eos, eos.hybrid && params.atmosphere.enabled())) {
+                } else if (rescale(u, eos, eos.hybrid && params.atmosphere.enabled())
+                    || redistributeEnergy(u, eos, params.atmosphere)
+                    || rescaleVolume(u, eos, params.atmosphere)) {
                     ++stats.rescaledCells;
                     flags_[cell] = 1;
                 } else if (!params.atmosphere.enabled() || !positiveMeanMass(u)) {
@@ -326,8 +452,25 @@ public:
                 throw std::domain_error("Inadmissible Valencia state");
             }
             if (detect) {
-                detectJumps(elements, scratch, cells, cell, pressure, params.shockThreshold, box, eos.hybrid);
+                detectJumps(elements, scratch, cells, cell, pressure, params.shockThreshold, box, facesOnly || eos.hybrid);
             }
+        }
+    }
+
+    // A common mean can lie outside the admissible set in just one
+    // nodal metric. After contraction fails, pay the cold energy deficits
+    // from this element's thermal surplus. No baryons or momentum move.
+    static bool redistributeEnergy(auto &u, Eos eos, Atmosphere const &atmosphere) {
+        if constexpr (!std::is_same_v<Fields, Conserved>) {
+            return false;
+        } else {
+            if (!eos.hybrid || !atmosphere.enabled()) return false;
+            double const cutoff = atmosphere.density * atmosphere.cutoff;
+            std::array<double, points> energy;
+            auto fluid = [&](int p) -> Fields const & { return u[p].fluid; };
+            if (!balanceEnergy(u, fluid, eos, cutoff, energy)) return false;
+            for (int p = 0; p < points; ++p) u[p].fluid[tau] = energy[p];
+            return true;
         }
     }
 

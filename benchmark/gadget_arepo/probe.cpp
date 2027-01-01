@@ -13,6 +13,7 @@
 #include <string_view>
 #include <vector>
 
+#include "physical_constants.hpp"
 #include "abel_modern.hpp"
 #include "dark_matter_detail.hpp"
 
@@ -216,7 +217,7 @@ void chemistryCases(bool check) {
         for (int i = 0; i < cells; ++i) {
             auto work = n;
             double const t = 200. + (i % 24) * 250.;
-            double u = 1.5 * 1.380649e-16 * t * std::accumulate(n.begin(), n.end(), 0.);
+            double u = 1.5 * PhysicalConstants::boltzmann<double>() * t * std::accumulate(n.begin(), n.end(), 0.);
             abel::modern::advanceThermal(work, u, 5. / 3., 1.e6);
             if (check) {
                 emitRange(work);

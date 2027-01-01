@@ -5,6 +5,27 @@ requirement. Minimize memory use, memory traffic and instruction count in every
 change. Give memory a slight priority when they conflict. Minimize both bytes
 and messages between localities. Benchmark tradeoffs on the target workload.
 
+## Physical constants
+
+All physical constants must originate in [PhysicalConstants](include/physical_constants.hpp),
+including constants used by CPU and CUDA kernels, scripts, benchmarks, tests
+and language bindings. Do not hardcode copies, rounded approximations or
+alternate-unit values. Convert from the shared CGS definition and request the
+working precision after any constant derivation. Keep intentional simulation
+unit choices, numerical parameters, calibrated fits and published tables
+separate from the constants used to interpret them.
+
+Store each new independent value once as `static constexpr long double` with
+an `L` suffix, all published digits, and an inline citation giving the
+authoritative edition, URL or DOI, CGS units (Gaussian for electromagnetism)
+and exact or measured status. Derive other constants at compile time in
+`long double` and document the equation. Update the
+[reference table](docs/physical_constants.md) and regenerate the Python and
+Fortran bindings directly from C++ using `tools/generate_physical_constants.py`.
+Run `python3 -B tests/check_physical_constants.py` and the
+`Physics.ConstantBindings` CTest. A deliberate independent reference assertion
+belongs in the dedicated physical constants verification test with its source.
+
 ## Numerical diagnostics
 
 - Assume ordinary numerical calculations operate on finite values. Keep

@@ -8,17 +8,18 @@ import math
 import re
 
 import numpy as np
-from scipy.constants import Avogadro, Boltzmann, c, elementary_charge, hbar
 from scipy.integrate import solve_ivp
 from scipy.interpolate import CubicSpline
 from scipy.sparse import bmat, csr_matrix
 
-from .network import _read, _replay_knot, network
+from .. import physical_constants as pc
+
+from .network import _read, _replay_knot, _widen, network
 
 
-_K = Boltzmann * 1.e7  # erg/K
-_MEV = elementary_charge * 1.e13  # erg
-_GAMMA = (elementary_charge * c * 10.)**2 / _K * (4*math.pi*Avogadro/3)**(1/3)
+_K = pc.BOLTZMANN  # erg/K
+_MEV = pc.MEGA_ELECTRON_VOLT  # erg
+_GAMMA = pc.ELEMENTARY_CHARGE_SQUARED / _K * (4*math.pi*pc.AVOGADRO/3)**(1/3)
 _UPPER = 1.1e8
 _HOT = 2.e8
 
@@ -84,7 +85,7 @@ def _weak_tables(net):
             or np.any(abs(net.z[src] - net.z[dst]) != 1)):
         raise ValueError("Invalid sn160 weak tables")
     # Evolve the neutrino energy in units of 10^18 erg/g.
-    table[:, :, 1] += math.log10(Avogadro * 1.e-18)
+    table[:, :, 1] += math.log10(pc.AVOGADRO * 1.e-18)
     return src, dst, table
 
 
@@ -117,8 +118,8 @@ class _Dense:
         self.net = net
         binding, mass, spin = _nuclear_data(net)
         self.binding = binding
-        self.energy = (mass - net.a*mass[0]) * (c*100.)**2 * Avogadro
-        self.log_k = np.log(spin * mass/net.a * (mass * _K/(2*math.pi*(hbar*1.e7)**2))**1.5)
+        self.energy = (mass - net.a*mass[0]) * pc.SPEED_OF_LIGHT_SQUARED * pc.AVOGADRO
+        self.log_k = np.log(spin * mass/net.a * (mass * _K/(2*math.pi*pc.REDUCED_PLANCK**2))**1.5)
         self.pf = _partitions(net)
         self.src, self.dst, self.table = _weak_tables(net)
 
@@ -243,6 +244,7 @@ def replay(history, initial, rtol=1.e-7, *, max_step=math.inf, freeze_cold=False
 
 def _replay(history, initial, rtol=1.e-7, max_step=math.inf, freeze_cold=False,
             *, screening=True, weak=True):
+    rtol = _widen(rtol)
     if not 1.e-10 <= rtol <= 1.e-4 or not max_step > 0:
         raise ValueError("Require 1e-10 <= rtol <= 1e-4 and positive max_step")
     model = _dense()
@@ -250,7 +252,7 @@ def _replay(history, initial, rtol=1.e-7, max_step=math.inf, freeze_cold=False,
     y0 = net.molar(initial)
     ye0 = net.z @ y0
     fuel = {name for name in initial if initial[name]}
-    if not fuel <= {"he4", "c12", "o16", "ne22"} or initial.get("ne22", 0.) > .025:
+    if not fuel <= {"he4", "c12", "o16", "ne22"} or _widen(initial.get("ne22", 0.)) > .025:
         raise ValueError("Dense replay requires initial He/C/O fuel with at most 2.5% Ne22")
     state = np.r_[y0, 0., 0.]
     frozen = hot = 0.
