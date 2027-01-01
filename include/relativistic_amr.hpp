@@ -32,6 +32,7 @@ template <int D, class Model, int N = 1>
 class Grid {
     static_assert(D == 2 || D == 3);
     static constexpr bool matter = !std::is_same_v<Model, Vacuum>;
+    static constexpr bool hybridDg3 = N == 3 && D == 3 && std::is_same_v<Model, valencia::Coupled>;
     static constexpr bool magnetic = std::is_same_v<Model, grmhd::Coupled>;
     using Plan = ExchangePlanD<D>;
     using Layout = typename Plan::Layout;
@@ -716,7 +717,8 @@ private:
                         limited = b.limiter.limited(j);
                         if (!b.boundaryFlags.empty()) limited |= std::exchange(b.boundaryFlags[j], 0);
                     }
-                    auto const q = solver.advance(b.u[j], b.invH, dt, limited, reference(cell));
+                    auto const q = solver.advance(b.u[j], b.invH, dt, limited, reference(cell),
+                        metricTrial<hybridDg3>(incoming, params_, bool(equilibrium_)));
                     int offset = 0;
                     for (int d = D - 1, stride = 1; d >= 0; --d, stride *= mesh_.block) {
                         int const i = j / stride % mesh_.block;
@@ -772,7 +774,7 @@ private:
                                 throw std::domain_error("Inadmissible unlimited DG state");
                         }
                     }
-                    if constexpr (N == 3 && D == 3 && std::is_same_v<Model, valencia::Coupled>) {
+                    if constexpr (hybridDg3) {
                         if (params_.limiter && params_.hybrid && !params_.fixedMetric && !equilibrium_ &&
                             params_.gravity.frozenShift) limitMetric(e);
                     }
@@ -879,10 +881,10 @@ public:
                 auto const &b = blocks_[p];
                 for (auto const &e : b.u) for (int n = 0; n < points; ++n) {
                     auto const &u = node(e, n);
-                    double speed = 0;
-                    for (int d = 0; d < D; ++d)
-                        speed += fo_ccz4::maxSpeed(u.geometry, d, params_.gravity);
-                    inverse = std::max(inverse, b.invH * speed);
+                    double rate = b.invH * waveSpeedSum<D>(u.geometry, params_.gravity);
+                    if constexpr (hybridDg3)
+                        if (guardMetric(params_, bool(equilibrium_))) rate = metricInverseStep(u.geometry, rate);
+                    inverse = std::max(inverse, rate);
                 }
             }
         }, &inverse);

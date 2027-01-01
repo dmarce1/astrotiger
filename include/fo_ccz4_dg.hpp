@@ -574,16 +574,19 @@ public:
 
 private:
     // Shared by the uniform sweep and the adaptive element driver.
+    template <class Trial = std::nullptr_t>
     Predictor volume(std::size_t cell, Element &u, double dt, bool limited, auto &source,
-        Element *balance, auto const &rebalance) {
+        Element *balance, auto const &rebalance, Trial trial = nullptr) {
         auto *spare = &scratch_[N];
         if (balance) rebalance(limited);
         auto q = predict(cell, u, dt, spare, limited, source, balance);
-        if constexpr (differentiateFlux) {
-            if (!q[0] && parameters_.limiter) {
-                // Retry this element with first-order HLL subcells.
-                // Freeze its original trace in time, before updating u.
-                // Both sides of each face still use a single paired flux.
+        // A failed predictor or an inadmissible time-integrated metric
+        // gets one coupled, constant-in-time retry from the old solution.
+        // No trace has gone to a face yet. Never return a trial buffer.
+        auto freeze = [&] {
+            if constexpr (differentiateFlux) {
+                if (!parameters_.limiter)
+                    throw std::domain_error("Inadmissible Valencia predictor, reduce the timestep");
                 ++limiter_.stats.predictorFallbacks;
                 if (balance && !limited) rebalance(true);
                 limited = true;
@@ -591,24 +594,36 @@ private:
                 scratch_[0] = u;
                 q.fill(&scratch_[0]);
             }
-            if (!q[0]) {
-                throw std::domain_error("Inadmissible Valencia predictor, reduce the timestep");
+        };
+        if (!q[0]) freeze();
+        auto correct = [&] {
+            auto const mode = limited ? Volume::subcells : Volume::dg;
+            bool const constant = q.front() == q.back();
+            bool accepted = true;
+            for (int t = 0; t < (constant ? 1 : N); ++t) {
+                double const scale = constant ? dt : 0.5 * dt * Time::weights[t];
+                rates(cell, *q[t], *spare, mode, constant ? -1 : t, source, balance,
+                    [&](int p, State const &r) {
+                        if constexpr (!std::is_null_pointer_v<Trial>)
+                            if (!constant && t == 0) trial.save(p, u[p]);
+                        for (std::size_t f = 0; f < r.size(); ++f) {
+                            u[p][f] += scale * r[f];
+                        }
+                        if constexpr (!std::is_null_pointer_v<Trial>)
+                            if (t == N - 1) accepted &= trial.accepts(u[p].geometry);
+                    });
             }
-            if (limited) {
-                ++limiter_.stats.limitedCells;
+            return accepted;
+        };
+        if (!correct()) {
+            if constexpr (!std::is_null_pointer_v<Trial>) {
+                u = *trial.backup;
+                freeze();
+                correct(); // The normal nodal projection still checks this retry.
             }
         }
-        auto const mode = limited ? Volume::subcells : Volume::dg;
-        bool const constant = q.front() == q.back();
-        for (int t = 0; t < (constant ? 1 : N); ++t) {
-            double const scale = constant ? dt : 0.5 * dt * Time::weights[t];
-            rates(cell, *q[t], *spare, mode, constant ? -1 : t, source, balance,
-                [&](int p, State const &r) {
-                    for (std::size_t f = 0; f < r.size(); ++f) {
-                        u[p][f] += scale * r[f];
-                    }
-                });
-        }
+        if constexpr (differentiateFlux)
+            if (limited) ++limiter_.stats.limitedCells;
         return q;
     }
 
@@ -663,7 +678,9 @@ class ElementSolver {
 public:
     explicit ElementSolver(typename System::Parameters const &params) : solver_(params, nullptr) {}
 
-    auto advance(Element &u, double inverseWidth, double dt, bool limited, Element const *reference) {
+    template <class Trial = std::nullptr_t>
+    auto advance(Element &u, double inverseWidth, double dt, bool limited, Element const *reference,
+        Trial trial = nullptr) {
         solver_.inverseWidth_ = inverseWidth;
         std::nullptr_t none{};
         if (reference && !balance_) balance_ = std::make_unique_for_overwrite<Element>();
@@ -674,7 +691,7 @@ public:
                     if constexpr (!Solver::differentiateFlux) (*balance_)[p] = r;
                 });
         };
-        return solver_.volume(0, u, dt, limited, none, reference ? balance_.get() : nullptr, rebalance);
+        return solver_.volume(0, u, dt, limited, none, reference ? balance_.get() : nullptr, rebalance, trial);
     }
 
     auto const &statistics() const requires (Solver::differentiateFlux) {
