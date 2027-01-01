@@ -140,6 +140,48 @@ class Controls(unittest.TestCase):
         self.assertLess(study['radial_gravity'][-1]['max_shell_dg_over_g'], 1.e-12)
         self.assertGreater(study['radial_gravity'][0]['max_shell_dg_over_g'], 0.)
 
+    def test_radial_grid(self):
+        # A float32 grid must not round a nearby C/O interface onto its face.
+        for offset in (2.**-26, 0., -2.**-26):
+            boundary = 1. + offset
+            star = [Zone(boundary, 1., 1.e7, 0.), Zone(2., 1., 8.e6, 1.)]
+            core = 4 * math.pi / 3 * boundary**3
+            helium = 4 * math.pi / 3 * (8. - boundary**3)
+            for dx, phase in ((np.float32(1.), 0.), (2., np.float32(.5))):
+                with self.subTest(offset=offset, phase=phase):
+                    mapped = remap(star, dx, phase)
+                    data = inventory(mapped)
+                    self.assertTrue(math.isclose(data['helium_g'], helium, rel_tol=1.e-12))
+                    self.assertTrue(math.isclose(data['mass_g'] - data['helium_g'], core, rel_tol=1.e-12))
+                    self.assertEqual(mapped, remap(star, float(dx), float(phase)))
+
+        with self.subTest(length=10.):
+            star = [Zone(1., 1., 1.e7, 0.), Zone(2., 1., 8.e6, 1.)]
+            study = resolution_study(star, np.float32(10.), (3,))
+            self.assertEqual(float(study['radial_gravity'][0]['dx_cm']), 10. / 3)
+            self.assertEqual(study, resolution_study(star, 10., (3,)))
+
+    def test_radial_grid_scalars(self):
+        star = [Zone(1., 1., 1.e7, 0.), Zone(2., 1., 8.e6, 1.)]
+        for dx, phase in ((np.array(1.), 0.), (1., np.array(.5))):
+            with self.subTest(dx=dx, phase=phase), self.assertRaisesRegex(ValueError, 'scalar'):
+                remap(star, dx, phase)
+        with self.assertRaisesRegex(ValueError, 'scalar'):
+            resolution_study(star, np.array(10.), (3,))
+
+    @unittest.skipUnless(np.finfo(np.longdouble).nmant > np.finfo(float).nmant,
+                         'long double has no extra precision')
+    def test_wide_radial_grid(self):
+        star = [Zone(1., 1., 1.e7, 0.), Zone(2., 1., 8.e6, 1.)]
+        below = np.nextafter(np.longdouble(1.), np.longdouble(0.))
+        for dx, phase in ((below, 0.), (1., below)):
+            with self.subTest(dx=dx, phase=phase):
+                self.assertEqual(remap(star, dx, phase)[0].outer, below)
+        length = np.nextafter(np.longdouble(4.), np.longdouble(5.))
+        with self.subTest(length=length):
+            study = resolution_study(star, length, (4,))
+            self.assertEqual(study['radial_length_cm'], length)
+
     def test_stream_inputs(self):
         history = SimpleNamespace(seeds=np.array([[2., .5, .5]], dtype=np.float32),
                                   names=['he4', 'c12'], times=np.arange(4, dtype=np.float32),

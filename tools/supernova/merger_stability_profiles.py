@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from math import fsum, isclose, isfinite, pi, sqrt
+from numbers import Real
 
 from .. import physical_constants as pc
 
@@ -52,12 +53,20 @@ def shells(zones):
         inner = z.outer
 
 
+def _grid_scalar(value):
+    if not isinstance(value, Real):
+        raise ValueError('Expected a real scalar for the radial grid')
+    # NumPy item() widens float32 to a Python float and preserves long double.
+    return value.item() if hasattr(value, 'item') else value
+
+
 def remap(zones, dx, phase=0.):
     """Integrate piecewise constant density, partial density and rho*T.
 
     The outermost cell includes vacuum up to its grid face. Subsequent
     subdivision sees the diluted parent state, not the discarded gradient.
     """
+    dx, phase = _grid_scalar(dx), _grid_scalar(phase)
     if not (0 < dx < float('inf') and 0 <= phase < 1):
         raise ValueError('Invalid radial spacing or phase')
     result = []
@@ -112,6 +121,7 @@ def shell_gravity_error(source, gravity):
 
 def resolution_study(zones, length=8.e9, widths=(64, 128, 256, 512, 1024)):
     """Hold the input star fixed. Vary radial hydro and gravity sampling separately."""
+    length = _grid_scalar(length)
     if not (2 * zones[-1].outer < length < float('inf')):
         raise ValueError('The radial control requires a box containing the star')
     original = inventory(zones)
