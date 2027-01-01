@@ -21,18 +21,19 @@ struct MagneticJob {
     std::array<double, 3> background{};
     std::vector<int> shape;
     std::vector<double> data;
+    bool recordMass = false;
     std::uint32_t token = 0;
     std::vector<MagneticMortar> faces{};
 
     void serialize(auto &ar, unsigned) {
         ar & dimensions & order & width & finest & fineSteps & tick & fineDt & cleaningSpeed &
-            background & shape & data & token;
+            background & shape & data & recordMass & token;
         if (token)
             ar & faces;
     }
 
     size_t bytes() const {
-        return sizeof(token) + faces.size() * sizeof(MagneticMortar) +
+        return sizeof(recordMass) + sizeof(token) + faces.size() * sizeof(MagneticMortar) +
             (6 + shape.size()) * sizeof(int) + (5 + data.size()) * sizeof(double);
     }
 };

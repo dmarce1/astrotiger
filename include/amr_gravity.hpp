@@ -45,7 +45,8 @@ namespace amr {
 
 template <typename Mesh>
 class PeriodicGravity {
-    static_assert(Mesh::dimensions == 3 && (Mesh::hasTracer || Mesh::isHelmholtz));
+    static_assert(Mesh::dimensions == 3 && (Mesh::hasTracer || Mesh::isHelmholtz ||
+        requires { requires Mesh::Fields::kMHD; }));
     using Vector = std::array<double, 3>;
     using Fields = typename Mesh::Fields;
     using Buffers = std::vector<std::vector<double>>;
