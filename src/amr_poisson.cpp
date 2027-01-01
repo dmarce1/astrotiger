@@ -848,7 +848,9 @@ struct PoissonHierarchy {
             }
         }
         fine.refresh = true;
-        if (!fixed && !gpu) {
+        // Fixed cycles also have independent rows. Level::rows keeps small
+        // slabs serial, and adjoint restriction retains its ordered scatter.
+        if (!gpu) {
             auto const workers = patchWorkers();
             for (auto &level : levels) {
                 level.workers = workers;
