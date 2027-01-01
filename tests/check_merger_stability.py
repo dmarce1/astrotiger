@@ -140,6 +140,38 @@ class Controls(unittest.TestCase):
         self.assertLess(study['radial_gravity'][-1]['max_shell_dg_over_g'], 1.e-12)
         self.assertGreater(study['radial_gravity'][0]['max_shell_dg_over_g'], 0.)
 
+    def test_stream_inputs(self):
+        history = SimpleNamespace(seeds=np.array([[2., .5, .5]], dtype=np.float32),
+                                  names=['he4', 'c12'], times=np.arange(4, dtype=np.float32),
+                                  units=(1.e6, 1.e8, 80.), rows=np.zeros((4, 1, 10)))
+        history.rows[:, 0, 6:8] = [1.e4, 1.e7]
+        rows = list(switched())
+
+        def check():
+            return audit(rows, tracers=Stream(history, 4.e8, 5.e8))['stream']
+
+        self.assertEqual(check()['primary_seed_He_g'], 1.)
+        for cycle in (0, 3):
+            for field, value in ((8, -1.), (9, 1.)):
+                history.rows[cycle, 0, field] = value
+                with self.subTest(cycle=cycle, field=field), self.assertRaisesRegex(ValueError, 'tracer'):
+                    check()
+                history.rows[cycle, 0, field] = 0.
+
+        # Rounding the sum to float32 hides the excess mass fraction.
+        history.seeds[0, 1:] = [1., 2.**-26]
+        with self.subTest(field='seeds'), self.assertRaisesRegex(ValueError, 'seeds'):
+            check()
+        history.seeds[0, 1:] = [.5, .5]
+
+        # Neither clock may round the other one to its own precision.
+        later = math.nextafter(3., math.inf)
+        for dtype, t, binary in ((np.float32, 3., later), (float, later, np.float32(3.))):
+            history.times = np.array([0., 1., 2., t], dtype=dtype)
+            rows[-1]['time_s'] = binary
+            with self.subTest(clock=dtype), self.assertRaisesRegex(ValueError, 'clock'):
+                check()
+
     def test_stream(self):
         history = SimpleNamespace(seeds=np.array([[2., 1.]]), names=['he4'], times=np.arange(4),
                                   units=(1.e6, 1.e8, 80.), rows=np.zeros((4, 1, 10)))
