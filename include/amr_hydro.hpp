@@ -195,6 +195,14 @@ public:
     // Local meshes retain this setting across regrid and restore. Owners
     // must select it in the constructor, before planning remote traces.
     void enableDiode() requires(isHelmholtz && D == 3);
+    // Local, modal RK comparison only. A coupled step rechecks the
+    // endpoint after partial-density transport, before the next kick.
+    void enableRotationLimiter() requires(isHelmholtz && D == 3) {
+        auto const &h = getOptions().hydro;
+        if (partition_ || !diode_.enabled || h.weno() || !h.localPlasma() || h.composition.size() < 2)
+            throw std::invalid_argument("Rotation limiter requires local diode DG with a plasma mixture");
+        diode_.preserveRotation = true;
+    }
     // Owner-local signed outward integrals on the unit cube over the last accepted
     // step: momentum, mass, gas energy, and potential carried by lost mass.
     std::array<double, 6> lastOutflow() const requires(isHelmholtz && D == 3) {
@@ -342,7 +350,7 @@ public:
 
 private:
     struct Diode {
-        bool enabled = false;
+        bool enabled = false, preserveRotation = false;
         alignas(std::atomic_ref<bool>::required_alignment) bool limited = false;
         double angular = 0;
         std::array<double, 6> loss{};

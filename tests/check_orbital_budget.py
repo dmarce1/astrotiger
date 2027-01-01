@@ -1,0 +1,168 @@
+"""Run with python3 -B tests/check_orbital_budget.py from the project root."""
+
+from math import fsum
+import os
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import h5py
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from tools.supernova import merger_stability_history, merger_stability_profiles
+from tools.supernova.orbital_budget import (dense_neighbour, diagnose, grid_moments, mixing_budget,
+                                           rotation_enabled, surface)
+from tools.supernova.validation import digest
+
+
+class Budgets(unittest.TestCase):
+    def setUp(self):
+        # Unit cell width, zero bulk flow except at (x,y,z) = (.5,-.5,.5).
+        f = self.enterContext(h5py.File('fixture.h5', 'w', driver='core', backing_store=False))
+        self.f = f
+        f.attrs.update(dwd_length_cm=2., order=3, base_width=2, block_size=2, patch_count=1,
+                       refinement_ratio=2, max_level=1, helmholtz_density_unit=1.e6,
+                       helmholtz_velocity_unit=1.e8)
+        f['patches'] = [[0, 0, 0, 0, 2, 2, 2]]
+        for name in ('rho', 'eg', 's_x', 's_y', 's_z'):
+            f[name] = np.zeros((10, 8))
+        f['rho'][0] = 1.
+        f['s_x'][0, 5], f['s_y'][0, 5] = 2., 3.
+        f['eg'][0, 5] = 7.5
+        f['s_y'][3, 5], f['s_x'][2, 5] = .75, -.15
+        f['rho'][3, 5], f['rho'][2, 5] = .20, .15
+        f['s_y'][1, 5] = 8.  # Wrong axis. Must have no effect.
+        f['s_x'][4:, 5] = 9.
+        f['species_composition'] = np.frombuffer(b'C-12,He-4', dtype=np.uint8)
+        f['species'] = np.repeat([[.25], [.75]], 8, axis=1)
+
+    def test_rotation_metadata(self):
+        for version in (1, 2):
+            attrs = dict(dwd_Double_Det_version=version)
+            self.assertFalse(rotation_enabled(attrs))
+            attrs['dwd_rotation_limiter'] = 1
+            with self.assertRaises(ValueError):
+                rotation_enabled(attrs)
+        attrs = dict(dwd_Double_Det_version=3, dwd_burning=0)
+        for flag in (None, 0, 2):
+            with self.assertRaises(ValueError):
+                rotation_enabled(dict(attrs, dwd_rotation_limiter=flag))
+        self.assertTrue(rotation_enabled(dict(attrs, dwd_rotation_limiter=1)))
+
+    def test_angular_split(self):
+        g, (i, h, center) = grid_moments(self.f, [.1, -.5, .25])
+        self.assertEqual((i, h), (5, 1.))
+        np.testing.assert_equal(center, [.5, -.5, .5])
+        self.assertEqual(g['mass_g'], 8.e6)
+        self.assertEqual(g['mean_Jz'], 2.5e14)
+        self.assertAlmostEqual(g['linear_Jz'] / 1.e14, .15)
+        self.assertAlmostEqual(g['bulk_linear_Jz'] / 1.e14, .05)
+        self.assertAlmostEqual(g['relative_linear_Jz'] / 1.e14, .10)
+
+    def test_refined_width_and_orientation(self):
+        # Replace a coarse cell by eight half-width children.
+        f = self.f
+        f.attrs.update(block_size=1, patch_count=15)
+        for field in ('patches', 'rho', 's_x', 's_y'):
+            del f[field]
+        rows = [[0, *p, *(np.add(p, 1))] for p in np.ndindex(2, 2, 2) if any(p)]
+        rows += [[1, *p, *(np.add(p, 1))] for p in np.ndindex(2, 2, 2)]
+        f['patches'] = rows
+        for name in ('rho', 's_x', 's_y'):
+            f[name] = np.zeros((10, 15))
+        f['rho'][0] = 1.
+        f['s_x'][2, 7] = 3.
+        g, (i, h, _) = grid_moments(f, [-.5, -.75, -.75])
+        self.assertEqual((i, h), (11, .5))
+        self.assertEqual(g['mass_g'], 8.e6)
+        self.assertAlmostEqual(g['linear_Jz'] / 1.e14, -1. / 32)
+        f['patches'][7] = rows[8]
+        with self.assertRaisesRegex(ValueError, 'Overlapping'):
+            grid_moments(f, [-.75, -.75, -.25])
+
+    def test_closed_mixture(self):
+        # Mix equal masses with specific energies 1 and 4 and relative speed 2.
+        first = np.array([0., 0., 0., 0., 0., 0., 1., 1., 1.])
+        last = np.array([0., 0., 0., 1., 0., 0., 2., 3., 3.])
+        donor = np.array([1., 0., 0., 2., 0., 0., 5., 4., 4.])
+        a, b = np.eye(2)
+        budget = mixing_budget(first, last, donor, a, (a + b) / 2, b)
+        self.assertEqual(budget['net_added_X'], b.tolist())
+        self.assertEqual(budget['relative_kinetic_erg_cm3'], 1.)
+        self.assertEqual(budget['remainder_erg_cm3'], 0.)
+        last[8] += .25
+        self.assertEqual(mixing_budget(first, last, donor, a, (a + b) / 2, b)['remainder_erg_cm3'], .5)
+        self.assertIsNone(mixing_budget(first, first, donor, a, a, b))
+
+    def test_cell_identity(self):
+        rows = np.zeros((2, 4, 10))
+        rows[0, :, 6] = [1.e6, 2.e6, 3.e6, 4.e6]
+        rows[0, :, :3] = [[.5, -.5, .5], [-.5, -.5, .5], [-.5, .5, .5], [.5, .5, .5]]
+        rows[1, 0, :3] = rows[0, 0, :3]
+        rows[1, 0, 3:9] = [2.e8, 3.e8, 0., 1.e6, 1.e7, 1.e16]
+        history = SimpleNamespace(names=['he4', 'c12'], rows=rows, seeds=np.array(
+            [[1.e6, 1., 0.], [2.e6, 0., 1.], [3.e6, 1., 0.], [8.e6, 1., 0.]]))
+        self.assertEqual(dense_neighbour(history, 0, 1.), 1)  # Skip diagonal and larger cell.
+        _, cell = grid_moments(self.f, rows[-1, 0, :3])
+        result = surface(self.f, cell, history, 0)
+        self.assertEqual(result['final_cell_X'], [.75, .25])
+        rows[0, 0, 0] -= 1.
+        self.assertNotIn('mixing', surface(self.f, cell, history, 0))
+        self.f['eg'][0, 5] += .01
+        with self.assertRaisesRegex(ValueError, 'checkpoint mean'):
+            surface(self.f, cell, history, 0)
+
+    @unittest.skipUnless(os.getenv('OCTOII_VALIDATION_ARCHIVE'), 'optional S8 historical archive')
+    def test_historical(self):
+        root = Path(os.environ['OCTOII_VALIDATION_ARCHIVE']) / 'Release'
+        manifest = root / 'Release.saved.sha'
+        self.assertEqual(digest(manifest), '4800bd03c0a4080a92412b72173c285ecbfb97089acd168102ad777c722c1291')
+        hashes = {name: sha for sha, name in map(str.split, manifest.read_text().splitlines())}
+        for name, drive, burning in [('passive_one', 0., False), ('passive', 0., False),
+                                     ('active', 0., True), ('reference', 100., True)]:
+            case = root / 'cases' / name
+            for filename in ('binary.csv', 'restart.h5', 'tracers.bin', 'primary.data', 'secondary.data'):
+                path = case / filename
+                self.assertEqual(digest(path), hashes[str(path.relative_to(root))])
+            # These hash-pinned profiles predate the shared solar mass. Decode
+            # the original file unit independently in each star. Never use
+            # this adaptation to validate new solver outputs.
+            units = []
+            for profile in ('primary.data', 'secondary.data'):
+                radius = 0.
+                masses = []
+                for line in reversed((case / profile).read_text().splitlines()[1:]):
+                    _, outer, enclosed, rho, *_ = map(float, line.split())
+                    masses.append(rho * merger_stability_profiles.volume(radius, outer))
+                    radius = outer
+                units.append(fsum(masses) / enclosed)
+            self.assertAlmostEqual(units[0] / units[1], 1., places=14)
+            with (patch.object(merger_stability_profiles, 'SUN', units[0]),
+                  patch.object(merger_stability_history, 'SUN', units[0])):
+                report = diagnose(case, drive, burning)
+            sample = report['endpoint_sample']
+            self.assertTrue(sample['matched_seed_volume'])
+            self.assertEqual(report['heat_erg'], 0.)
+            if name == 'passive_one':
+                self.assertAlmostEqual(report['peak_rise_K'] / 1.e6, 19.815713, places=6)
+                continue
+            self.assertAlmostEqual(report['peak_rise_K'] / 1.e6, 35.226502, places=6)
+            self.assertAlmostEqual(report['residual_Jz'] / 1.e44, -1.63227839)
+            self.assertAlmostEqual(report['grid']['linear_Jz'] / 1.e44, -2.43957881)
+            self.assertAlmostEqual(report['grid']['bulk_linear_Jz'] / 1.e44, -3.36913039)
+            self.assertAlmostEqual(report['grid']['below_1_g_cm3_linear_Jz'] / 1.e42, -1.0450765)
+            if drive:
+                self.assertAlmostEqual(report['max_error_over_drive'], 8.04558, places=5)
+            else:
+                self.assertIsNone(report['max_error_over_drive'])
+                self.assertEqual((sample['id'], sample['neighbour_id']), (11, 12))
+                self.assertAlmostEqual(sample['final_cell_X'][0], .91943264)
+                self.assertAlmostEqual(sample['mixing']['net_added_X'][1], .49148683)
+
+
+if __name__ == '__main__':
+    unittest.main()

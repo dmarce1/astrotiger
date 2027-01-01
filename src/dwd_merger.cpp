@@ -62,7 +62,7 @@ namespace {
             (!s.regression && s.width < 64) || (s.regression && (s.levels != 1 || s.width >= 64)))
             throw std::invalid_argument("Invalid Double_Det configuration");
         if (!(s.driveKmS >= 0 && s.driveKmS <= 100) ||
-            (!s.comparison && (s.driveKmS != 100 || !s.burning)) ||
+            (!s.comparison && (s.driveKmS != 100 || !s.burning || s.rotationLimiter)) ||
             (s.testL1Cutoff != 1.e4 && !(s.comparison && s.regression && s.driveKmS > 0 &&
                 s.testL1Cutoff > 0 && s.testL1Cutoff < 1.e4)))
             throw std::invalid_argument("Invalid Double_Det comparison controls");
@@ -316,7 +316,8 @@ namespace {
             b = x != 0;
         };
         // Keep the reference format identical. Older readers must reject comparisons.
-        require("Double_Det_version", s.comparison ? 2 : 1);
+        require("Double_Det_version", s.rotationLimiter ? 3 : (s.comparison ? 2 : 1));
+        if (s.rotationLimiter) require("rotation_limiter", 1);
         if (s.comparison) require("burning", s.burning);
         require("tracers", double(count));
         require("binary_bytes", double(fs::file_size(fs::path(s.directory) / "binary.csv")));
@@ -494,6 +495,7 @@ namespace {
         if (s.comparison)
             std::cout << "DWD CPU comparison burning=" << s.burning << " drive_km_s=" << s.driveKmS
                       << " release_g_cm3=" << s.testL1Cutoff << std::endl;
+        if (s.rotationLimiter) std::cout << "DWD rotation limiter enabled" << std::endl;
         Evolution e;
         if (s.equilibriumOnly) {
             equilibrium(e, s);
@@ -504,6 +506,7 @@ namespace {
         if (s.restart) globalOptions.burn.hydro = s.burning;
         Mesh mesh(s.width, s.levels, amr::LayoutMode::octree, s.regression ? 2 : 8);
         mesh.enableDiode();
+        if (s.rotationLimiter) mesh.enableRotationLimiter();
         if (s.burning) mesh.enableDetonation(policy);
         if (s.restart) {
             auto const step = amr::readCheckpoint(mesh, (dir / "restart.h5").string(), stop, gravity,

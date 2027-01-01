@@ -336,7 +336,60 @@ private:
         }
     }
 
-    template <bool checkNodes = true>
+    // For each plane (a,b), only p_b[x_a] - p_a[x_b] contributes to
+    // angular momentum within a cube. Keep the skew part of the P1 block.
+    template <typename V>
+    static std::array<V, 3> rotation(Subgrid const &u, size_t i) requires(kHelmholtz && kDimensionCount == 3) {
+        std::array<V, 3> spin;
+        int k = 0;
+        for (int a = 0; a < 3; ++a)
+            for (int b = a + 1; b < 3; ++b) {
+                auto const x = ModeTable::pairs[a][0].high;
+                auto const y = ModeTable::pairs[b][0].high;
+                spin[k++] = Type(.5) * (cell_simd::load<V>(u[b][x], i) - cell_simd::load<V>(u[a][y], i));
+            }
+        return spin;
+    }
+
+    // Companion energy slopes keep delta(E - v_mean.p) zero. All means,
+    // density, species and higher moments are unchanged. This alone does
+    // not guarantee a valid nodal temperature, so the EOS check must follow.
+    template <typename V>
+    static void addRotation(Subgrid &u, Subgrid const &means, size_t i, std::array<V, 3> const &spin)
+        requires(kHelmholtz && kDimensionCount == 3) {
+        auto const add = [&](int f, int m, V change) {
+            auto &row = u[f][m];
+            cell_simd::store(row, i, cell_simd::load<V>(row, i) + change);
+        };
+        auto const rho = cell_simd::load<V>(means[3][0], i);
+        int k = 0;
+        for (int a = 0; a < 3; ++a)
+            for (int b = a + 1; b < 3; ++b) {
+                auto const x = ModeTable::pairs[a][0].high;
+                auto const y = ModeTable::pairs[b][0].high;
+                auto const dp = spin[k++];
+                add(b, x, dp);
+                add(a, y, -dp);
+                auto const dv = dp / rho;
+                add(4, x, dv * cell_simd::load<V>(means[b][0], i));
+                add(4, y, -dv * cell_simd::load<V>(means[a][0], i));
+            }
+    }
+
+    // Orthogonal projection of the limiter *change* onto symmetric
+    // momentum slopes. This is only for modal DG endpoints.
+    void preserveRotation(Subgrid &change) const requires(kHelmholtz && kDimensionCount == 3) {
+        forEachSimd<Type>(interior, [&]<typename V>(auto const &point) {
+            size_t const i = interior.flatten(point);
+            auto spin = rotation<V>(change, i);
+            if (std::experimental::all_of((spin[0] == kZero) && (spin[1] == kZero) && (spin[2] == kZero)))
+                return;
+            for (auto &p : spin) p = -p;
+            addRotation(change, np1State_, i, spin);
+        });
+    }
+
+    template <bool checkNodes = true, bool preserveSpin = false>
     static void checkPlasma(Subgrid& grid, CellBox const& box, species::Field& field,
         auto const&... onScale) requires(kHelmholtz)
     {
@@ -360,11 +413,31 @@ private:
                 if (std::experimental::all_of(keep == kOne))
                     return;
                 (onScale(i, keep), ...);
-                clearPlasmaModes(grid, i, keep);
-                // For a single species the accepted modes remain untouched
-                // during RK stages and are copied from density on commit.
-                if (mixture)
-                    clearPartialModes(field, i, keep);
+                auto const flatten = [&] {
+                    clearPlasmaModes(grid, i, keep);
+                    // For a single species the accepted modes remain untouched
+                    // during RK stages and are copied from density on commit.
+                    if (mixture)
+                        clearPartialModes(field, i, keep);
+                };
+                if constexpr (preserveSpin) {
+                    // If an endpoint failed, try its rotation alone on the
+                    // flattened mixture. Check the new polynomial at every
+                    // volume node. Fall back to the mean if still inadmissible.
+                    auto spin = rotation<V>(grid, i);
+                    flatten();
+                    for (auto &p : spin) p *= V(kOne) - keep;
+                    addRotation(grid, grid, i, spin);
+                    auto const fresh = volumeNodes<V>(readModes<V>(grid, i));
+                    auto const composition = plasmaNodes<V>(field, i);
+                    V valid(kOne);
+                    for (int q = 0; q < kNodeVolume; ++q)
+                        std::experimental::where(!nodeState(fresh, q).realizable(composition[q]), valid) = V(kZero);
+                    if (!std::experimental::all_of(valid == kOne))
+                        clearPlasmaModes(grid, i, valid);
+                } else {
+                    flatten();
+                }
             }
         });
     }
@@ -377,6 +450,7 @@ private:
         return signalSpeeds(&np1State_, partial);
     }
 
+    template <bool preserveSpin = false>
     void checkSpeciesEndpoint(Speeds *next = nullptr) {
         if constexpr (kHelmholtz) {
             if (getOptions().hydro.localPlasma()) {
@@ -388,7 +462,7 @@ private:
                 if (next)
                     *next = checkEndpointSpeeds(&species_.trial);
                 else
-                    checkPlasma(np1State_, interior, species_.trial);
+                    checkPlasma<true, preserveSpin>(np1State_, interior, species_.trial);
             }
         }
     }

@@ -16,6 +16,7 @@ struct Settings {
     // Only local CPU comparisons may depart from the reference inspiral.
     bool comparison = false, burning = true;
     double driveKmS = 100., testL1Cutoff = 1.e4;
+    bool rotationLimiter = false;
 };
 
 inline Settings input;
