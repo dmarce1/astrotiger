@@ -4,13 +4,12 @@
 
 #include <cmath>
 #include <cstdint>
-#include <numbers>
 #include <optional>
 #include <stdexcept>
 #include <utility>
 
-#include "constants.hpp"
 #include "ffe_gr.hpp"
+#include "physical_constants.hpp"
 
 namespace pulsar::v1 {
 
@@ -21,11 +20,13 @@ struct Scale {
     double lengthCm, seconds, fieldGauss, erg, statC;
 
     static Scale solar() {
-        auto const cgs = getCgsConstants();
-        Units const units(cgs.g * cgs.msol / (cgs.c * cgs.c));
-        double const l = units.code2cm(), e = units.code2erg();
-        double const b = std::sqrt(4 * std::numbers::pi * e / (l * l * l));
-        return {l, units.code2s(), b, e, b * l * l / (4 * std::numbers::pi)};
+        using P = PhysicalConstants;
+        constexpr auto l = P::solarGravitationalRadius();
+        constexpr auto e = P::solarMass() * P::speedOfLightSquared();
+        constexpr auto fourPi = 4 * P::pi();
+        auto const b = std::sqrt(fourPi * e / (l * l * l));
+        return {static_cast<double>(l), static_cast<double>(l / P::speedOfLight()),
+            static_cast<double>(b), static_cast<double>(e), static_cast<double>(b * l * l / fourPi)};
     }
 };
 
@@ -201,6 +202,9 @@ public:
 
     gr::Magnetosphere const &shell() const {
         return shell_;
+    }
+    double omega() const {
+        return omega_;
     }
     Totals const &totals() const {
         return totals_;

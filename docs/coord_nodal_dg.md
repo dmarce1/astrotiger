@@ -1,10 +1,11 @@
 # Mapped nodal Euler reference on CPU
 
 The [element](../include/coord/nodal.hpp), [spatial operator](../include/coord/nodal_hydro.hpp)
-and [stepper](../include/coord/nodal_step.hpp) use one static leaf per element,
-physical Cartesian momentum components and the [modal Euler](coord_modal_hydro.md)
+and [stepper](../include/coord/nodal_step.hpp) use one element per forest
+leaf, physical Cartesian momentum components and the [modal Euler](coord_modal_hydro.md)
 pressure, normal LLF flux and entropy tracer. One locality advances all leaves
-together. The ordinary Cartesian executables and their LGL kernels are unchanged.
+together. The charts stay fixed as leaves split and merge between steps.
+The ordinary Cartesian executables and their LGL kernels are unchanged.
 No production route, accelerator, HPX action, checkpoint, subcycling, coupled
 physics or distributed evolution is qualified here.
 
@@ -133,8 +134,18 @@ on each child. Restriction applies composite reference Gauss projection,
 then adds a spatial constant matching the sum of the physical child integrals.
 This reproduces parent $Q_p$ polynomials to quadrature accuracy while preserving
 the mean for general piecewise data. Phase 06 owns family validation, limiting
-after transfer, balancing and publication. The tests exercise remap when
-`coord/amr.hpp` is present. No evolving nodal regrid claim is made.
+after transfer, balancing and publication. With `coord/amr.hpp` and
+`coord/nodal_transfer.hpp` included, use a mutable operator and field.
+Supply a tag per current leaf and a builder that reconstructs the same
+charts and connectivity on the requested leaves.
+
+```cpp
+auto const report = coord::adaptivity::regrid<2>(
+    op, u, tags, build, cn::Transfer<2, 3>{});
+```
+
+The next call to `work.advance` reuses the stepper and resizes its scratch.
+Reacquire leaf and face references after successful publication.
 
 At $D=3,N=4$ the metric payload is $8[1+(1+D^2)N^D]=5128$ bytes per cell,
 plus topology and roots. Each Euler field occupies 3072 bytes per cell.
@@ -143,10 +154,11 @@ cache is allocated per face. Backend performance remains unmeasured.
 
 ## Verification
 
-Build `coord_nodal_operators` and `coord_nodal_evolution` from the
+Build `coord_nodal_operators`, `coord_nodal_evolution` and `coord_nodal_regrid` from the
 [CMake fragment](../cmake/coord_nodal_dg.cmake) inside `BUILD_TESTING`.
-Use `ctest -R '^Coord[.]Nodal[.]' -V` for all four tests. Measurements below
-used a private CMake build on Sagan, base `13dd6fcc`, GCC 15.2, C++23,
+Use `ctest -R '^Coord[.]Nodal[.]' -V` for all five tests.
+The original operator and fixed-mesh evolution measurements used a private
+CMake build on Sagan, base `13dd6fcc`, GCC 15.2, C++23,
 `-march=native -fno-fast-math -ffp-contract=off` and Release `-O3 -DNDEBUG`.
 Debug `-O0 -g1` with UBSan repeated operators, shock and steps. The Release
 transport study uses the largest grids. The shared transfer test used a
@@ -230,3 +242,84 @@ RK took 71 accepted steps with five retries and ADER took 69 with none.
 The maximum absolute budget residual for any component across the shock and
 transport runs was below $2.54\times10^{-15}$. The regression threshold is
 $(256+24n_{\rm steps})\epsilon(1+|Q_0|+|B|)$ for those source-free tests.
+
+### Changing the mesh during evolution
+
+[Zanotti et al., §5.1](https://arxiv.org/pdf/1412.0081) describe projection
+to finer cells and averaging back in Cartesian ADER-DG. [Yang and Fu](https://arxiv.org/abs/2604.21600)
+study conservative, positive transfer and compare interface fluxes on curved
+2:1 DGSEM meshes. The search found no close precedent for this annular
+test using projected Gauss metrics and both time integrators. The checks
+below address a prescribed sequence of tags for smooth Euler transport.
+They provide no entropy-stability guarantee or automatic tagging criterion.
+
+The [regrid test](../tests/coord_nodal_regrid.cpp) uses two angularly
+periodic annuli with radii $[0.4,1]$ and $[1,1.6]$. For $\gamma=5/3$,
+$p=0.45$ and $v=(1,0.25)$, prescribe the smooth contact
+
+$$
+ \rho(x,t)=1+0.2\exp(-3\|x-(0.8,0.6)-(t-0.09)v\|^2).
+$$
+
+Use its exact exterior states at the two radial boundaries. Start each
+root with $n\times n$ leaves for $n=4,8,16$. Advance $Q_2$ to $t=0.18$
+with CFL 0.5, calling the public regrid operation at 0.02, 0.06, 0.10 and
+0.14. At the first and third events split the first quadrant of the inner
+root on $[0.7,1]$. At the second and fourth split the upper half of the
+outer root on $[1,1.3]$. Merge the previously split families each time.
+This alternates the coarse side of the circular seam. The finest case
+started with 512 leaves and ended with 704 after 192 splits and 128 merges.
+Both methods took 49, 98 and 192 accepted steps.
+
+Each run verifies that the exact peak crosses a hanging tile strictly
+inside one accepted step. At $n=16$ both methods bracketed $t=0.09$ with
+$[0.089857949,0.090762735]$. The initial nodal maximum was inside the
+unit circle and the final sampled maximum was at $r=1.08577$. At the
+end of the crossing step, reevaluate the numerical mortar flux over the
+first quadrant of the circle and compare to the analytic mass flux using
+24-point angular Gauss quadrature. Separately integrate both radial
+boundary fluxes over all quadrants and time with this angular rule and
+10 time points. The reference net outward mass was 0.008391690.
+
+For a level with $m$ leaves per axis, the polar Jacobian on the local
+reference square is $0.3\pi r/m^2$. A separate tensor rule with 10 points
+per axis evaluates the density interpolant and absolute and squared errors.
+Normalize by physical area, globally and on the final layer of leaves
+touching either side of $r=1$. The following Release measurements use
+the finest grid and the rates from $n=8$ to $16$. Each doubling must give
+a rate above 2.15 for all four density norms and both absolute flux errors,
+allowing the same margin below order three as the fixed-mesh tests.
+
+| Method | Global L1 / RMS | Seam L1 / RMS | Global rates | Seam rates | Arc flux error | Outward mass error |
+|---|---:|---:|---:|---:|---:|---:|
+| RK3 | 1.407e-4 / 2.879e-4 | 1.504e-4 / 3.048e-4 | 2.65 / 2.73 | 2.69 / 2.63 | 8.293e-6 | 5.566e-8 |
+| ADER3 | 1.407e-4 / 2.877e-4 | 1.503e-4 / 3.044e-4 | 2.65 / 2.73 | 2.69 / 2.63 | 8.382e-6 | 6.512e-8 |
+
+Compute all five physical integrals independently by a three-point tensor
+rule, exact for the linear Jacobian times $Q_2$. Let $R_i$ denote the change
+across regrid $i$ and $B$ the accumulated outward numerical flux on accepted
+steps. Across the six Release runs and all components, $\sum_i|R_i|$ was
+below $9.53\times10^{-16}$, $|\Delta Q+B-\sum_i R_i|$ below
+$7.33\times10^{-16}$ and $|\Delta Q+B|$ below $1.55\times10^{-15}$.
+Each regrid must preserve its integral and agree with its reported change
+within $128\epsilon(1+|Q_{\rm before}|)$. Both step and total defects
+must stay within $(128+8n_{\rm steps})\epsilon(1+|Q_0|+|B|)$.
+There were no accepted sources, floors, retries or limiter contractions
+on the smooth trajectory. Minimum sampled nodal density, thermal pressure
+and tracer were 0.97922, 0.45 and 0.78992.
+
+Three controls exercise failure and recovery. A late child with an
+inadmissible mean rejects the entire regrid, preserving the operator,
+field and their storage. Limiting the parent with $\theta=0.26608$
+allows a conservative retry. Coarsening a sharp radial jump activates
+the transfer limiter with $\theta=0.67336$, restoring a positive
+inner trace while preserving the physical amount. After the second regrid at $n=4$,
+a large density sink exhausts the retry budget of each integrator. The
+accepted field and storage survive and both methods resume with the
+same scratch.
+
+These regrid results used the integrated headers at base `e365ea43` on Sagan
+with GCC 15.2, C++23, `-march=native` and Release `-O3 -DNDEBUG`. The same
+six cases and controls passed in Debug with `-Og -g1`, libstdc++ assertions,
+AddressSanitizer and UndefinedBehaviorSanitizer. The tested CTest name is
+`Coord.Nodal.regrid`.

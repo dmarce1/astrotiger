@@ -10,7 +10,7 @@
 #include <utility>
 #include <vector>
 
-#include "coord/amr_modal.hpp"
+#include "coord/amr_checkpoint_disk.hpp"
 #include "coord_modal_common.hpp"
 
 namespace {
@@ -20,7 +20,7 @@ namespace ca = coord::adaptivity;
 using Op = cm::Operator<2, 2>;
 using State = Op::State;
 using cf::Index;
-using ca::Tag;
+using Run = ca::DiskEuler;
 
 constexpr Point<2> velocity{0.54, 1.};
 constexpr double finish = 0.25;
@@ -90,32 +90,9 @@ Errors measure(Op const &op, Op::Field const &u) {
 }
 
 Errors run(int level) {
-    auto const mesh = cf::coreWedges<2>();
-    auto const roots = wedges<2>();
-    auto const build = [&](auto leaves) { return Op(mesh, roots, std::move(leaves)); };
-    auto op = build(cf::uniform<2>(std::vector<int>(5, level)));
-    auto u = op.project([](auto const &x) { return exact(x, 0.); });
-    auto const initial = totals(op, u);
-    std::array<long double, Op::fields> flux{}, remapped{};
-    int splits = 0, merges = 0, steps = 0, seamChanges = 0, previous = -1;
+    int seamChanges = 0, previous = -1;
     bool centerOnTile = false;
-    double time = 0.;
-    auto const regrid = [&] {
-        std::vector<Tag> tags(op.size());
-        for (Index i = 0; i < op.size(); ++i) {
-            auto const &leaf = op.leaf(i);
-            auto const x = evaluate(op.root(i), cf::bounds(leaf), {}).x;
-            // The wedge has larger physical cells than the central square.
-            double const r2 = radius2(x, time);
-            int const goal = level + int(r2 < 0.36 * 0.36) +
-                int(leaf.root == 3 && r2 < 0.24 * 0.24);
-            tags[i] = goal > leaf.level ? Tag::refine :
-                goal < leaf.level ? Tag::coarsen : Tag::keep;
-        }
-        auto const budget = ca::regrid<2>(op, u, tags, build, ca::ModalTransfer<2, 2>{});
-        splits += budget.splits;
-        merges += budget.merges;
-        for (int f = 0; f < Op::fields; ++f) remapped[f] += budget.delta[f];
+    auto const inspectSeam = [&](Op const &op) {
         int hanging = 0;
         centerOnTile = false;
         double span = 0.;
@@ -137,39 +114,37 @@ Errors run(int level) {
         if (previous >= 0 && previous != hanging) ++seamChanges;
         previous = hanging;
     };
-    regrid();
-    regrid();
-    auto const bc = [](auto, auto const &p, double t, auto const &) { return exact(p.x, t); };
+    Run simulation(Run::Parameters{.level = level}, inspectSeam);
+    auto const &op = simulation.op();
+    auto const &u = simulation.field();
+    auto const &h = simulation.ledger();
     Op::Scratch work;
     bool crossed = false;
-    for (int event = 1; event <= 8; ++event) {
-        double const end = finish * event / 8;
-        while (time < end) {
-            auto const step = op.advance(u, work, time, end - time, 0.62, bc);
-            require(step.minTheta == 1 && step.dt > 0 && !step.retries, "smooth RK step");
-            for (int f = 0; f < Op::fields; ++f) flux[f] += step.boundary[f];
-            if (time < 0.12 && time + step.dt >= 0.12) crossed = centerOnTile;
-            time += step.dt;
-            ++steps;
-        }
-        regrid();
+    while (!simulation.finished()) {
+        auto const time = h.time;
+        auto const event = h.event;
+        simulation.advance(work);
+        require(h.minTheta == 1 && h.lastDt > 0 && !h.retries, "smooth RK step");
+        if (time < 0.12 && h.time >= 0.12) crossed = centerOnTile;
+        if (h.event != event) inspectSeam(op);
     }
+    require(h.time == finish && h.event == 8, "exact final synchronization");
     auto const final = totals(op, u);
     long double worst = 0;
     for (int f = 0; f < Op::fields; ++f) {
-        auto const defect = final[f] - initial[f] + flux[f];
-        auto const scale = 1 + std::abs(initial[f]) + std::abs(flux[f]);
-        near(defect, 0., (128 + 8 * steps) * eps * scale, "global physical budget");
-        near(remapped[f], 0., 128 * eps * scale, "cumulative remap budget");
+        auto const defect = final[f] - h.initial[f] + h.boundary[f];
+        auto const scale = 1 + std::abs(h.initial[f]) + std::abs(h.boundary[f]);
+        near(defect, 0., (128 + 8 * h.steps) * eps * scale, "global physical budget");
+        near(h.remap[f], 0., 128 * eps * scale, "cumulative remap budget");
         worst = std::max(worst, std::abs(defect));
     }
     auto const errors = measure(op, u);
-    std::cout << "n=" << (1 << level) << " steps=" << steps << " leaves=" << op.size()
-              << " splits=" << splits << " merges=" << merges << " seamChanges=" << seamChanges
+    std::cout << "n=" << (1 << level) << " steps=" << h.steps << " leaves=" << op.size()
+              << " splits=" << h.splits << " merges=" << h.merges << " seamChanges=" << seamChanges
               << " crossed=" << crossed << " maxBudget=" << worst << " L1,L2 global,seam=";
     for (double e : errors) std::cout << ' ' << e;
     std::cout << std::endl;
-    require(crossed && merges && splits && seamChanges, "dynamic 2:1 seam coverage");
+    require(crossed && h.merges && h.splits && seamChanges, "dynamic 2:1 seam coverage");
     return errors;
 }
 

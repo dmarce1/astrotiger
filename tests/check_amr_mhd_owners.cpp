@@ -196,6 +196,15 @@ size_t run(bool ct, bool ader, bool subcycle, int ratio, bool weno = false, bool
         old = layout;
         prior = owners;
         require(serial.regrid(layout) && actual.regrid(layout) && serial.coarseFineFaces(), "regrid");
+        // GLM has no edge packets to witness a coarse-fine cut. Check the
+        // actual face partition in addition to the owner work counters.
+        if (D == 3 && weno && !ct && d::sites() > 1) {
+            amr::ExchangePlanD<D> const plan(layout, actual.baseWidth(),
+                amr::validateLayout(layout, actual.baseWidth(), actual.maxLevel()), false);
+            require(std::any_of(plan.interfaces.begin(), plan.interfaces.end(), [&](auto const &f) {
+                return f.half >= 0 && owners[f.left.patch] != owners[f.right.patch];
+            }), "no remote mixed WENO face");
+        }
         compare(serial, actual);
         typename Mesh::Potentials before;
         if (ct)
@@ -490,6 +499,8 @@ int main(int argc, char **argv) {
                     moved += run<2, 3>(ct, ader, true, 3);
                     moved += run<2, 2>(ct, ader, true, 2);
                     moved += run<2, 3>(ct, ader, true, 2, true);
+                    size_t const migrated = run<3, 3>(ct, ader, true, 2, true);
+                    require(d::sites() == 1 || migrated, "no 3D WENO owner migration");
                 }
                 require(d::sites() == 1 || moved, "no owner migration");
             }

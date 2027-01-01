@@ -54,7 +54,7 @@ config=Release
 build=/var/tmp/stellar-magnetosphere-$config
 cmake -S tests/stellar_magnetosphere -B "$build" -DCMAKE_BUILD_TYPE="$config" \
   -DCMAKE_CXX_COMPILER=g++-15 \
-  -DCMAKE_CXX_FLAGS_DEBUG="-Og -g1 -fsanitize=undefined -fno-sanitize-recover=undefined"
+  -DCMAKE_CXX_FLAGS_DEBUG="-O1 -g1 -fsanitize=undefined -fno-sanitize-recover=all"
 cmake --build "$build" -j1
 ctest --test-dir "$build" -j1 --output-on-failure
 "$build"/check_surface --gtest_filter=Surface.*
@@ -63,6 +63,8 @@ ctest --test-dir "$build" -j1 --output-on-failure
 "$build"/stellar_magnetosphere dipole live
 "$build"/stellar_magnetosphere tilted live
 "$build"/stellar_magnetosphere magnetic live
+"$build"/stellar_magnetosphere magnetic live_inertia 0.5 12 65 40 8 1
+"$build"/stellar_magnetosphere tilted live_inertia 0.1 12 49 12 12 1
 ```
 
 Positional arguments after model and mode are end time, stellar shells,
@@ -137,6 +139,86 @@ $\Omega=\alpha v/C-\beta^\phi$. The evolution uses gamma 2.
 The diagnostic `thermal_excess` integrates $p-(p_0/\rho_0^2)\rho^2$
 over proper volume. It measures numerical entropy production in this ideal
 model. There is no resistive or return-current heating.
+
+### Optional electric reaction of the conductor
+
+Use `live_inertia` or set `setup.surfaceInertia = true` on a live
+`stellar::Setup`. Prescribed rotation ignores this switch. The original `live`
+mode leaves it off. With the switch on, couple the field at the innermost
+exterior node to the stellar surface. The node has half weight in the
+radial quadrature. Enforcing its electric field after each stage supplies
+an extra electromagnetic impulse. Applying only the nodal stress to the
+star leaves that impulse unbalanced. For a related scalar wave problem
+with boundary storage, see [Umeda, Wakasugi & Yoshikawa,
+§3](https://arxiv.org/pdf/2104.00398#page=7). The following ring
+calculation is specific to this stationary metric and stellar recovery.
+
+Let $\mathcal B^a,\mathcal D^a$ denote densitized contravariant magnetic
+and electric components and $h_a,e_a$ the covectors in the two curls.
+At the conductor, the difference $q$ between the enforced electric rate
+and Ampère's law adds field torque and power per unit coordinate angle
+
+$$
+T=V_e C(q\times B)_\phi,\qquad
+P=V_e\mathcal E\cdot q=\Omega T,\qquad V_e=\sqrt{\gamma}/2.
+$$
+
+The ideal current drops out of both expressions. Differentiate the
+conductor condition, use the discrete Faraday curl for the poloidal
+field and sum over longitude. The centered azimuthal difference is
+skew and the metric and angular speed are constant around a ring.
+The corresponding azimuthal terms therefore vanish in the ring sum.
+For radial index spacing one, the remaining contribution per subface
+before multiplying by $d\theta\,d\phi$ is
+
+$$
+L+\mathcal I_e\dot\Omega
+=\tfrac12\left[
+  \mathcal B^s_0(h_{\phi0}-h_{\phi1})+\mathcal D^s_0e_{\phi1}
+  -\mathcal B^\theta_0\partial_\theta h_{\phi0}\right]
+ +\frac{V_e C^2}{\alpha}|B_p|^2\dot\Omega .
+$$
+
+Indices 0 and 1 denote the surface and its first exterior neighbor.
+Each uses its own lapse and azimuthal length. The polar derivative uses
+the same half-turn across a pole as the evolution. Form the products
+before summing all fine subfaces of a stellar ring. Call the integrated
+coefficients $L_r$ and $I_r$.
+
+Use provisional stellar rates **after** the nodal traction and winding
+update. For the last stellar volume $V_s$, differentiating the gamma-two
+Valencia recovery at fixed density $D$ and poloidal field gives
+
+$$
+\begin{aligned}
+I_s &= V_s C_s^2(DW^3+2pW^2+|B_{p,s}|^2)/\alpha_s,\\
+H &= \dot K-\Omega\dot J-\alpha_s C_s B_{\hat\phi}\dot F,\quad
+F= V_s B_{\hat\phi}/C_s,\\
+R &= \dot J-2vW^2 C_s H/\alpha_s .
+\end{aligned}
+$$
+
+Subtracting a torque $T_r$ and power $\Omega T_r$ leaves $H$ unchanged.
+The coupled stage therefore needs a single scalar solve per ring,
+
+$$
+\dot\Omega=(R-L_r)/(I_s+I_r),\qquad T_r=L_r+I_r\dot\Omega .
+$$
+
+Subtract $T_r$ from the stellar angular momentum rate and $\Omega T_r$
+from its Killing energy rate, using the input angular speed. The usual
+conservative update and primitive recovery then determine the new speed.
+No measured residual enters the update. The field storage is already in
+the exterior quadrature. The reaction can be appreciable during startup
+and represents the grid’s boundary storage.
+
+
+In a tracked step, `Budget::surface` includes `Budget::reaction`.
+Subtract the latter to recover the integrated nodal traction. Use
+`Budget::escaped` for the original outer nodal integral and
+`Budget::outgoing` for the characteristic flux. Use only one of these
+outer fluxes in a balance. The example labels the corresponding signed
+residuals `residual` and `numerical_residual`.
 
 ## Optional volume current
 
@@ -220,6 +302,67 @@ linear model its square is the energy fraction. Evaluate it from the
 evolved surface speed at short time, before the inner boundary can return
 a signal. Finite curvature and startup transients limit this comparison.
 
+### How to interpret the energy balance
+
+[Paschalidis & Shapiro, Appendix B](https://arxiv.org/pdf/1310.3274#page=18)
+derive energy conservation from the other continuum force-free equations.
+[McKinney, §§2.4–2.5](https://academic.oup.com/mnras/article/367/4/1797/1747717)
+discusses the distinction between a redundant energy equation and the
+losses from enforcing a drift limit. [Mahlmann & Aloy, §4.1](https://arxiv.org/pdf/2109.13936#page=10)
+separate several sources of numerical dissipation. [Carrasco et al.,
+§II](https://arxiv.org/pdf/1805.04123#page=3) use summation-by-parts
+derivatives with characteristic penalties to handle a rotating conducting
+boundary. Their stability estimate allows boundary terms. It does not
+guarantee exact conservation of a sampled Killing current.
+
+For a related stellar coupling, [Burnaz, Most & Bransgrove, §II](https://arxiv.org/html/2508.18033v1#S2)
+drive an exterior with previously computed crust motions. [Qu &
+Bransgrove, §4.3](https://arxiv.org/pdf/2508.12567#page=8) approximate
+the exterior reaction by a radiation force. I found no exact precedent for
+the complete live torsional feedback and discrete balance used here.
+
+The optional **auditStep** trace keeps this raw residual. It accumulates
+four signed changes independently, with positive signs for additions
+to the exterior. It uses the ideal volume solver only. The ordinary
+steppers do no extra work for this audit.
+
+* **Conductor** measures the electric increment required to enforce the
+  stellar velocity instead of using the unconstrained Ampère curl. For an
+  electric increment $\delta E$ the linear responses per proper volume
+  are $\mathcal E\cdot\delta E$ and $C(\delta E\times B)_\phi$,
+  where $\mathcal E=\alpha E+\beta\times B$. At the conductor the ideal
+  current has zero work and axial torque. This term measures a change
+  in the field stored in the half-weight endpoint.
+* **Penalty** uses the same linear responses to the outer incoming
+  characteristic penalty in the electric equation. Either boundary
+  term can have either sign. As an independent check, evaluate the flux
+  $F^*$ with the incoming characteristic set to zero in the magnetic
+  trace, $B_\theta^*=-E_\phi$ and $B_\phi^*=E_\theta$. The metric shift
+  stays in both fluxes. On the spherical outer boundary the radial
+  half weight cancels the factor of two in the penalty, giving
+  $\int F^* dt+Q_\mathrm{penalty}=\int F^\mathrm{outer} dt$.
+  This changes neither stored fields nor the raw surface measurement.
+* **Poles** measures the two polar endpoints of the centered derivative.
+  In the polar sum, interior neighbor pairs cancel. Each reflected
+  neighbor at a pole couples $k$ and $k+N_\phi/2$ with the same sign.
+  The radial summation by parts uses half weights at the endpoints
+  and the azimuthal derivative is skew on a periodic ring.
+* **Time** follows the quadratic identity of [Ketcheson, §1.1](https://arxiv.org/pdf/1905.09847#page=3).
+  For an SSP stage $Y=aU_0+w(X+d)$ before the force-free projection,
+  $a=1-w$, the change beyond the blended first variation of either
+  quadratic density is
+  $w[Q(d)-a Q(U_0-X-d)]$. At the conductor use the electric increment
+  implied by its output and the same blend. Post-blend increments at
+  the three stages carry the remaining weights $1/6,2/3,1$.
+  The electric projections remain in the original signed repair budget.
+
+The example computes `unexplained` by adding the applied reaction to
+the raw residual, then subtracting the four independently measured terms.
+The added reaction restores the nodal traction convention for this
+identity. It never alters either reported residual.
+A small unexplained remainder alone cannot validate the surface torque
+or the outgoing luminosity.
+
 ### Resolution of the startup transient
 
 The original comparison required a monotone decrease of both thermal
@@ -251,9 +394,9 @@ The tilted and magnetic dipoles have separate budget tables in the
 test output. Keep the shell count fixed and refine the tilted exterior
 radially, the axisymmetric equilibrium radially and in latitude.
 
-### Measured checks
+### Original controls without the reaction
 
-The standalone GCC 15.2 Release and Debug (UBSan) suites both passed
+The original standalone GCC 15.2 Release and Debug (UBSan) suites both passed
 31 tests, including the pre-existing force-free cases. The four example
 invocations in the standalone CMake file also passed in each build.
 All tested stages use the same surface traction. The live checks compare
@@ -309,6 +452,76 @@ is 54% of the transfer and the angular residual has grown in magnitude
 under refinement. The finest tilted energy residual is still 35% in
 magnitude. The rings respond to the computed stress, but these short
 transients cannot establish converged magnetospheric luminosities.
+
+### Live reaction compared with the original trajectory
+
+The two builds (GCC 15.2 Release and Debug with UBSan) now pass
+36 tests each and six examples each. The 56 balance rows for 14 paired
+runs agree at printed precision. Checks cover the minimum three radial
+nodes, both trace lengths, all three stages, tracking on and off, a
+3:1 polar ratio, prescribed rotation, and voltage patches adjacent to
+the two boundaries. The full decomposition uses ideal volume cells.
+The measurements below use 12 stellar shells, a 1:1 polar ratio and
+the same end times, azimuth counts and initial conditions as above.
+
+**Stellar response at full CFL.** The magnetic case uses 65 × 40 exterior
+radial nodes and rings, the tilted case 49 × 12. Positive mean torque
+here means spin-down and equals $-\Delta J_\star/t$. The integrated
+reaction is already included in the loss from the star.
+
+| Case | Mode | $-\Delta K_\star$ | $-\Delta J_\star$ | Mean torque | Reaction work | Reaction impulse |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Magnetic | Original | 1.72546e-11 | 1.14345e-9 | 2.28689e-9 | 0 | 0 |
+| Magnetic | Reaction | 1.95270e-11 | 1.29404e-9 | 2.58807e-9 | 2.27241e-12 | 1.50590e-10 |
+| Tilted | Original | 2.18716e-6 | 2.18751e-5 | 2.18751e-4 | 0 | 0 |
+| Tilted | Reaction | 2.18088e-6 | 2.18122e-5 | 2.18122e-4 | -6.26043e-9 | -6.26361e-8 |
+
+**Signed exterior balance after enabling the reaction.** Keep the raw
+outer nodal flux in $R$. Replace only this flux by the independently
+evaluated characteristic flux in $R^*$. For example, on the magnetic
+grid this accounting choice alone reduces the original energy residual
+from $9.356\times10^{-12}$ to $2.371\times10^{-12}$. The changed
+stellar evolution then reduces $R_K^*$ to $9.822\times10^{-14}$.
+
+| Case | $Q$ | Field change | Outgoing | Removed | $R$ | $R^*$ |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Magnetic | $K$ | -8.69605e-12 | 2.69773e-11 | 1.34399e-12 | 7.08339e-12 | 9.82226e-14 |
+| Magnetic | $J$ | 1.20908e-9 | 8.22037e-11 | 2.23127e-12 | -4.00783e-11 | -5.17675e-13 |
+| Tilted | $K$ | -3.16236e-5 | 3.23713e-5 | 1.41120e-6 | -7.57392e-7 | -2.20074e-8 |
+| Tilted | $J$ | 1.13020e-5 | 1.03929e-5 | 9.68716e-8 | -1.01849e-7 | -2.03836e-8 |
+
+**Spatial and temporal checks.** Each entry is $100R_Q^*/T_Q$ with the
+signed characteristic residual and the actual surface transfer in that
+run. Both modes use the same definition. The fractional CFL rows use
+the Release example with the indicated grid and timestep fraction.
+
+| Model | Nodes × rings | CFL fraction | $K$ original | $K$ reaction | $J$ original | $J$ reaction |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Magnetic | 17 × 10 | 1 | 23.245 | 14.552 | 7.643 | 0.051 |
+| Magnetic | 33 × 20 | 1 | 13.686 | 2.478 | 10.903 | -0.031 |
+| Magnetic | 65 × 40 | 1 | 13.739 | 0.503 | 13.125 | -0.040 |
+| Magnetic | 65 × 40 | 0.5 | 13.541 | 0.329 | 13.147 | -0.020 |
+| Magnetic | 65 × 40 | 0.25 | 13.519 | 0.309 | 13.158 | -0.010 |
+| Tilted | 49 × 12 | 1 | -1.293 | -1.009 | -0.380 | -0.093 |
+| Tilted | 49 × 12 | 0.5 | -6.053 | -5.783 | -0.322 | -0.035 |
+| Tilted | 49 × 12 | 0.25 | -6.733 | -6.465 | -0.297 | -0.011 |
+| Tilted | 49 × 24 | 1 | 0.445 | 0.858 | -0.486 | -0.077 |
+| Tilted | 49 × 24 | 0.5 | -1.807 | -1.403 | -0.444 | -0.035 |
+| Tilted | 49 × 24 | 0.25 | -2.186 | -1.784 | -0.426 | -0.016 |
+| Tilted | 49 × 48 | 1 | 0.203 | 0.646 | -0.490 | -0.051 |
+| Tilted | 49 × 48 | 0.5 | -0.636 | -0.197 | -0.464 | -0.024 |
+| Tilted | 49 × 48 | 0.25 | -0.819 | -0.381 | -0.452 | -0.012 |
+
+The magnetic energy trend improves across the grids. The angular
+residual changes sign and lacks a monotone spatial trend. For the tilted
+field, reducing the timestep alone exposes the polar discretization error.
+At 49 × 12 with the reaction, the full-step polar and time contributions
+to energy are $-1.470\times10^{-7}$ and $+1.250\times10^{-7}$. Their
+partial cancellation makes that result look more accurate. At 24 and 48
+rings the reaction even increases the magnitude of the full-step energy
+residual. The quarter-step sequence has a smaller residual on each
+successive polar grid. These are short startup measurements on a fixed
+geometry. They do not demonstrate convergence of the global luminosity.
 
 ## Separate evolving-geometry verification
 

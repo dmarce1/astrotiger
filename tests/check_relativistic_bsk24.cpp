@@ -6,6 +6,7 @@
 #include <exception>
 #include <limits>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 #include "relativistic_amr.hpp"
@@ -536,6 +537,149 @@ void metricUpdate() {
     }
 }
 
+// Congruence by a sheared frame changes the coordinate eigenvalues,
+// but leaves the generalized rates of compression unchanged.
+void metricFrame() {
+    constexpr double c[3][3]{{2, 1, .5}, {0, 1, 1}, {0, 0, .5}};
+    for (int k = 0; k < 3; ++k) {
+        fo::State g{};
+        g[fo::logAlpha] = std::log(.5);
+        for (int i = 0; i < 3; ++i) {
+            for (int j = i; j < 3; ++j) {
+                for (int a = 0; a < 3; ++a) {
+                    double const w = c[a][i] * c[a][j];
+                    // Eigenvalues (6, -3, -3) plus an isotropic trace.
+                    g[fo::metric(i, j)] += w;
+                    g[fo::at(i, j)] += w * (a == k ? 8 : -1);
+                }
+            }
+        }
+        double const inverse = metricInverseStep(g, .01);
+        require(std::abs(inverse * 5 - 6) < 2.e-12, "frame-dependent compression bound");
+        require(metricInverseStep(g, 2.) == 2., "unnecessary metric restriction");
+        g[fo::B(2, 0)] = 1;
+        require(metricInverseStep(g, .01) == .01, "unexpected shift-gradient bound");
+        g[fo::B(2, 0)] = 0;
+        g[fo::beta + k] = .5;
+        require(metricInverseStep(g, .01) == .01, "unexpected shift bound");
+    }
+}
+
+// A homogeneous shear has no spatial CFL restriction in the continuum.
+// At h=24 the DG wave step exceeds the forward Euler collapse time 1/2.
+// Its last first-Picard slice already fails, freezing the whole predictor.
+void metricTimestep() {
+    using Local = Grid<3, valencia::Coupled, 3>;
+    auto p = parameters();
+    p.gravity.harmonic = false;
+    auto initial = [](auto) {
+        auto s = cold(0, 1.e-5);
+        s.geometry[fo::at(0, 0)] = 1;
+        s.geometry[fo::at(1, 1)] = s.geometry[fo::at(2, 2)] = -.5;
+        return s;
+    };
+    auto wave = [&](double h) {
+        double speed = 0;
+        for (int d = 0; d < 3; ++d) speed += fo::maxSpeed(initial(0).geometry, d, p.gravity);
+        return (.55 / 5) / ((1 / h) * speed);
+    };
+    Local grid({2, 0, 2, 48., true, false}, p);
+    grid.initialize(initial, coarse);
+    double const dt = grid.timestep(.55);
+    require(wave(24) > .5, "need a wave step past metric collapse");
+    try {
+        grid.stepLocal(wave(24), 1);
+        throw std::runtime_error("accepted an oversized metric step");
+    } catch (std::domain_error const &e) {
+        require(std::string_view(e.what()) == "FO-CCZ4 needs a positive definite spatial metric" &&
+            grid.retries() > 0, "expected frozen-predictor metric failure");
+    }
+    grid.initialize(initial, coarse);
+    require(std::abs(grid.timestep(1) - 5. / 12) < 2.e-15, "subcell margin lost");
+    grid.stepLocal(dt, 1);
+    require(std::abs(dt - .275) < 2.e-15, "metric strain bound");
+    grid.visit([](auto, auto const &s, double, int) {
+        require(std::abs(fo::Metric(s.geometry).det - 1) < 1.e-13, "metric projection");
+        require(valencia::admissible(s.geometry, s.fluid, eos), "invalid gas after shear step");
+    });
+    for (bool fixed : {false, true}) {
+        p.fixedMetric = fixed;
+        double const h = fixed ? 24 : 1;
+        Local control({2, 0, 2, 2 * h, true, false}, p);
+        control.initialize(initial, coarse);
+        require(control.timestep(.55) == wave(h), "changed a wave-limited or fixed-metric step");
+    }
+}
+
+// Every final Picard slice is admissible here. Integrating the metric
+// rate over those slices produces a negative xx component at the endpoint.
+void metricEndpoint() {
+    using Local = Grid<3, valencia::Coupled, 3>;
+    auto p = parameters();
+    p.gravity.harmonic = false;
+    auto s = cold(0, 1.e-5);
+    s.geometry[fo::theta] = 6.75;
+    s.geometry[fo::at(0, 0)] = 2.5;
+    s.geometry[fo::at(1, 1)] = s.geometry[fo::at(2, 2)] = -1.25;
+    double const dt = .1;
+    using Element = std::array<valencia::State, 27>;
+    Element e;
+    e.fill(s);
+    fo::ElementSolver<3, 3, valencia::Coupled> original(p);
+    auto const q = original.advance(e, .125, dt, false, nullptr);
+    require(q.front() != q.back() && e[0].geometry[0] < 0, "need a failed time-dependent update");
+    for (auto const *slice : q) (void)fo::Metric((*slice)[0].geometry);
+
+    Element incoming;
+    for (bool limited : {false, true}) {
+        fo::ElementSolver<3, 3, valencia::Coupled> checked(p), reference(p);
+        auto run = [&](double step) {
+            e.fill(s);
+            auto const trial = checked.advance(e, .125, step, limited, nullptr,
+                metricTrial<true>(incoming, p, false));
+            // The very next incoming face can overwrite the whole backup.
+            incoming.fill({});
+            for (auto const *slice : trial) require(slice != &incoming, "trace aliases incoming face");
+            return trial;
+        };
+        auto const retry = run(dt);
+        require(retry.front() == retry.back() && checked.statistics().predictorFallbacks == 1 &&
+            checked.statistics().limitedCells == 1, "missing or double-counted volume retry");
+        for (auto const &u : *retry.front())
+            require(u.geometry == s.geometry && u.fluid == s.fluid, "retry used a partial trial state");
+
+        double const small = .001;
+        auto const normal = run(small);
+        Element direct;
+        direct.fill(s);
+        auto const qr = reference.advance(direct, .125, small, limited, nullptr);
+        require(qr.front() != qr.back() && checked.statistics().predictorFallbacks == 1,
+            "changed a valid predictor");
+        auto same = [](Element const &a, Element const &b) {
+            for (int i = 0; i < 27; ++i)
+                require(a[i].geometry == b[i].geometry && a[i].fluid == b[i].fluid,
+                    "unnecessary volume or trace change");
+        };
+        same(e, direct);
+        for (int t = 0; t < 3; ++t) same(*normal[t], *qr[t]);
+    }
+    Local grid({2, 0, 2, 16., true, false}, p);
+    grid.initialize([&](auto) { return s; }, coarse);
+    require(dt <= grid.timestep(.55), "step outside strain bound");
+    grid.stepLocal(dt, 1);
+    require(grid.retries() == grid.cells() && grid.limited() == grid.cells(), "endpoint retry accounting");
+    auto expected = s.geometry;
+    auto rate = fo::rhs(s.geometry, {}, p.gravity);
+    valencia::addMatter(rate, valencia::Point(s.geometry, s.fluid, eos), p.gravity);
+    for (std::size_t f = 0; f < rate.size(); ++f) expected[f] += dt * rate[f];
+    fo::project(expected);
+    grid.visit([&](auto, auto const &u, double, int) {
+        for (std::size_t f = 0; f < rate.size(); ++f)
+            require(std::abs(u.geometry[f] - expected[f]) < 1.e-13, "unexpected frozen RHS or face trace");
+        require(valencia::admissible(u.geometry, u.fluid, eos), "invalid rescued state");
+    });
+}
+
 template <int N>
 void openBoundary() {
     auto p = parameters();
@@ -572,6 +716,9 @@ int main() try {
     atmosphere();
     metricNet();
     metricUpdate();
+    metricTimestep();
+    metricFrame();
+    metricEndpoint();
     openBoundary<1>();
     openBoundary<3>();
     std::puts("BSk24 cold restriction, atmosphere, ADER-DG and boundary budgets passed");
