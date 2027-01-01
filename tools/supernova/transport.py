@@ -49,6 +49,24 @@ def _chain(t):
     return exp(-t / TAU_NI), made, co
 
 
+def _iron_from_nickel(nickel, t, made):
+    x = t / TAU_NI
+    if x > .01:
+        return nickel * max(0., -expm1(-x) - made)
+    # The two O(x) fractions cancel at early times. Expand the Bateman
+    # daughter directly as xy times the series in x and y through degree 5.
+    # Since y/x < .08, the omitted terms are below 6e-17 in relative size.
+    y = t / TAU_CO
+    power = symmetric = 1.
+    coefficient = series = .5
+    for n in range(3, 8):
+        power *= x
+        symmetric = power + y * symmetric
+        coefficient /= -n
+        series += coefficient * symmetric
+    return nickel * x * y * series
+
+
 def shell_densities(edges, masses, isotopes, order=1):
     """Validate the velocity grid and inventories and return t^3 rho in cgs."""
     return _shell_grid(edges, masses, isotopes, order)[1]
@@ -222,7 +240,7 @@ def light_curve(edges, masses, isotopes, days, *, kappa_gamma=0.025,
             luminosity = stored * t / diffusion2
             r = _photosphere(t, edges, rho, kappa_optical)
             temp = (luminosity/(4*pi*SIGMA*r*r))**0.25 if r else None
-            fe = iron - cobalt*expm1(-t/TAU_CO) + nickel*max(0.0, -expm1(-t/TAU_NI)-made)
+            fe = iron - cobalt*expm1(-t/TAU_CO) + _iron_from_nickel(nickel, t, made)
             epochs.append(Epoch(t/DAY, gamma, positrons, heating, leakage, luminosity,
                                 r, temp, ni, co, fe, generated, escaped, stored, radiated, work))
     return epochs

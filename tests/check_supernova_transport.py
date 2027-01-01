@@ -41,6 +41,31 @@ class Transport(unittest.TestCase):
         self.assertEqual(p.deposited, p.positrons)
         self.assertEqual(p.escaped, p.gamma)
 
+    def test_early_iron(self):
+        from decimal import Decimal, localcontext
+
+        # Resolve the stable daughter independently from the Bateman exponentials.
+        limit = .01 * rt.TAU_NI / rt.DAY
+        days = (1.e-16, 1.e-5 / rt.DAY, 1. / rt.DAY, 60. / rt.DAY,
+                math.nextafter(limit, 0.), limit, math.nextafter(limit, math.inf), 1.)
+        for seed in ({"ni56": SUN}, {"ni56": SUN, "co56": 1.e13, "fe56": .001}):
+            curve = rt.light_curve([0., V], [math.fsum(seed.values())], [seed], days)
+            with localcontext() as context:
+                context.prec = 80
+                ni, co = Decimal(rt.TAU_NI), Decimal(rt.TAU_CO)
+                for day, epoch in zip(days, curve):
+                    t = Decimal(day * rt.DAY)
+                    n, c = (-t/ni).exp(), (-t/co).exp()
+                    daughter = 1 - (co*c - ni*n) / (co - ni)
+                    expected = (Decimal(seed.get("fe56", 0)) + Decimal(seed.get("co56", 0)) * (1 - c)
+                                + Decimal(seed["ni56"]) * daughter)
+                    with self.subTest(day=day, mixed="co56" in seed):
+                        total = math.fsum((epoch.ni56, epoch.co56, epoch.fe56))
+                        self.assertAlmostEqual(total / math.fsum(seed.values()), 1., places=14)
+                        self.assertGreater(min(epoch.ni56, epoch.co56, epoch.fe56), 0.)
+                        self.assertTrue(math.isclose(epoch.fe56, float(expected),
+                                                     rel_tol=2.e-15 if day <= limit else 2.e-12))
+
     def test_gamma_transfer(self):
         for tau in (0.1, 1, 5):
             kappa = tau * (4*math.pi/3) * (V*rt.DAY)**2 / SUN
