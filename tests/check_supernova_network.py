@@ -173,6 +173,26 @@ class ReplayChecks(unittest.TestCase):
         self.assertAlmostEqual(postprocess(path, x, freeze_cold=True)["he4"],
                                postprocess(trimmed, x)["he4"], delta=1.e-9)
 
+    def test_crossing_density(self):
+        from fractions import Fraction
+        from tools.supernova.network import _advance
+
+        cutoff = 1.e7
+        cold = 1.e6 + math.ulp(cutoff)/2
+        hot = math.nextafter(cutoff, math.inf)
+        for start, end, index in ((cold, hot, 2), (5.e7, math.nextafter(cutoff, 0.), 3)):
+            with self.subTest(start=start), patch(
+                    "tools.supernova.network._advance", wraps=_advance) as step:
+                # The crossing is so close to the last knot that its forward
+                # fraction rounds to one. Check heating and cooling.
+                knots = [(0., 1.e8, start), (1., 1.e-12, end)]
+                postprocess(knots, {"o16": 1.}, freeze_cold=True)
+                step.assert_called_once()
+                remaining = (Fraction(end) - Fraction(cutoff)) / (Fraction(end) - Fraction(start))
+                expected = float(Fraction(1.e-12) + remaining*(Fraction(1.e8) - Fraction(1.e-12)))
+                density = step.call_args.args[index][1]
+                self.assertAlmostEqual(density, expected, delta=2*math.ulp(expected))
+
     def test_offset_freeze(self):
         from scipy.integrate import solve_ivp
 
