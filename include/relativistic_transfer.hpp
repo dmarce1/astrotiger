@@ -74,6 +74,34 @@ struct Transfer {
         }
     }
 
+    template <int D, class Element>
+    static void restrictChildren(Element &out, auto const &child) {
+        using State = typename Element::value_type;
+        out = {};
+        for (int c = 0; c < (1 << D); ++c) {
+            auto v = child(c);
+            transform<D, true>(v, c);
+            for (std::size_t n = 0; n < v.size(); ++n)
+                for (std::size_t f = 0; f < State::size(); ++f) out[n][f] += v[n][f];
+        }
+    }
+
+    // A fluid failure need not erase the metric gradients. Reconstruct from
+    // donors because the first prepare may have projected only a prefix.
+    template <int D, class Element>
+    static bool restrictGeometry(Element &out, auto const &child,
+        typename Element::value_type const &mean, auto const &prepare) {
+        restrictChildren<D>(out, child);
+        for (auto &u : out) u.fluid = mean.fluid;
+        try {
+            return prepare(out);
+        } catch (std::domain_error const &) {
+            // The retry can reach a previously untested node. Keep the
+            // validated whole-state mean if that node fails projection.
+            return false;
+        }
+    }
+
     // Build the whole family before applying any atmosphere updates.
     // A failed preparation can leave a partially projected child, so a
     // second attempt must start from the original parent polynomial.

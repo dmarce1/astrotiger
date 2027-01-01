@@ -433,6 +433,83 @@ void independentSplit() {
     }
 }
 
+// The L2 restriction of a density jump across the right half of the first
+// parent gives a negative left trace. Keep a smooth lapse whenever the
+// conservative fluid mean can be recovered in every projected metric.
+void independentJoin() {
+    auto const lapse = [](auto const &x) {
+        return .0625 * x[0] * x[0] - .125 * x[1] + .03125 * x[2];
+    };
+    enum class Case { rescue, rollback, smooth, badMetric, atmosphere, fixed };
+    for (auto const test : {Case::fixed, Case::smooth, Case::atmosphere, Case::badMetric, Case::rollback, Case::rescue}) {
+        auto p = parameters();
+        p.fixedMetric = test == Case::fixed;
+        Grid<3, valencia::Coupled, 3> grid({4, 1, 2, 1., true, false}, p);
+        grid.initialize([&](auto x) {
+            if (test == Case::atmosphere) {
+                auto u = cold(-.2 * x[0], floorRho);
+                u.geometry[fo::logAlpha] = lapse(x);
+                return u;
+            }
+            auto g = fo::minkowski();
+            g[fo::logAlpha] = lapse(x);
+            bool const high = x[0] > .125;
+            if (test == Case::badMetric && high) {
+                g[0] = 64;
+                g[3] = 1. / 64;
+            }
+            if (test == Case::rollback) g[fo::logPhi] = .8 * std::max(0., 1. - 4 * x[0]);
+            double const d = test == Case::smooth ? (2. + x[0]) * 1.e-6 : (high ? 64.e-6 : 1.e-6);
+            double const s = test == Case::rollback ? (high ? .7 : 0.) : .05;
+            return valencia::State{g, {s * d, 0., 0., d, .6 * d}};
+        }, fine);
+        if (test == Case::badMetric) {
+            bool caught = false;
+            try {
+                grid.regrid(coarse);
+            } catch (std::domain_error const &e) {
+                caught = std::string_view(e.what()).find("positive definite") != std::string_view::npos;
+            }
+            require(caught, "masked invalid metric in initial projection");
+            continue;
+        }
+        auto const before = integrals(grid);
+        require(grid.regrid(coarse) && grid.cells() == 64, "expected sibling join");
+        auto const after = integrals(grid);
+        int node = 0, checks = 0;
+        double first = 0;
+        grid.visit([&](auto x, auto const &u, double, int) {
+            if (node % 27 == 0) first = u.geometry[fo::logAlpha];
+            int const ix = (node++ % 27) / 9;
+            if (x[0] < .25 || (x[0] == .25 && ix == 2)) {
+                ++checks;
+                if (test == Case::rescue || test == Case::rollback) {
+                    // 5/12 of the two-child Lobatto weight lies above .125.
+                    require(std::abs(u.fluid[valencia::mass] - 27.25e-6) < 1.e-18, "wrong restricted mean");
+                }
+                if (test == Case::fixed || test == Case::rollback) {
+                    require(u.geometry[fo::logAlpha] == first, "expected constant fallback");
+                    if (test == Case::fixed) return;
+                    // The mean momentum is admissible at logPhi=.4 but fails at .8.
+                    require(std::abs(u.geometry[fo::logPhi] - .4) < 1.e-14, "partial rollback on join");
+                    return;
+                }
+            }
+            if (test == Case::smooth)
+                require(std::abs(u.fluid[valencia::mass] - (2. + x[0]) * 1.e-6) < 1.e-18, "lost smooth fluid");
+            require(std::abs(u.geometry[fo::logAlpha] - lapse(x)) < 1.e-14, "lost restricted lapse");
+        });
+        require(checks == 16 * 27, "missing join samples");
+        for (int f = 0; f < 5; ++f) {
+            double const delta = f == valencia::mass ? grid.floorMass() : f == valencia::tau ? grid.floorEnergy() : 0.;
+            require(std::abs(after[f] - before[f] - delta) < (test == Case::atmosphere ? 1.e-22 : 1.e-16),
+                "join changed a fluid integral");
+        }
+        if (test == Case::atmosphere) require(grid.floorMass() != 0, "missing atmosphere accounting");
+        else require(!grid.floorMass() && !grid.floorEnergy(), "unexpected floor on join");
+    }
+}
+
 void atmosphere() {
     Grid<2, valencia::Coupled, 3> grid({4, 1, 2, 1., true, false}, parameters());
     grid.initialize([](auto x) { return cold(-0.2 * x[0], floorRho); }, fine);
@@ -711,6 +788,7 @@ int main() try {
     momentumLimit();
     independentFace();
     independentSplit();
+    independentJoin();
     restriction<1>();
     restriction<3>();
     atmosphere();
