@@ -36,6 +36,17 @@ accepted, time-integrated amounts, with outward flux positive. Each component
 obeys $\Delta Q+B-S=0$ to integration and floating-point accuracy.
 No floors, remaps or tracer synchronization are performed.
 
+A source that needs the actual Riemann fluxes can implement
+`residual(op, stage, weak, time, exterior)`. This overload replaces the
+ordinary residual call for each trial stage. Call
+`op.residual(stage, weak, time, exterior, volumeSource, audit)` once
+inside it and return the resulting balance with any source adjustments.
+The operator applies the inverse mass after this callback. Its audit
+receives each signed, quadrature-weighted mortar flux once. An optional
+`audit.boundary(index, point, flux)` receives the weighted outward
+flux at each exterior quadrature point. Accumulate trial contributions
+locally so a rejected stage cannot alter the accepted budget.
+
 `Operator<D,N,Law>` uses the existing order convention $p=N-1$, total degree
 $p=0,1,2$ and `dg_detail::gradedPowers`. The Euler policy uses
 `EulerState<double,D,RiemannSolver::llf,Gamma>`, default $\gamma=5/3$.

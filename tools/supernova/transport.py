@@ -14,6 +14,7 @@ TAU_CO = 111.4 * DAY
 NUCLEI_PER_GRAM = pc.AVOGADRO / 56
 MEV = pc.MEGA_ELECTRON_VOLT  # erg
 SIGMA = pc.STEFAN_BOLTZMANN  # Stefan-Boltzmann, cgs
+HC_OVER_K_ANGSTROM = pc.WAVENUMBER_TO_KELVIN * 1e8  # cm K to Angstrom K
 GAMMA_NI = 1.73 * MEV * NUCLEI_PER_GRAM / TAU_NI
 GAMMA_CO = 3.57 * MEV * NUCLEI_PER_GRAM / TAU_CO
 POSITRON_CO = 0.12 * MEV * NUCLEI_PER_GRAM / TAU_CO
@@ -239,7 +240,7 @@ def spectrum(epoch, angstroms):
             result.append(0.0)
             continue
         wave = float(wave)
-        x = 1.4387768775e8 / (wave * epoch.temperature)
+        x = HC_OVER_K_ANGSTROM / (wave * epoch.temperature)
         result.append(epoch.luminosity * (15/pi**4) * x**4 / expm1(x) / wave
                       if x < 700 else 0.0)
     return result

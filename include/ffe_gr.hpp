@@ -144,8 +144,11 @@ class Magnetosphere {
         // Both domains must see the *input* traction, before any stage writes.
         // The policy supplies output conductor velocities for this same stage.
         if constexpr (!std::is_void_v<Surface>) {
+            // The optional two-plane policy also differentiates the
+            // tangential stress normal to the surface. No field copies.
+            constexpr bool pair = requires { typename Surface::TwoPlaneTrace; };
             double const work = surface->template advance<Stage, Track>(
-                mesh_, std::span<Fields const>(in.data(), layer_), dt);
+                mesh_, std::span<Fields const>(in.data(), pair ? 2 * layer_ : layer_), dt);
             if constexpr (Track) {
                 budget.injected += work;
             }
@@ -225,6 +228,16 @@ class Magnetosphere {
                                 (0.5 * g.alpha * dot(delta, before + out.e) -
                                     g.beta * cross(delta, out.b).z);
                         }
+                    }
+                    if constexpr (Track && requires { surface->stellarBalance(); }) {
+                        // A diagnostic observer sees only values, before either input is reused.
+                        // The conductor enforces E directly, so its Ampere curl is otherwise unused.
+                        Vector const ampere = i == 0
+                            ? g.physical(s.curl(l.h, h.h, m.h, p.h, w.h, e.h))
+                            : de;
+                        auto const &pole = j == 0 ? m : p;
+                        surface->stellarBalance().template sample<Stage>(mesh_, i, j, dt,
+                            data_[id], f, ce, ampere, out.e, pole.e, pole.h);
                     }
                     if constexpr (Stage == 2) {
                         // The radial neighbor is the last reader of the prior plane.
