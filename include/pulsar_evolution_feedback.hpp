@@ -19,6 +19,9 @@ struct Balance {
     Totals total;
     stellar::Diagnostics endpoint;
     double escapedAngular{}, removedAngular{}, surfaceWorkError{};
+    // The conductor reaction is already in surface work and impulse.
+    // Outgoing is an alternative characteristic flux at the same outer face.
+    stellar::Exchange reaction{}, outgoing{};
 
     // Heat is already contained in the returning beam. If it is deposited,
     // replace this subset with the measured receiver gains, never both.
@@ -27,10 +30,18 @@ struct Balance {
         return total.energyError(delta) + (gasGain + radiationGain - total.patches.heat);
     }
 
+    double numericalEnergyError(double initialEM, double gasGain, double radiationGain) const {
+        return energyError(initialEM, gasGain, radiationGain) + (outgoing.energy - total.fields.escaped);
+    }
+
     // Includes any unresolved angular transfer to particles and photons.
     double angularRemainder(double initialJ) const {
         return endpoint.exterior.angular - initialJ + escapedAngular + removedAngular -
             (total.spin ? total.spin->angularMomentum : total.impulse);
+    }
+
+    double numericalAngularRemainder(double initialJ) const {
+        return angularRemainder(initialJ) + (outgoing.angular - escapedAngular);
     }
 };
 
@@ -119,6 +130,7 @@ class Coupled {
     Volume<Backend> volume_;
     Totals totals_;
     double escapedAngular_{}, removedAngular_{}, surfaceWorkError_{};
+    stellar::Exchange reaction_{}, outgoing_{};
     bool ready_ = true;
 
 public:
@@ -157,6 +169,8 @@ public:
         escapedAngular_ += b.escaped.angular;
         removedAngular_ += b.removed.angular;
         surfaceWorkError_ += b.workError;
+        reaction_ += b.reaction;
+        outgoing_ += b.outgoing;
         ready_ = true;
     }
 
@@ -169,7 +183,8 @@ public:
         if (!ready_) {
             throw std::logic_error("Cannot report an incomplete stellar step");
         }
-        Balance b{totals_, star_.diagnostics(), escapedAngular_, removedAngular_, surfaceWorkError_};
+        Balance b{totals_, star_.diagnostics(), escapedAngular_, removedAngular_, surfaceWorkError_,
+            reaction_, outgoing_};
         if (star_.mode() == stellar::Mode::live) {
             auto const change = b.endpoint.change;
             b.total.spin = SpinLoss{-change.energy, -change.angular};

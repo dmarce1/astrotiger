@@ -70,13 +70,14 @@ struct Response {
     double residual, boundary, bulk;
 };
 
-Response wind(int steps, bool active, int radial = 9) {
+Response wind(int steps, bool active, int radial = 9, bool inertia = false) {
     auto const scale = Scale::solar();
     double const q = 5. / scale.fieldGauss;
     stellar::Setup setup;
     setup.grid = {radial, 12, 12, 3};
     setup.shells = 4;
     setup.omega = .1;
+    setup.surfaceInertia = inertia;
     // Preserve the magnetization of the default wind at the weak field
     // used by the returning-beam control.
     Coupled<> run(stellar::System::wind(setup, q, 16 * q * q));
@@ -165,6 +166,28 @@ Response wind(int steps, bool active, int radial = 9) {
               << " coupling/loss=" << p.couplingError() / loss
               << " residual/E0=" << total / before.exterior.energy
               << " divB/q=" << a.field.maxDivB / q << " maxEB=" << a.field.maxEB << '\n';
+    if (inertia) {
+        double const numerical = b.numericalEnergyError(before.exterior.energy, gas, light);
+        double const angular = b.numericalAngularRemainder(before.exterior.angular);
+        std::cout << "surface_inertia active=" << active
+                  << " reaction/loss=" << b.reaction.energy / loss
+                  << " reaction/impulse=" << b.reaction.angular / t.impulse
+                  << " physical_escape/loss=" << t.fields.escaped / loss
+                  << " numerical_escape/loss=" << b.outgoing.energy / loss
+                  << " numerical_residual/loss=" << numerical / loss
+                  << " numerical_J/impulse=" << angular / t.impulse << '\n';
+        // Independently assemble the exterior+star result using one trace.
+        double const expected = change + b.outgoing.energy + t.fields.killingLoss +
+            p.netCost() + thermal - loss;
+        double const expectedJ = a.exterior.angular - before.exterior.angular +
+            b.outgoing.angular + b.removedAngular - t.spin->angularMomentum;
+        require(std::abs(boundary) < std::abs(b.reaction.energy) && b.reaction.angular != 0 &&
+                std::abs(numerical - expected) < 1.e-12 * loss &&
+                std::abs(angular - expectedJ) < 1.e-12 * t.impulse,
+            "Repeated conductor reaction or outgoing flux");
+    } else {
+        require(b.reaction.energy == 0 && b.reaction.angular == 0, "Unexpected surface reaction");
+    }
     require(a.maxSpinChange > 0 && a.field.minInvariant > 0 && a.field.maxDivB < 1.e-10 * q &&
             std::abs(t.surfaceError()) < 1.e-11 * t.spin->energy &&
             std::abs(t.angularMomentumError()) < 1.e-11 * t.impulse &&
@@ -218,11 +241,12 @@ void protocol() {
 
 // Disabling the volume policy must reproduce the ordinary surface solver.
 // Repeat with and without a responding star, and with both inclinations.
-void parity(double tilt, stellar::Mode mode) {
+void parity(double tilt, stellar::Mode mode, bool inertia = false) {
     stellar::Setup s;
     s.grid = {9, 12, 12, 3};
     s.shells = 4;
     s.mode = mode;
+    s.surfaceInertia = inertia;
     gr::Dipole const field{.05, tilt, .3};
     Coupled<> run(stellar::System::dipole(s, field));
     auto direct = stellar::System::dipole(s, field);
@@ -239,6 +263,8 @@ void parity(double tilt, stellar::Mode mode) {
     require(t.fields.injected == expected.surface.energy && t.fields.escaped == expected.escaped.energy &&
             t.fields.killingLoss == expected.removed.energy && t.impulse == expected.surface.angular &&
             b.escapedAngular == expected.escaped.angular && b.removedAngular == expected.removed.angular &&
+            b.outgoing.energy == expected.outgoing.energy && b.outgoing.angular == expected.outgoing.angular &&
+            b.reaction.energy == expected.reaction.energy && b.reaction.angular == expected.reaction.angular &&
             t.spin.has_value() == (mode == stellar::Mode::live) &&
             b.endpoint.field.maxEB < 1.e-12 && b.endpoint.field.maxDivB < 1.e-11,
         "Empty kinetic volume changed the ideal solution");
@@ -293,7 +319,15 @@ int main(int argc, char **argv) try {
         }
         return 0;
     }
-    require(argc == 1, "Usage: pulsar_responding [radial]");
+    if (argc == 2 && std::string_view(argv[1]) == "reaction") {
+        parity(0., stellar::Mode::live, true);
+        auto const off = wind(320, false, 9, true), on = wind(320, true, 9, true);
+        require(on.impulse != off.impulse && on.spin != off.spin, "No feedback with conductor reaction");
+        std::cout << "reaction relative_impulse_change=" << (on.impulse - off.impulse) / off.impulse
+                  << " delta_Omega_cap=" << on.spin - off.spin << '\n';
+        return 0;
+    }
+    require(argc == 1, "Usage: pulsar_responding [radial|reaction]");
     protocol();
     for (auto mode : {stellar::Mode::prescribed, stellar::Mode::live}) {
         for (double tilt : {0., std::numbers::pi / 3}) {

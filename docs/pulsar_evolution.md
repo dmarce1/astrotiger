@@ -30,6 +30,7 @@ done
 "$b/Release/pulsar_feedback"
 "$b/Release/pulsar_responding"
 "$b/Release/pulsar_responding" radial
+"$b/Release/pulsar_responding" reaction
 "$b/Release/pulsar_discharge"
 ```
 
@@ -298,6 +299,51 @@ driver passed all eleven checks in Release and Debug with UBSan.
 The 31 reported coupled and refinement rows agreed at printed precision.
 The change in the small strong-field residual deserves particular care
 because the storage difference subtracts two large EM energies.
+
+### Optional conductor reaction
+
+With the [stellar interface](stellar_magnetosphere.md) published in
+`d369efb9`, run `pulsar_responding reaction` to enable
+`stellar::Setup::surfaceInertia`. The default is still off. The surface
+owner updates the torsional motion using the electromagnetic reaction
+from the conductor's half-cell. This changes the stellar state during
+the integration. `Balance::reaction` is a signed subset of the surface
+work and impulse and is never added to them.
+
+The physical flux sampled on the last grid plane remains in
+`total.fields.escaped` and `escapedAngular`. The outgoing characteristic
+trace is reported separately in `outgoing`. To use it, call
+`numericalEnergyError` or `numericalAngularRemainder`. Each replaces one
+outer term and leaves the other transfers intact. All angular
+remainders still include any unresolved kinetic angular momentum.
+
+At t = 0.32 on the 9 × 12 × 12 wind with 320 steps the signed results
+are as follows. Energy columns give percentages of that run's measured
+stellar loss. The final column uses the nodal flux and is normalized
+by the integrated outward torque.
+
+| Site | Reaction enabled | Boundary / loss (%) | Global / loss (%) | Characteristic global / loss (%) | J remainder / impulse |
+|---|---|---:|---:|---:|---:|
+| off | no | −4.67082 | −4.66929 | — | −0.04623 |
+| on | no | −4.67451 | −4.67799 | — | −0.04627 |
+| off | yes | −0.00000935 | +0.001506 | +0.001506 | +5.43e−9 |
+| on | yes | −0.00000941 | −0.003728 | −0.003729 | −1.67e−9 |
+
+The reaction accounts for −4.68457% of stellar work in the active
+run. Replacing only the outer trace changes the normalized energy
+result by about 2 × 10⁻⁹. In this fixture the surface treatment
+dominates the original residual. Activating the patch now changes
+impulse by −3.73 × 10⁻⁵ relative to the inactive run, while the
+relative mismatch of the two local energy transfers remains 0.1153.
+The latter is normalized by |driver − fieldChange| + |exteriorWork|.
+A small global residual cannot establish local transfer accuracy.
+
+With the published stellar update, all twelve checks passed in both
+GCC 15.2 Release and Debug with UBSan. The 64 printed measurement rows
+agreed between builds. All 58 rows from the original eleven checks
+matched the pre-reaction results with the same shared physical constants.
+The new control also compares the direct solver and the driver on an
+aligned, reacting dipole without any active kinetic sites.
 
 ## Validation boundary
 
