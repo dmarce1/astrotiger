@@ -12,7 +12,10 @@
 
 namespace stars::adaptive {
 
-using Solver = amr::relativistic::Grid<3, valencia::Coupled>;
+constexpr int order = BSK24_ORDER;
+static_assert(order == 1 || order == 3);
+constexpr int nodes = order*order*order;
+using Solver = amr::relativistic::Grid<3, valencia::Coupled, order>;
 using Box = amr::relativistic::Mesh;
 using Position = Solver::Position;
 constexpr double separation = 20., momentum = .29;
@@ -21,6 +24,7 @@ inline valencia::Parameters parameters() {
     valencia::Parameters p;
     p.gamma = eos.gamma;
     p.hybrid = true;
+    p.limiter = true;
     p.atmosphere = {floorRho, 1.e-18};
     p.gravity.harmonic = p.gravity.frozenShift = false;
     p.gravity.k3 = .5;
@@ -109,7 +113,7 @@ struct Binary {
 
 // The initial radius test encloses all material even if a coarse center
 // misses a star. After t=0 only the evolved field drives refinement.
-inline void initialize(Solver &grid, Box const &box, int n) {
+inline void initialize(Solver &grid, Box const &box, int n, bool padded) {
     double const half = box.length/2;
     movie::Mesh const mesh(n,std::min(half,28.)/n,half,true);
     Initial data(mesh,separation,momentum);
@@ -125,6 +129,19 @@ inline void initialize(Solver &grid, Box const &box, int n) {
             double const h = box.length/(box.width << level);
             double const dx = std::abs(x[0]-half)-data.offset;
             double const dy = x[1]-half, dz = x[2]-half;
+            if (order == 3 && !padded) {
+                // Lobatto nodes include faces. Apply the sphere vs box
+                // test just at the cell center, not once at every corner.
+                for (double v : x) {
+                    double const i = v/h;
+                    if (std::abs(i-std::round(i)) < .25) return 0;
+                }
+                auto gap2 = [h](double d) {
+                    double const gap = std::max(0.,std::abs(d)-.5*h);
+                    return gap*gap;
+                };
+                return gap2(dx)+gap2(dy)+gap2(dz) <= star.radius*star.radius ? box.levels : 0;
+            }
             double const radius = star.radius+std::sqrt(.75)*h;
             return dx*dx+dy*dy+dz*dz <= radius*radius ? box.levels : 0;
         };
@@ -138,7 +155,10 @@ inline void initialize(Solver &grid, Box const &box, int n) {
         double const err = baryons-target;
         std::cerr << " seed rho " << rho << " binary baryons " << baryons
                   << " target " << target << '\n';
-        if (std::abs(err) < 1.e-5*target) return;
+        if (std::abs(err) < 1.e-5*target) {
+            std::cerr << "initial radius " << star.radius << '\n';
+            return;
+        }
         double const next = pass && err != oldError
             ? rho-err*(rho-oldDensity)/(err-oldError) : rho*(1-err/target);
         oldDensity = rho;

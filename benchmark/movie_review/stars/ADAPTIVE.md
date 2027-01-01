@@ -49,7 +49,13 @@ net outward mass at −1.48 × 10⁻⁸ M☉ and the largest absolute cumulative
 energy correction was 1.86 × 10⁻⁴ in code units. The largest sampled
 Hamiltonian and momentum RMS values were 1.91 × 10⁻⁴ and 1.99 × 10⁻⁴.
 
-## Adaptive calculation
+## First-order adaptive calculation
+
+For the ADER-DG runs, see [the recorder and validation limits](DG_MERGER.md).
+The evidence below describes the original first-order recorder at 00154e70.
+The new native solver owns the restriction check for both orders. The
+first-order audit counts inadmissible child averages independently. The
+historical counts and budgets below predate that change.
 
 [Cook et al.](https://arxiv.org/abs/2311.04989) use octree refinement
 in binary neutron star spacetimes to track the collision interface.
@@ -106,7 +112,7 @@ step counts. Use a fresh output directory.
 export TMPDIR=/var/tmp
 m=$PWD/benchmark/movie_review/stars
 build="$work/build"
-cmake -S "$m" -B "$build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=86
+cmake -S "$m" -B "$build" -DBSK24_ORDER=1 -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=86
 cmake --build "$build" --target bsk24_orbit -j1
 pushd "$work"
 mkdir tiny
