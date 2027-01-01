@@ -22,6 +22,9 @@ struct Endpoint {
     std::vector<std::vector<double>> phi;
     std::vector<double> particles;
     bool device = false;
+    // The accepted step weights binding energy by a. Reintegrating the
+    // clock from the initial epoch can round to a different endpoint.
+    double frameScale = 1.;
 };
 
 struct Result {

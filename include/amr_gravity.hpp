@@ -691,6 +691,7 @@ public:
         materializePotential();
         out.phi = std::move(phi_);
         out.device = ownerGpu_;
+        out.frameScale = frameScale_;
         if (ownerLocal || distributed::resident) {
             // Each patch owner settles its own binding change after remap.
             if (batch_) batch_->saveBinding();

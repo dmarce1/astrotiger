@@ -196,8 +196,7 @@ bool project(Mesh &old, Mesh &next, Field const &phi, double mean, Field &work,
 }
 
 void settle(auto &mesh, double length, double mean, Field &work, Field const &phi,
-    d::Result &traffic, double time) {
-    double const scale = mesh.scale().enabled() ? mesh.scale().at(time).a : 1.;
+    d::Result &traffic, double scale) {
     for (std::size_t p = 0; p < mesh.size(); ++p) {
         if (!mesh.owns(p)) continue;
         auto const &rho = mesh.state(p)[3][0];
