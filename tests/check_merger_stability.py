@@ -99,6 +99,60 @@ class Controls(unittest.TestCase):
                 require_detached({**translated, 'phase_turns': 1., key: value})
         print('Reduced one-period max |da/a| at 128/256/512 steps:', errors)
 
+    def test_orbit_phase(self):
+        def track(*points):
+            return [sample(i, i, A * p, 1j * SPEED * p) for i, p in enumerate(points)]
+
+        # 0, pi, -pi/2, 0 previously passed as a full turn despite the ambiguous first step.
+        for points in ((1, -1, -1j, 1), (-1, 1)):
+            with self.subTest(points=points), self.assertRaisesRegex(ValueError, 'phase'):
+                audit(track(*points), 0., False)
+        rows = track(1, 1j, -1, -1j, 1)
+        for star in ('primary_', 'secondary_'):
+            rows[0][star + 'z'] = rows[0][star + 'x']
+            rows[0][star + 'x'] = 0.
+        with self.subTest(projection=0), self.assertRaisesRegex(ValueError, 'phase'):
+            audit(rows, 0., False)
+
+        for sign in (-1, 1):
+            wrapped = audit(track(-1 + sign * 1j, -1 - sign * 1j), 0., False)
+            self.assertAlmostEqual(wrapped['phase_turns'], sign * .25)
+            near = audit(track(1, complex(-1., sign * math.ulp(math.pi))), 0., False)
+            self.assertTrue(.49 < sign * near['phase_turns'] < .5)
+
+        rows = track(1, 1j, -1, -1j, 1)
+        report = audit(rows, 0., False)
+        self.assertEqual(report['phase_turns'], 1.)
+        require_detached(report)
+        cutoff = report['cutoff']
+        require_detached(dict(report, max_L1_rho=math.nextafter(cutoff, 0.)))
+        for density in (-1., cutoff):
+            with self.subTest(density=density), self.assertRaises(ValueError):
+                require_detached(dict(report, max_L1_rho=density))
+        for value in (math.nan, math.inf):
+            for key in ('phase_turns', 'max_L1_rho', 'cutoff'):
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                    require_detached({**report, key: value})
+            rows[1]['L1_rho'] = value
+            with self.subTest(density=value), self.assertRaisesRegex(ValueError, 'L1'):
+                audit(rows, 0., False)
+
+    def test_non_axis_half_turn(self):
+        def phase(p, q):
+            rows = [sample(i, i, A * r, 1j * SPEED * r) for i, r in enumerate((p, q))]
+            return audit(rows, 0., False)['phase_turns']
+
+        for sign in (-1, 1):
+            # Independent atan2 roundings can wrap a half turn one ulp inside the limit.
+            p = complex(1., sign * 5 * 2.**-54)
+            for q in (-p, -2 * p):
+                for a, b in ((p, q), (q, p)):
+                    with self.subTest(a=a, b=b), self.assertRaisesRegex(ValueError, 'phase'):
+                        phase(a, b)
+            near = complex(-1., p.imag)
+            self.assertTrue(.49 < sign * phase(p, near) < .5)
+            self.assertTrue(.49 < -sign * phase(near, p) < .5)
+
     def test_latch(self):
         for rate in (50., 100.):
             rows = list(switched(rate))

@@ -37,12 +37,27 @@ def orbit(row):
     m, n = row['primary_mass_g'], row['secondary_mass_g']
     if min(a, m, n) <= 0 or not isclose(a, row['a_cm'], rel_tol=1.e-12):
         raise ValueError('Need two distinct measured components through first impact')
+    if not (r[0] or r[1]):
+        raise ValueError('Undefined orbital phase at zero projected separation')
     axis = tuple(row['primary_' + d] + n / (m + n) * x for d, x in zip('xyz', r))
     rv = fsum(x * u for x, u in zip(r, v))
     vv = fsum(u * u for u in v)
     gm = G * (m + n)
     eccentricity = hypot(*((vv / gm - 1 / a) * x - rv / gm * u for x, u in zip(r, v)))
     return axis, atan2(r[1], r[0]), eccentricity
+
+
+def _antipodal(previous, row):
+    # An exact half turn can round just inside the phase limit. Test the
+    # projected determinant exactly without excluding nearby nonzero areas.
+    def ratio(value):
+        if hasattr(value, 'as_integer_ratio'):
+            return value.as_integer_ratio()
+        return int(value), 1  # NumPy integer scalar
+
+    (x, xd), (y, yd) = map(ratio, relative(previous)[:2])
+    (u, ud), (v, vd) = map(ratio, relative(row)[:2])
+    return (x * u < 0 or y * v < 0) and x * v * yd * ud == y * u * xd * vd
 
 
 def impulse(row, shrink):
@@ -125,15 +140,20 @@ def audit(rows, drive_km_s=100., burning=True, cutoff=1.e4, tracers=None):
                 raise ValueError(f'Wrong {k} at cycle {i}')
         for j, residual in enumerate(residuals(first, row)):
             errors[j] = max(errors[j], abs(residual))
-        angle += remainder(phi - last, 2 * pi)
+        # Callers must sample more often than every half turn. Endpoints
+        # alone cannot reveal extra revolutions between samples.
+        step = remainder(phi - last, 2 * pi)
+        if not -pi < step < pi or (abs(step) > pi / 2 and _antipodal(previous, row)):
+            raise ValueError(f'Ambiguous orbital phase at cycle {i}')
+        angle += step
         last = phi
         max_axis = max(max_axis, dist(axis, origin))
         max_a = max(max_a, abs(row['a_cm'] / first['a_cm'] - 1))
         max_e = max(max_e, ecc)
         max_loss = max(max_loss, first['secondary_mass_g'] - row['secondary_mass_g'])
         if row['L1_valid']:
-            if row['L1_rho'] < 0:
-                raise ValueError('Negative L1 density')
+            if not isfinite(row['L1_rho']) or row['L1_rho'] < 0:
+                raise ValueError('Invalid L1 density')
             max_l1 = max(max_l1, row['L1_rho'])
         else:
             missing += 1
@@ -179,8 +199,9 @@ def audit(rows, drive_km_s=100., burning=True, cutoff=1.e4, tracers=None):
 
 
 def require_detached(report):
-    if (report['drive_km_s'] or report['phase_turns'] < 1 or report['fallback_samples']
-            or report['missing_L1_samples'] or report['max_L1_rho'] >= report['cutoff']):
+    if (report['drive_km_s'] or not 1 <= report['phase_turns'] < float('inf')
+            or report['fallback_samples'] or report['missing_L1_samples']
+            or not 0 <= report['max_L1_rho'] < report['cutoff'] < float('inf')):
         raise ValueError('Need at least one undriven turn with measured subthreshold L1 throughout')
 
 
