@@ -8,13 +8,14 @@ front. Heating, local burning and a self-sustained detonation are distinct.
 import argparse
 import csv
 from collections import deque
-from math import isfinite
+from itertools import pairwise
+from math import fsum, isfinite
 from pathlib import Path
 import sys
 
 import numpy as np
 
-from .ejecta import History
+from .ejecta import History, samples
 from .network import postprocess
 
 
@@ -36,19 +37,24 @@ def search(directory, freeze_cold=False):
                 centers[i, k] = center
                 present[i, k] = mass > 0
     for trace in history:
-        if (not 0 < trace.mass < float("inf") or not np.isfinite(trace.rows).all()
-                or np.any(trace.rows[:, 6:8] <= 0)):
+        knots = samples(history.times, trace)
+        if np.any(trace.rows[:, 6:8] <= 0):
             raise ValueError(f"Invalid sample for tracer {trace.id}")
         if trace.rows[:, 7].max() < 3.e8:
+            # Hot traces go through network.molar. Check cold seeds without
+            # expanding their sparse fractions to the full reaction network.
+            fractions = trace.initial.values()
+            if (not all(0 <= x <= 1. + 1.e-12 for x in fractions)
+                    or abs(fsum(fractions) - 1.) > 1.e-12):
+                raise ValueError(f"Invalid seed composition for tracer {trace.id}")
             continue
-        knots = np.column_stack((history.times, trace.rows[:, 6:8]))
         prior = deque([trace.initial], maxlen=5)
         found = set()
-        for i in range(1, len(knots)):
-            abundance = postprocess(knots[i-1:i+1], prior[-1], freeze_cold=freeze_cold)
+        for i, interval in enumerate(pairwise(knots), 1):
+            abundance = postprocess(interval, prior[-1], freeze_cold=freeze_cold)
             old = prior[0]
             prior.append(abundance)
-            t, rho, temp = knots[i]
+            t, rho, temp = interval[1]
             if temp < 3.e8:
                 continue
             position = trace.rows[i, :3]
