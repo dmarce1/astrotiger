@@ -365,7 +365,12 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
     }
     // For a monatomic gas the supercomoving Euler equations have no
     // expansion source. Split the drift integral into r equal parts per level.
-    double const cfl = patchTime ? 0. : I::cfl() / rate;
+    double cfl = patchTime ? 0. : I::cfl() / rate;
+    if constexpr (Grid::kReactive) {
+        // Keep coupled gravity and physical-clock intervals unchanged.
+        if (reactions && !scaled && !kick.apply && !kick.accepted && !kick.recordMass && kick.length == 1.)
+            cfl = Grid::reactionCfl(cfl);
+    }
     double dt = std::min(finalTime - time, cfl);
     std::vector<std::uint8_t> bins;
     if constexpr (kAder) {

@@ -197,6 +197,47 @@ void checkUniform(bool modern) {
     EXPECT_TRUE(std::ranges::equal(resumed.state()[3][0], grid.state()[3][0]));
 }
 
+void checkHeatingCfl(bool modern) {
+    configure(1.e8, modern);
+    auto& a = globalOptions.abel;
+    a.timeUnit = 1.e6;    // Small but resolved heating raises the wave speed.
+    a.maxEnergyFraction = modern ? 0.1 : 0.04;
+    double const margin = std::sqrt(1. + 0.5 * a.maxEnergyFraction);
+    for (bool reacting : {false, true}) {
+        Grid grid;
+        grid.initialize([](auto const&) {
+            return State{{0., rho, thermal, State::entropyTracer(thermal)}};
+        });
+        initializeMixture(grid);
+        a.hydro = reacting;
+        double const cfl = grid.beginStep();
+        double const step = grid.advanceHydro(0., 1.);
+        EXPECT_DOUBLE_EQ(step, reacting ? cfl / margin : cfl);
+        if (reacting)
+            EXPECT_GT(grid.lastSourceHeat(), 0.);
+    }
+
+    auto const advance = [&](bool reacting, bool kicked) {
+        Mesh mesh(4, 0);
+        mesh.initialize([](auto const&) {
+            return Mesh::State{{0., 0., rho, thermal, Mesh::State::entropyTracer(thermal)}};
+        });
+        initializeMixture(mesh);
+        a.hydro = reacting;
+        Mesh::Kick kick{};
+        if (kicked)
+            kick.apply = [](size_t, auto&, double) {};
+        double const step = mesh.advance(0., 1., amr::TimeStepping::synchronized, kick);
+        if (reacting)
+            EXPECT_GT(mesh.lastSourceHeat(), 0.);
+        return step;
+    };
+    double const cfl = advance(false, false);
+    EXPECT_DOUBLE_EQ(advance(true, false), cfl / margin);
+    // The coupled kick keeps the original CFL choice and post-source retry.
+    EXPECT_DOUBLE_EQ(advance(true, true), 0.5 * cfl);
+}
+
 void checkFeedbackAndRetry() {
     configure(1.e8);
     // A stationary contact has equal initial pressures. Differential heating
@@ -355,6 +396,7 @@ TEST(AbelHydro, SplitSourcesFeedbackRetryAndRestart) {
                           SCOPED_TRACE(modern ? "modern 12-species" : "Abel 9-species");
                           checkOptions(modern);
                           checkUniform(modern);
+                          checkHeatingCfl(modern);
                           checkAmrCooling(modern);
                           checkExpanding(modern);
                           checkBoxClock(modern);
