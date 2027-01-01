@@ -206,9 +206,10 @@ the integrated $rE$ above that background in code energy units.
 `uvOpacity` is an effective neutral hydrogen mass opacity in code area
 per mass, default zero. Each transport substep attenuates both moments
 by $\exp(-\rho\kappa\hat c\,\Delta t)$ above the background.
-The [H I ionization threshold](https://ned.ipac.caltech.edu/level5/March19/Wise/Wise2.html)
-consumes 13.6 eV per absorbed photon. Add the remaining 7.4 eV to the
-gas and update its entropy tracer.
+Each 21 eV photon spends the [H I ionization energy](physical_constants.md)
+$I_\mathrm{H}$ on the atom. The excess (about 7.402 eV) heats the gas
+and updates its entropy tracer, following the [photoheating balance of
+Wise and Abel](https://arxiv.org/pdf/1012.2865#page=4).
 
 ### Live ionization and radiation pressure
 
@@ -242,7 +243,8 @@ This couples photon loss to actual ionizations even in optically thick
 cells (see [Deng et al., §6.2](https://arxiv.org/abs/2309.15900)).
 The collisional ionization and case B recombination terms use the
 final temperature. Case B assumes local reabsorption of recombinations
-directly to the ground state. The implicit thermal balance adds $7.4qf$
+directly to the ground state. With $I_\mathrm{H}$ in eV, the implicit
+thermal balance adds $(21-I_\mathrm{H})qf$
 eV per nucleus and subtracts excitation, collisional ionization,
 recombination and free-free cooling. Rate fits use temperatures from
 1 to $10^8$ K. Gas can recombine and cool before the first stars form.

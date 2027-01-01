@@ -13,9 +13,6 @@
 
 namespace star_formation::hydrogen {
 
-inline constexpr double photon = 21.;
-inline constexpr double threshold = 13.6;
-inline constexpr double excess = photon - threshold;
 inline constexpr double boltzmann = PhysicalConstants::boltzmannEv<double>();    // eV/K
 // Verner H I fit at 21 eV (Enzo FindCrossSection.C), cm^2.
 inline constexpr double crossSection = 1.93017177413e-18;
@@ -44,6 +41,8 @@ inline Rates rates(double kelvin) {
     double const gaunt = 5.5 - std::log10(t);
     double const freeFree = 1.43e-27 * root * (1.1 + .34 * std::exp(-gaunt * gaunt / 3));
     constexpr double erg = PhysicalConstants::electronVolt<double>();
+    // The Enzo fit supplies the ionization rate. Each collision costs
+    // the same H I ionization energy used for photoheating.
     // Continue the cooling to zero below the table floor.
     return {ion, rec, threshold * ion + excitation / erg,
         (recombination + freeFree) * std::min(kelvin, 1.) / erg};
