@@ -20,6 +20,7 @@
 #include "amr_volume_physical_run.hpp"
 #include "amr_volume_tube_run.hpp"
 #include "dwd.hpp"
+#include "fld_euler_run.hpp"
 #include "fo_ccz4_wave.hpp"
 #include "grrad_case.hpp"
 #include "grrad_run.hpp"
@@ -265,6 +266,7 @@ namespace {
             "M3 transport and moving material exchange"},
         {"radiation_m4", 0.05, {kExchange.width, kPulse.order}, runRadiationM4,
             "M4 transport and moving material exchange"},
+        {"fld_euler", 0.1, {8, kHydro.order}, runFldEuler, "3D periodic Euler with optically thick gray FLD"},
         {"radiation_fld", 0.05, {16, 1}, runFld,
             "3D FLD, periodic or reflecting (adaptive CPU multigroup)"},
         {"mcfld", 0.6, {8, 1}, runMcfld,
@@ -377,6 +379,7 @@ namespace {
         if (p.solve == runLiteratureRadiation)
             return {"runLiteratureRadiation", detail::radiationModes(name),
                 detail::literatureFV(name) ? Route::radiationFV : Route::none};
+        if (p.solve == runFldEuler) return {"runFldEuler", fldEulerModes, Route::patches};
         if (p.solve == runRadiationHydro)
             return {"runRadiationHydro", {}, Route::patches};
         if (p.solve == runPeriodicRadiation) return {"runPeriodicRadiation", {}, Route::patches};
@@ -656,8 +659,9 @@ void run(Options const& options) {
     bool const patchMHD = mhd && !fixedMhdCase && !fvMHD &&
         (options.hydro.magneticDiffusivity > 0 || (name != "alfven_wave" && name != "orszag_tang"));
     bool const coupled = name == "radiation_hydro_3d";
+    bool const movingFld = problem && problem->solve == runFldEuler;
     // MCFLD has its own cell-centered octree and composite diffusion solve.
-    bool const adaptive = name != "mcfld" && (coupled || patchMHD || volume || requestedMesh);
+    bool const adaptive = name != "mcfld" && (coupled || movingFld || patchMHD || volume || requestedMesh);
     bool const fixedBenchmark = adaptive && cap.route == Route::fixedBenchmark;
     bool const relativisticGas = name.starts_with("grhd_") || name.starts_with("grmhd_");
     bool const puncture = name == "schwarzschild_puncture";
@@ -704,7 +708,7 @@ void run(Options const& options) {
     // Resident solvers can also resume a distributed checkpoint on a single owner.
     bool const residentCoupled = coupled && options.amr.distributed;
     bool const residentFld = cap.route == Route::fld && detail::residentFld(options);
-    bool const resident = residentCoupled || residentFld;
+    bool const resident = residentCoupled || residentFld || movingFld;
     if (options.amr.distributed && (!distributedSolver ||
             amr::distributed::sites() < (resident ? 1u : 2u))) {
         throw std::invalid_argument(
@@ -725,6 +729,8 @@ void run(Options const& options) {
         if (!options.amr.distributed && amr::distributed::sites() > 1) {
             throw std::invalid_argument(name + " requires amr.distributed on multiple localities");
         }
+    } else if (movingFld) {
+        detail::requireCpu(name);
     } else if (coupled) {
         if (options.grid.boxLength != 1 || options.hydro.eos != "ideal" ||
             !options.run.mode.empty() || options.reacting() || options.radiation.grouped()) {
@@ -926,7 +932,7 @@ void run(Options const& options) {
         if (gravity && request.order != kHydro.order) {
             throw std::invalid_argument("AMR gravity requires third-order DG");
         }
-        bool const snapshots = gravity || boundaryFV || periodicDG ||
+        bool const snapshots = gravity || boundaryFV || periodicDG || movingFld ||
             (!fixedHydro && p.solve == runHydro) || (!fixedMHD && p.solve == runMHD);
         if (!snapshots && !resident && p.solve != runMcfld && !request.restart.empty()) {
             throw std::invalid_argument("Checkpoint restart is unavailable for " + name);

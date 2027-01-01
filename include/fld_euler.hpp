@@ -37,6 +37,8 @@ public:
 
     Gas const &gas() const;
     std::span<double const> radiation(std::size_t patch) const;
+    EulerMedium medium() const;
+    std::size_t ownedCells() const;
     double time() const;
     std::size_t steps() const;
 
@@ -50,6 +52,10 @@ public:
     // the caller discards its gas trial. No FLD increment has been published.
     Gas &candidateGas();
     EulerStep couple(double start, double dt, bool accept = true);
+
+    // Collective jump tagging on a moving mesh. An empty result means
+    // that the current patch layout already covers the selected tiles.
+    Layout taggedLayout();
 
     // Project the gas modes and radiation together. Return outgoing payload
     // bytes of the joint donor rows, excluding votes and gas moment repair.

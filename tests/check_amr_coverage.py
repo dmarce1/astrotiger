@@ -162,9 +162,10 @@ class Coverage(unittest.TestCase):
         self.assertEqual(self.cases["noh_wall"], ["noh"])
         self.assertEqual(self.cases["noh_corner"], ["corner"])
         self.assertEqual(self.cases["radiation_hydro_3d"], ["coupled"])
+        self.assertEqual(self.cases["fld_euler"], ["fld_euler"])
         self.assertFalse(self.pilots)
         for name, (family, *params) in self.cases.items():
-            if family not in ("fld", "mcfld", "noh", "corner", "leblanc", "tube", "acoustic", "coupled"):
+            if family not in ("fld", "fld_euler", "mcfld", "noh", "corner", "leblanc", "tube", "acoustic", "coupled"):
                 options = coverage.options(name, family, *params)
                 self.assertIn("--run.problem=" + name, options)
                 self.assertIn("--amr.levels=1", options)
