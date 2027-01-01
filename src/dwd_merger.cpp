@@ -68,7 +68,8 @@ namespace {
             throw std::invalid_argument("Invalid Double_Det comparison controls");
         if (s.comparison) {
             auto const *mode = std::getenv("OCTOII_CUDA");
-            if (amr::distributed::sites() != 1 || (mode && *mode && std::string_view(mode) != "0"))
+            if (amr::distributed::sites() != 1 ||
+                (mode && *mode && std::string_view(mode) != "0" && std::string_view(mode) != "auto"))
                 throw std::invalid_argument("Double_Det comparison requires one HPX locality and OCTOII_CUDA=0");
         }
         configureHydro(s.length, s.levels, s.regrid);

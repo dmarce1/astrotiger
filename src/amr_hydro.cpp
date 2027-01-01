@@ -415,9 +415,9 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
                 }
             }
             if constexpr (kAder) {
-                state(p) = grids_[p].nState_;
+                grids_[p].np1State_ = grids_[p].nState_;
             } else if (region(p).level > coarsest || split) {
-                state(p) = rollback_[p];
+                grids_[p].np1State_ = rollback_[p];
             } else {
                 grids_[p].prepareStage(0);
             }

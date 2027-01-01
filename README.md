@@ -1072,6 +1072,14 @@ The default spatial discretization is modal DG. Select [nodal DG with cubic
 density bounds](#nodal-euler) with `--hydro.reconstruction=nodal` or
 [finite-volume WENO](WENO.md) with `--hydro.reconstruction=weno`.
 
+In uniform reacting gas without an additional source, and in unscaled
+uncoupled AMR gas, the first reaction half step can increase the sound
+speed before transport. The driver divides the proposed CFL step by
+`sqrt(1 + f/2)` before clipping it to the remaining time. Here `f` is
+`abel.maxEnergyFraction` or `burn.maxEnergyFraction` for the active
+reaction network. This margin also applies during cooling. The driver
+still checks the actual post-reaction state and can retry a shorter step.
+
 Newtonian modal DG uses the same hierarchical moment limiter with ideal gas
 and Helmholtz, on uniform grids and AMR patches. Each cell freezes the
 [primitive jump transform](include/primitive_jumps.hpp) at its mean velocity
@@ -1148,7 +1156,7 @@ ctest --test-dir build_eos --output-on-failure
 ```
 
 Use this option for the periodic Newtonian problems `sod`, `sedov` (alias
-`blast`), `kelvin_helmholtz` and `gresho`. Other problems and SRHD reject
+`blast`), `sod_3d`, `sedov_3d`, `kelvin_helmholtz` and `gresho`. Other problems and SRHD reject
 the option. With no chemical labels the defaults describe fully ionized
 carbon. To couple the EOS to the transported composition, specify the
 chemical constituents and omit the fixed composition controls.
@@ -1300,7 +1308,11 @@ For each nucleus, the recombination ratio from stage q to q−1 contains
 exp(χ_q/kT + η − ρ/0.1), with ρ in g/cm³ and the reference's exponent limits.
 Charge neutrality sets the free electrons per nucleus. The correction to
 specific energy uses qχ_q per ion at stage q, with χ_q the individual threshold.
-The Coulomb fit uses nuclear Z̄ and the free-electron density.
+The Coulomb fit uses nuclear Z̄ and the free-electron density. The energy
+convention differs from summing successive thresholds for multiply ionized
+atoms. In cool, weakly ionized metal-rich gas the Coulomb term can dominate
+the pressure. A converged charge solve does not guarantee positive heat
+capacity or a unique temperature at fixed energy.
 
 Timmes integrates Fermi functions directly. Here the HELM table supplies
 electron and positron thermodynamics and the kinetic chemical potential η.
@@ -3128,7 +3140,9 @@ so a locality with no hydro patches can still own Poisson cells.
 to the owners each stage and synchronizes shared interfaces on locality zero.
 
 [Coupled Euler and M1](benchmark/amr_radiation_hydro.md) can also advance
-on independent patches within one HPX locality. For example,
+on independent gas and radiation meshes. Add `--amr.distributed=true` to
+use resident patches on one or more HPX localities and enable checkpoint
+restart. The default driver uses one locality. For example,
 `--run.problem=radiation_hydro_3d --amr.levels=1 --amr.radiationLevels=0`
 refines the gas while keeping radiation uniform. The gray source uses
 volume quadrature on the finer cell at every overlap. Physical boundary
@@ -4464,8 +4478,29 @@ zone-centered scalar per DG mode. For example, `rho_0` is the cell mean and
 `rho_1` is the next density coefficient. Higher modes are coefficients of the
 local polynomial. The viewer displays each coefficient separately.
 
-Hydro and MHD runs write `<prefix>.<cycle>.chk.h5` every 100 steps and at completion
-by default. Newtonian runs use `X` for Sod and the problem name otherwise.
+With output enabled, checkpoint-capable hydro and MHD drivers normally
+write `<prefix>.<cycle>.chk.h5` every 100 steps and at completion.
+The uniform Shu–Osher benchmark, finite-volume MHD reference cases
+and GRHD and GRMHD examples do not write these checkpoints. A nonzero
+interval other than the default is rejected on unsupported paths.
+Leaving it at 100 does not indicate restart support. Newtonian runs
+use `X` for Sod and the problem name otherwise.
+
+For fixed Newtonian ideal-gas problems omit `--hydro.gamma` or specify
+the problem's value. Sod uses 5/3 (`--hydro.gamma=1.6666666666666667`),
+while implosion and the advected square use 1.4.
+
+New Euler checkpoints record `hydro.fuShuThreshold` when applicable.
+Moving-gas FLD also checks mesh, regrid and dual-energy settings. Repeat
+the original settings on restart. Readers accept older files without
+these extra attributes but cannot verify omitted values.
+
+If a writer stops unexpectedly, OctoII can reclaim a temporary output
+with a matching ownership record after the writer releases its lock.
+If recovery is refused, check for a live writer first. Once all writers
+have stopped, move any unrecognized temporary file and its lock aside
+before retrying. Keep the last complete checkpoint.
+
 SRHD uses `srhd_<problem>` for snapshots and checkpoints. The conserved
 fields are `S_x`, `S_y`, `D` and `E_minus_D`. Resume with the same
 `--run.mode=srhd` and `--hydro.gamma`. The reader checks the stored gamma

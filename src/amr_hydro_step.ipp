@@ -89,7 +89,7 @@ void HydroImpl<I, D, Model>::advectSpecies(bool retainMass, bool saveSpeeds) {
     auto const blocks = [&](auto const& apply) {
         for (size_t p = 0; p < size(); ++p)
             if (owns(p))
-                apply(grids_[p].species_, state(p).getDensity()[0]);
+                apply(grids_[p].species_, grids_[p].state().getDensity()[0]);
     };
     double const fraction = levels_ ? 1. / refinementPower(D) : 1.;
     auto const faces = [&](auto const& visit) {
@@ -180,7 +180,7 @@ void HydroImpl<I, D, Model>::advectSpecies(bool retainMass, bool saveSpeeds) {
             validate, [&] {
                 onOwners([&](size_t p) {
                     astro_cuda::species_device::limit<D, order, Degree::total>(
-                        grids_[p].species_.trial, speciesCount_, state(p).getDensity());
+                        grids_[p].species_.trial, speciesCount_, grids_[p].state().getDensity());
                 });
             });
         if (!retainMass)
@@ -196,7 +196,7 @@ void HydroImpl<I, D, Model>::advectSpecies(bool retainMass, bool saveSpeeds) {
         return;
     onOwners([&](size_t p) {
         grids_[p].species_.template limit<D, order, Degree::total>(
-            speciesCount_, state(p).getDensity());
+            speciesCount_, grids_[p].state().getDensity());
     });
 }
 

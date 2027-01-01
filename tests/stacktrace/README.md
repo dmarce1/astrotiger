@@ -28,7 +28,10 @@ Set `-DLibbacktrace_ROOT=/path/to/prefix` to select a separate installation.
 
 [Boost.Stacktrace can allocate or deadlock in a signal handler](https://www.boost.org/latest/doc/html/stacktrace/theoretical_async_signal_safety.html).
 The handler writes the cached process identity and signal before attempting
-symbolization. A damaged process may produce an incomplete trace. Reporting
+symbolization. On entry to a fatal signal handler, a five-second alarm
+bounds the attempt, including writes to blocked stderr. If the alarm fires,
+the process raises the original fatal signal. A damaged process may still
+produce an incomplete trace. Reporting
 makes no HPX calls and does not collect traces from other threads or localities.
 
 ## Verification

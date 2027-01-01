@@ -263,7 +263,7 @@ void HydroImpl<I, D, Model>::synchronizeTau(int p, Stage stage) requires(hasTrac
                 }
                 maximum = std::max(maximum, value);
             } else {
-                maximum = std::max(maximum, state(q).getEnergy()[0][i]);
+                maximum = std::max(maximum, grids_[q].state().getEnergy()[0][i]);
             }
         }
     };

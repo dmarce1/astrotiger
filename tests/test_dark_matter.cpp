@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <cfenv>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -127,6 +128,22 @@ TEST(DarkMatter, GatherSamplesOnlyNonzeroCorners) {
         EXPECT_EQ(calls, count);
         EXPECT_EQ(force, (Vector{1., 2., 3.}));
     }
+}
+
+TEST(DarkMatter, RejectsQuietNanBeforeAnOrderedComparison) {
+    std::array bodies{Particle{{}, {}, 1.}};
+    volatile double const invalid = std::numeric_limits<double>::quiet_NaN();
+    std::fenv_t previous;
+    ASSERT_EQ(std::feholdexcept(&previous), 0);
+    EXPECT_THROW(dark_matter::validateRows(bodies, invalid), std::invalid_argument);
+    bodies[0].position[1] = invalid;
+    EXPECT_THROW(dark_matter::validateRows(bodies, 1), std::invalid_argument);
+    bodies[0].position[1] = 0;
+    bodies[0].mass = invalid;
+    EXPECT_THROW(dark_matter::validateRows(bodies, 1), std::invalid_argument);
+    int const flags = std::fetestexcept(FE_INVALID);
+    EXPECT_EQ(std::fesetenv(&previous), 0);
+    EXPECT_EQ(flags, 0);
 }
 
 TEST(DarkMatter, InvalidSourcesAreRejected) {

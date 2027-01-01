@@ -58,7 +58,7 @@ inline bool fixedPn(std::string_view name, std::string_view requested) {
 
 inline void requireCpu(std::string const &name) {
     auto const *cuda = std::getenv("OCTOII_CUDA");
-    if (cuda && *cuda && std::string_view(cuda) != "0")
+    if (cuda && *cuda && std::string_view(cuda) != "0" && std::string_view(cuda) != "auto")
         throw std::invalid_argument(name + " AMR requires OCTOII_CUDA=0");
 }
 
@@ -287,6 +287,31 @@ inline bool advectedAir(std::string_view name) {
     if (name.ends_with("_3d"))
         name.remove_suffix(3);
     return name == "isentropic_vortex" || name == "advected_square" || name == "advected_square_slow";
+}
+
+// Check only explicit requests. Each Newtonian benchmark fixes its gas.
+inline void checkNewtonianGamma(std::string const &name, Options const &options) {
+    if (options.run.mode == "srhd" || options.hydro.eos != "ideal" ||
+        ((options.amr.levels || options.amr.layout == "octree") &&
+            !planarHydro(name) && name != "sod_3d" && name != "sedov_3d" &&
+            name != "cosmology_3d" && !gravityPatches(name)))
+        return;
+    std::string_view profile(name);
+    if (profile.ends_with("_3d"))
+        profile.remove_suffix(3);
+    bool const air = advectedAir(name) || airTube(profile) || profile == "implosion" ||
+        profile == "double_mach";
+    bool const monatomic = planarHydro(profile) || acoustic(profile) || profile == "noh" ||
+        profile == "noh_corner" || profile == "noh_wall" || profile == "keplerian_disk" ||
+        profile == "leblanc" || profile == "rayleigh_taylor" || name == "cosmology_3d" ||
+        name == "radiation_hydro_3d" || gravityPatches(name);
+    if ((air || monatomic) && options.hydro.gamma != (air ? 1.4 : 5.0 / 3.0))
+        throw std::invalid_argument(name + " requires --hydro.gamma=" + (air ? "1.4" : "5/3"));
+}
+
+inline void checkInterval(std::string const &name, int interval) {
+    if (interval && interval != Options::Checkpoint{}.interval)
+        throw std::invalid_argument(name + " does not support --checkpoint.interval");
 }
 
 inline bool volumeEuler(std::string_view name) {

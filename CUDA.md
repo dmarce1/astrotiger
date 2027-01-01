@@ -6,7 +6,7 @@ evaluate using host `long double` and embed the converted value in device code.
 `Physics.CudaConstants` checks host and device parity when a GPU is available.
 
 The CUDA backend is optional. Use the normal OctoII build dependencies,
-plus a CUDA compiler with C++17 support. Keep a C++23 compiler for the host
+plus a CUDA compiler with C++20 support. Keep a C++23 compiler for the host
 solver. Select the architecture of the GPU that will run the executable.
 For example, for an A100 use the following commands.
 
@@ -29,8 +29,9 @@ CUDA-enabled binary. Leave it unset or use `0` for the CPU. Use `1` to
 request the GPU for every eligible nonempty batch, including small
 validation problems. This mode reports an error if a device is unavailable
 when a supported solver requests it. Use `auto` for batches of at least
-4,096 cells when a device is available. This threshold is a heuristic,
-not a measured crossover. Select the visible GPU with
+4,096 cells when a device is available. This threshold is a heuristic.
+CPU-only AMR paths and FLD configurations that require the CPU can
+also run with `auto`. Select the visible GPU with
 `CUDA_VISIBLE_DEVICES` or the scheduler's binding.
 
 The GPU tests compare host and device results within numerical tolerances.

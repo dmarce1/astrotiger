@@ -70,6 +70,25 @@ TEST(HelmholtzSaha, RecoversIonizationStatesAfterSlowNewtonSteps) {
     }
 }
 
+TEST(HelmholtzSaha, NeutralityNearPartialIonization) {
+    helmholtz::Eos const eos;
+    auto const h = gas();
+    // The first two temperatures exhausted the Newton budget at rho=2.
+    // Check energy throughout the transition. The empirical Coulomb
+    // correction can give multiple temperatures at the same energy.
+    for (double t : {9123.75, 9126.5, 12000., 13850., 15000., 18000.}) {
+        SCOPED_TRACE(t);
+        SahaState forward{}, inverse{};
+        ASSERT_TRUE(evaluateSaha(eos.tableView(), h, 2., t, forward));
+        double recovered = 0;
+        ASSERT_TRUE(stellar_eos::invertSaha(eos.tableView(), h, 2., forward.energy.value,
+            helmholtz::Variable::energy, recovered, inverse));
+        EXPECT_NEAR(inverse.energy.value / forward.energy.value, 1., 2.e-12);
+        if (t < 13000 || t >= 18000)
+            EXPECT_NEAR(recovered / t, 1., 1.e-9);
+    }
+}
+
 TEST(HelmholtzSaha, TimmesIonizationReference) {
     // Timmes public_ionization.f eosion, with Coulomb and ionization terms
     // on and const.dek populated from PhysicalConstants. The comparison
