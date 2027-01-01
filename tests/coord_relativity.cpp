@@ -251,6 +251,30 @@ void flatConnection() {
     std::cout << "Annulus Gamma^1_22 = " << gamma[1][2][2] << ", max |R| = " << maxR << '\n';
 }
 
+void invalidSlices() {
+    auto reject = [](auto check, char const *message) {
+        try {
+            check();
+        } catch (std::domain_error const &) {
+            return;
+        }
+        throw std::runtime_error(message);
+    };
+    auto badState = [&](int index, double value) {
+        auto u = fo_ccz4::minkowski();
+        u[index] = value;
+        reject([&] { (void)Slice(u); }, "Invalid physical state accepted");
+    };
+    badState(fo_ccz4::metric(1, 1), -1.);
+    badState(fo_ccz4::logAlpha, -1000.);
+    badState(fo_ccz4::logPhi, 1000.);
+    badState(fo_ccz4::beta + 1, std::numeric_limits<double>::quiet_NaN());
+    Slice const slice(fo_ccz4::minkowski());
+    reject([&] { slice.surface({}); }, "Singular face accepted");
+    reject([&] { slice.surface({{}, {0., 1., std::numeric_limits<double>::infinity()}}); },
+        "Nonfinite face accepted");
+}
+
 void curvedControl() {
     auto const root = Root<3>::affine(1, {-2, -1, -1}, {2, 1, 1});
     auto const metric = [&](Point<3> const &q) {
@@ -273,4 +297,5 @@ int main() {
     measures();
     flatConnection();
     curvedControl();
+    invalidSlices();
 }

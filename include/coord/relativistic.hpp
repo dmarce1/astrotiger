@@ -52,6 +52,8 @@ public:
       : conformal_(u)
       , lapse(std::exp(u[fo_ccz4::logAlpha]))
       , shift{u[fo_ccz4::beta], u[fo_ccz4::beta + 1], u[fo_ccz4::beta + 2]} {
+        for (double component : shift)
+            if (!std::isfinite(component)) throw std::domain_error("Nonfinite shift");
         // As in valencia::Point, predictors need not have det(tilde gamma) = 1.
         double const phi = std::exp(u[fo_ccz4::logPhi]);
         phi2_ = phi * phi;
@@ -73,9 +75,11 @@ public:
             for (int j = 0; j < 3; ++j) norm2 += n[i] * conformal_.inv[i][j] * n[j];
         }
         double const norm = std::sqrt(phi2_ * norm2);
+        double const area = volume_ * norm;
+        if (!(area > 0 && std::isfinite(area))) throw std::domain_error("Invalid proper face area");
         double const invNorm = 1 / norm;
         for (double &v : n) v *= invNorm;
-        return {n, volume_ * norm};
+        return {n, area};
     }
 
     // Covariant spacetime components with time first and signature (-,+,+,+).
