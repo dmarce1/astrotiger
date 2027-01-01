@@ -21,6 +21,9 @@ their scientific precedent and identify the additional work needed.
 
 ## Mesh editions and references
 
+See [FIELDS.md](FIELDS.md) for the Sedov blast, Alfvén wave, Jeans modes,
+adaptive binary and longer isolated neutron star.
+
 See [MESH.md](MESH.md) for the recording and assembly commands. In a paired
 review, **Field** and **AMR mesh** or **Fixed grid** switch editions at the
 same playback position. They share one note and decision. **↓ MP4** saves the

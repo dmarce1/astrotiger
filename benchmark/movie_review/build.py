@@ -18,6 +18,26 @@ def template():
     return page.replace("/* ORBIT_COMPARISON */", script)
 
 
+def review_titles(movies):
+    """Set display names without changing file, comparison or review keys."""
+    names = {
+        "bsk24_2_head_on": "neutron star - neutron star · Head-on collision",
+        "bsk24_3_orbit": "NS-NS · Orbital merger",
+        "bsk24_4_remnant": "NS-NS · After contact",
+        "bsk24_5_orbit_amr": "NS-NS · AMR diagnostic",
+        "black_hole_head_on": "BH-BH head on collision",
+        "black_hole_orbit": "BH-BH orbital plunge",
+    }
+    for entry in movies:
+        key = entry["id"]
+        if key in names:
+            entry["title"] = names[key]
+            if key.startswith("bsk24_") and "BSk24" not in entry["detail"]:
+                entry["detail"] = "BSk24 · " + entry["detail"]
+        elif key.startswith("black_hole_orbit_n") and key[18:].isdigit():
+            entry["title"] = f"BH-BH orbital plunge · N{int(key[18:])} production"
+
+
 def inspect(path):
     result = subprocess.check_output([
         "ffprobe", "-v", "error", "-select_streams", "v:0",
@@ -95,6 +115,7 @@ def assemble(output, directories, revisions=None, selections=None, mesh=None, wo
             if name not in available or pick not in ("Make it", "Maybe", "Pass"):
                 raise ValueError(f"Invalid idea or decision for {name}")
             available[name]["selection"] = pick
+    review_titles(movies)
     catalog["movies"] = movies
     head, tail = template().split("<!-- MEDIA -->")
     output.parent.mkdir(parents=True, exist_ok=True)
