@@ -250,6 +250,7 @@ public:
                 auto const f = numerical(inner, outer, p, w);
                 detail::add(balance.boundary, 1., f);
                 lift(weak[i], b, f, -1.);
+                if constexpr (requires { audit.boundary(i, p, f); }) audit.boundary(i, p, f);
             });
         }
         return balance;
@@ -276,7 +277,15 @@ public:
             step.dt = maxDt;
             for (int s = 0; s < RK::stageCount(); ++s) {
                 Field const &v = s == 0 ? u : work.stage;
-                auto const rates = residual(v, work.rhs, t + RK::c(s) * step.dt, boundary, source);
+                // A flux-dependent source can wrap the same residual assembly
+                // to use the mass fluxes before applying the inverse mass.
+                double const ts = t + RK::c(s) * step.dt;
+                auto const rates = [&] {
+                    if constexpr (requires { source.residual(*this, v, work.rhs, ts, boundary); })
+                        return source.residual(*this, v, work.rhs, ts, boundary);
+                    else
+                        return residual(v, work.rhs, ts, boundary, source);
+                }();
                 if (s == 0 && rates.rate > 0) step.dt = std::min(maxDt, 0.95 * cfl / rates.rate);
                 if (step.dt * rates.rate > cfl || !(t + step.dt > t)) break;
                 solve(work.rhs);
