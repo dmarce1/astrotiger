@@ -134,6 +134,29 @@ public:
     size_t coarseFineFaces() const;
 
 private:
+    friend class MagneticGravity;
+    // Only the gas-gravity adapter owns this ledger. Owner replies append
+    // one scalar per interior face to the existing patch packet.
+    struct Mass {
+        std::vector<std::vector<double>> interior;
+        std::vector<double> mortar;
+        std::function<void(size_t, Fields &, double)> kick;
+        double acceleration = 0;
+        double weight = 1;
+        int first = -1;
+        double interval(int level) const {
+            return first < 0 ? weight : weight / refinementPower(level - first);
+        }
+    };
+    Mass *mass_ = nullptr;
+    size_t interiorCount(int p) const {
+        auto const &box = region(p).box;
+        size_t n = 0;
+        for (int d = 0; d < D; ++d)
+            n += box.volume() - box.volume() / box.span(d);
+        return n;
+    }
+
     struct Edge {
         Cell cell;
         int slot;
@@ -275,10 +298,11 @@ private:
     void volume(Cell c, bool edgeOnly = false, int tick = 0);
     template <bool ader = false>
     void interface(Interface const &face, Register *reg = nullptr, double weight = 0,
-        bool leftActive = true, bool rightActive = true, int tick = 0, FacePlan *plan = nullptr);
+        bool leftActive = true, bool rightActive = true, int tick = 0, FacePlan *plan = nullptr,
+        size_t slot = 0);
     template <bool projected>
     void applyFlux(Interface const &face, Face const &flux, Register *reg, double weight,
-        bool leftActive, bool rightActive, int span = 1);
+        bool leftActive, bool rightActive, int span, double *mass);
     static void release(Workspace *workspace);
     // Copies start with empty scratch. Keep the same layout in CPU-only
     // callers and the separately compiled CUDA-enabled implementation.

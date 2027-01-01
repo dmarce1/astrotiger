@@ -148,6 +148,13 @@ std::vector<double> MHD<D, N>::remoteTerms(distributed::MagneticJob job, bool ow
     // Reuse the received buffer for the reply. An empty reply is reserved
     // for a physical rejection and triggers the usual whole-interval retry.
     size_t const patches = mesh.size();
+    Mass transfers;
+    if (job.recordMass) {
+        transfers.interior.resize(patches);
+        for (size_t p = 0; p < patches; ++p)
+            transfers.interior[p].resize(mesh.interiorCount(p));
+        mesh.mass_ = &transfers;
+    }
     try {
         if (plan)
             mesh.loadDonors(*plan, input, job.tick, job.fineDt);
@@ -166,8 +173,13 @@ std::vector<double> MHD<D, N>::remoteTerms(distributed::MagneticJob job, bool ow
             if (ownerEdges && mesh.ct_)
                 mesh.interiorElectric(p);
         });
-        for (size_t p = 0; p < patches; ++p)
+        for (size_t p = 0; p < patches; ++p) {
             mesh.packTerms(p, job.data, true, job.tick, ownerEdges);
+            if (job.recordMass) {
+                auto const &row = transfers.interior[p];
+                job.data.insert(job.data.end(), row.begin(), row.end());
+            }
+        }
         if (plan)
             mesh.solveFaces(*plan, patches, job.data, job.tick);
     } catch (BadState const &) {
@@ -178,6 +190,7 @@ std::vector<double> MHD<D, N>::remoteTerms(distributed::MagneticJob job, bool ow
 
 template <int D, int N>
 void MHD<D, N>::interiorTerms(int p, int tick, double fineDt, bool remote, bool predicted) {
+    size_t slot = 0;
     bool const ader = tick >= 0;
     int const period = ader ? ticks(p) : 1;
     bool const start = !ader || tick % period == 0;
@@ -207,13 +220,15 @@ void MHD<D, N>::interiorTerms(int p, int tick, double fineDt, bool remote, bool 
             volume<true>({p, c}, false, tick);
         }
         interiorFaces(p, [&](Interface const &face) {
-            interface<true>(face, nullptr, 0, true, true, tick);
+            interface<true>(face, nullptr, 0, true, true, tick, nullptr, slot++);
         });
     } else {
         for (int c = 0; c < n; ++c) {
             volume({p, c});
         }
-        interiorFaces(p, [&](Interface const &face) { interface(face); });
+        interiorFaces(p, [&](Interface const &face) {
+            interface(face, nullptr, 0, true, true, 0, nullptr, slot++);
+        });
     }
 }
 
@@ -253,6 +268,7 @@ void MHD<D, N>::patchTerms(Workspace &work, int first, int last, int tick, doubl
     planFaces(plan, jobs, first, last, tick);
     for (size_t i = 1; i < count; ++i) {
         auto &job = jobs[i];
+        job.recordMass = mass_ != nullptr;
         job.dimensions = D;
         job.order = N;
         job.width = width_;
@@ -322,7 +338,17 @@ void MHD<D, N>::patchTerms(Workspace &work, int first, int last, int tick, doubl
             if (replies[owners_[p]].empty()) {
                 throw BadState{};
             }
-            unpackTerms(p, input[owners_[p]], true, tick);
+            auto &remaining = input[owners_[p]];
+            unpackTerms(p, remaining, true, tick);
+            if (mass_) {
+                auto &row = mass_->interior[p];
+                if (row.size() > remaining.size())
+                    throw std::runtime_error("Short MHD interior mass reply");
+                double const weight = mass_->interval(region(p).level);
+                for (size_t j = 0; j < row.size(); ++j)
+                    row[j] += weight * remaining[j];
+                remaining = remaining.subspan(row.size());
+            }
         }
     }
     for (size_t i = 1; i < count; ++i) {

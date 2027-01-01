@@ -7,15 +7,13 @@ import sys
 import numpy as np
 from PIL import Image, ImageDraw
 
-from history import KM, MS, UNIT, RISO, Run
+from history import RISO, Run
+from stellar_units import KM, MS, PRESSURE, UNIT
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from compact_planes import mesh, palette, pixels, ramp
 from mesh_movies import encode
 from slices import GOLD, MINT, MUTED, WHITE, label
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from tools import physical_constants as pc
 
 INK = "#080e1b"
 GRID = "#293449"
@@ -28,7 +26,6 @@ DELTA = palette(["5cf8e1", "0c86b4", "194581", "0a1228", "78395a", "f18150", "ff
 # Expand the low-density envelope while keeping both bars linear in physical units.
 SQRT = np.rint(np.sqrt(np.arange(1024)*1023)).astype(int)
 DENSITY, THERMAL = DENSITY[SQRT], THERMAL[SQRT]
-PRESSURE = UNIT * (pc.SPEED_OF_LIGHT)**2 * 1.e-19  # 10^33 dyn/cm²
 
 
 # The original 48-cell half-grid film ends at this coordinate time.

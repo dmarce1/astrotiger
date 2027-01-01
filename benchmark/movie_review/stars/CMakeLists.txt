@@ -18,6 +18,11 @@ add_executable(bsk24_orbit adaptive.cpp
     ${root}/src/grmhd.cpp)
 target_include_directories(bsk24_orbit PRIVATE ${root}/src ${root}/include)
 target_link_libraries(bsk24_orbit PRIVATE HPX::hpx)
+set(BSK24_ORDER "3" CACHE STRING "BSk24 orbit spatial order (1 for the original FV control, 3 for ADER-DG)")
+if(NOT BSK24_ORDER MATCHES "^(1|3)$")
+    message(FATAL_ERROR "BSK24_ORDER must be 1 or 3")
+endif()
+target_compile_definitions(bsk24_orbit PRIVATE BSK24_ORDER=${BSK24_ORDER})
 target_compile_options(bsk24_orbit PRIVATE -Wall -Wextra -march=native
     -fno-fast-math -ffp-contract=off -ffunction-sections -fdata-sections)
 target_link_options(bsk24_orbit PRIVATE -Wl,--gc-sections)
