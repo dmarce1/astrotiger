@@ -1,13 +1,16 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iostream>
 #include <limits>
 #include <numbers>
+#include <span>
 #include <stdexcept>
 #include <utility>
 
 #include <gtest/gtest.h>
 
+#include "balance.hpp"
 #include "gap_feedback_volume.hpp"
 #include "grmhd.hpp"
 #include "stellar_magnetosphere.hpp"
@@ -55,6 +58,95 @@ void checkLive(stellar::Diagnostics const &d, stellar::Budget const &sum) {
     EXPECT_GT(d.maxSpinChange, 0.);
     EXPECT_GT(d.windingEnergy, 0.);
 }
+
+// Test-only read-only boundary. Copies two small planes so that the
+// optional observer can check every input again at the moment it is used.
+struct CheckTrace {
+    int stages{}, samples{}, current{};
+    bool marked{}, tracked{};
+    std::array<ffe::Fields, 72> copy{};
+
+    template <int Stage, bool Track>
+    double advance(Mesh const &mesh, std::span<ffe::Fields const> in, double) {
+        EXPECT_EQ(Stage, stages + 1);
+        EXPECT_EQ(Track, tracked);
+        ++stages;
+        current = 0;
+        EXPECT_EQ(in.size(), marked ? 72U : 36U);
+        if (in.size() == (marked ? 72U : 36U)) {
+            std::copy(in.begin(), in.end(), copy.begin());
+        }
+        EXPECT_EQ(mesh.grid().radial, 3);
+        return 0;
+    }
+    ffe::Vector electric(Point const &g, ffe::Vector b, int, int) const {
+        double const v = (0.1 * g.c + g.beta) / g.alpha;
+        return {v * b.y, -v * b.x, 0};
+    }
+    void escape(double) {}
+    void correction(double) {}
+    CheckTrace &stellarBalance() { return *this; }
+
+    template <int Stage>
+    void sample(Mesh const &mesh, int i, int j, double, ffe::Fields, ffe::Fields f,
+        ffe::Vector, ffe::Vector, ffe::Vector, ffe::Vector, ffe::Vector) {
+        EXPECT_EQ(Stage, stages);
+        EXPECT_EQ(current / 36, i);
+        EXPECT_EQ(current % 36 / 6, j);
+        if (i == 0 || (i == 1 && marked)) {
+            auto const &g = mesh.point(i, j);
+            auto const ref = copy[current];
+            EXPECT_EQ(f.b.x, ref.b.x);
+            EXPECT_EQ(f.b.y, ref.b.y);
+            EXPECT_EQ(f.b.z, ref.b.z);
+            EXPECT_EQ(f.e.x, ref.e.x);
+            EXPECT_EQ(f.e.y, ref.e.y);
+            EXPECT_EQ(f.e.z, ref.e.z);
+            EXPECT_EQ(g.density(f.b).x, g.density(ref.b).x);
+            EXPECT_EQ(g.density(f.e).x, g.density(ref.e).x);
+            EXPECT_EQ(g.covector(g.magnetic(f)).z, g.c * (g.alpha * ref.b.z));
+            EXPECT_EQ(g.covector(g.electric(f)).z, g.c * (g.alpha * ref.e.z));
+        }
+        ++current;
+        ++samples;
+    }
+};
+
+struct CheckPair : CheckTrace {
+    using TwoPlaneTrace = void;
+};
+
+template <bool Track>
+void compareTraces() {
+    Grid const grid{3, 6, 6, 2};
+    auto const mesh = flatMesh(grid, 1);
+    Dipole const dipole{0.05, 0.7};
+    Magnetosphere plain(mesh, 0.1, dipole);
+    auto single = plain, pair = plain;
+    CheckTrace one;
+    CheckPair two;
+    two.marked = true;
+    one.tracked = two.tracked = Track;
+    double const dt = 0.5 * mesh.maxStep();
+    plain.step<Track>(dt);
+    single.step<Track>(dt, one);
+    pair.step<Track>(dt, two);
+    EXPECT_EQ(one.stages, 3);
+    EXPECT_EQ(two.stages, 3);
+    EXPECT_EQ(one.samples, Track ? 324 : 0);
+    EXPECT_EQ(two.samples, Track ? 324 : 0);
+    EXPECT_EQ(plain.time(), single.time());
+    EXPECT_EQ(plain.time(), pair.time());
+    compare(plain, single);
+    compare(plain, pair);
+}
+
+TEST(Surface, MinimumRadialGrid) {
+    compareTraces<false>();
+    compareTraces<true>();
+}
+
+
 
 TEST(Surface, PrescribedMatchesAnalyticAndSampledDipole) {
     stellar::Setup s;
@@ -150,6 +242,147 @@ TEST(Surface, InvalidInput) {
 Exchange residual(stellar::Diagnostics const &start, stellar::Diagnostics const &d, stellar::Budget const &b) {
     return {d.exterior.energy - start.exterior.energy + d.change.energy + b.escaped.energy + b.removed.energy,
         d.exterior.angular - start.exterior.angular + d.change.angular + b.escaped.angular + b.removed.angular};
+}
+
+// Compare the raw physical balance to independently integrated stage terms.
+// Never substitute a closure remainder for one of the measured contributions.
+struct RunBalance {
+    Exchange change, numerical;
+};
+
+RunBalance traceBalance(stellar::Setup s, bool magnetic, double fraction, bool match = false) {
+    auto system = magnetic ? System::magnetic(s, 0.005)
+                           : System::dipole(s, {0.05, std::numbers::pi / 4});
+    auto const initial = system.diagnostics();
+    double const end = magnetic ? 0.5 : 0.1;
+    stellar::Budget b;
+    Balance parts;
+    while (system.exterior().time() < end) {
+        b += system.auditStep(std::min(end - system.exterior().time(), fraction * system.maxStep()), parts);
+    }
+    auto const d = system.diagnostics();
+    checkLive(d, b);
+    if (match) {
+        auto plain = magnetic ? System::magnetic(s, 0.005)
+                              : System::dipole(s, {0.05, std::numbers::pi / 4});
+        auto const reference = run(plain, end, fraction);
+        compare(system.exterior(), plain.exterior());
+        EXPECT_EQ(plain.diagnostics().change.angular, d.change.angular);
+        EXPECT_EQ(plain.diagnostics().change.energy, d.change.energy);
+        EXPECT_EQ(reference.surface.angular, b.surface.angular);
+        EXPECT_EQ(reference.surface.energy, b.surface.energy);
+        EXPECT_EQ(reference.escaped.angular, b.escaped.angular);
+        EXPECT_EQ(reference.escaped.energy, b.escaped.energy);
+        EXPECT_EQ(reference.removed.angular, b.removed.angular);
+        EXPECT_EQ(reference.removed.energy, b.removed.energy);
+        EXPECT_EQ(reference.reaction.energy, b.reaction.energy);
+        EXPECT_EQ(reference.reaction.angular, b.reaction.angular);
+        EXPECT_EQ(reference.outgoing.energy, b.outgoing.energy);
+        EXPECT_EQ(reference.outgoing.angular, b.outgoing.angular);
+        auto fast = magnetic ? System::magnetic(s, 0.005)
+                             : System::dipole(s, {0.05, std::numbers::pi / 4});
+        while (fast.exterior().time() < end) {
+            fast.step(std::min(end - fast.exterior().time(), fraction * fast.maxStep()));
+        }
+        compare(fast.exterior(), system.exterior());
+        EXPECT_EQ(fast.diagnostics().change.angular, d.change.angular);
+        EXPECT_EQ(fast.diagnostics().change.energy, d.change.energy);
+    }
+    auto const r = residual(initial, d, b);
+    Exchange numerical;
+    auto row = [&](char q, double Exchange::*member, double scale) {
+        double const field = d.exterior.*member - initial.exterior.*member;
+        numerical.*member = field + d.change.*member + b.outgoing.*member + b.removed.*member;
+        double const defect = r.*member + b.reaction.*member - parts.conductor.*member
+            - parts.penalty.*member - parts.poles.*member - parts.time.*member;
+        std::cout << (s.surfaceInertia ? "reaction " : "balance ") << (magnetic ? "magnetic" : "tilted")
+                  << " nr=" << s.grid.radial << " nt=" << s.grid.polar << " np=" << s.grid.azimuth
+                  << " ratio=" << s.polarRatio << " cfl=" << fraction << ' ' << q
+                  << " star=" << d.change.*member << " surface=" << b.surface.*member
+                  << " field=" << field << " escaped=" << b.escaped.*member << " removed=" << b.removed.*member
+                  << " outgoing=" << b.outgoing.*member << " raw=" << r.*member
+                  << " numerical=" << numerical.*member << " reaction=" << b.reaction.*member
+                  << " conductor=" << parts.conductor.*member << " penalty=" << parts.penalty.*member
+                  << " poles=" << parts.poles.*member << " time=" << parts.time.*member
+                  << " defect=" << defect << '\n';
+        EXPECT_NEAR(b.outgoing.*member + parts.penalty.*member, b.escaped.*member, 2.e-12 * scale);
+        EXPECT_LT(std::abs(defect), 2.e-12 * scale);
+        if (s.surfaceInertia) {
+            // Different constructions. One sees the actual post-blend
+            // electric field, the other uses only input-stage rates.
+            EXPECT_NEAR(b.reaction.*member, parts.conductor.*member, 1.e-5 * std::abs(b.surface.*member));
+        } else {
+            EXPECT_EQ(b.reaction.*member, 0.);
+        }
+    };
+    row('K', &Exchange::energy, initial.exterior.energy);
+    row('J', &Exchange::angular, s.grid.outer * initial.exterior.energy);
+    return {d.change, numerical};
+}
+
+void matched(stellar::Setup s, bool magnetic, double fraction, bool checkStep = false) {
+    auto const before = traceBalance(s, magnetic, fraction, checkStep);
+    s.surfaceInertia = true;
+    auto const after = traceBalance(s, magnetic, fraction, checkStep);
+    EXPECT_NE(before.change.angular, after.change.angular);
+    EXPECT_NE(before.change.energy, after.change.energy);
+    if (s.grid.radial == (magnetic ? 65 : 49) && s.grid.polar == (magnetic ? 40 : 12)) {
+        // Compare both evolutions with the same numerical boundary flux.
+        EXPECT_LT(std::abs(after.numerical.energy), std::abs(before.numerical.energy));
+        EXPECT_LT(std::abs(after.numerical.angular), std::abs(before.numerical.angular));
+        EXPECT_LT(std::abs(after.numerical.energy), 0.05 * std::abs(after.change.energy));
+        EXPECT_LT(std::abs(after.numerical.angular), 0.01 * std::abs(after.change.angular));
+    }
+}
+
+TEST(Surface, StellarBalance) {
+    for (bool magnetic : {false, true}) {
+        stellar::Setup s;
+        if (magnetic) {
+            s.omega = 0.01509;
+            s.grid.outer = 36;
+        }
+        for (double fraction : {1., 0.5, 0.25}) {
+            matched(s, magnetic, fraction, fraction == 1);
+        }
+        for (int n : {1, 2, 4}) {
+            if (magnetic) {
+                s.grid = {16 * n + 1, 10 * n, 8, 36};
+            } else {
+                if (n == 2) {
+                    continue;    // default grid already measured
+                }
+                s.grid = {12 * n + 1, 12, 12, 2};
+            }
+            matched(s, magnetic, 1);
+        }
+    }
+}
+
+TEST(Surface, AngularBalance) {
+    stellar::Setup s;
+    for (int n : {24, 48}) {
+        s.grid = {49, n, 12, 2};
+        matched(s, false, 1);
+    }
+    s.grid = {25, 12, 12, 2};
+    s.polarRatio = 3;
+    matched(s, false, 1, true);
+}
+
+TEST(Surface, ReactionRequiresLiveStar) {
+    stellar::Setup s;
+    s.mode = Mode::prescribed;
+    auto base = System::wind(s);
+    s.surfaceInertia = true;
+    auto prescribed = System::wind(s);
+    auto const a = run(base, 0.05);
+    auto const b = run(prescribed, 0.05);
+    compare(base.exterior(), prescribed.exterior());
+    EXPECT_EQ(a.surface.energy, b.surface.energy);
+    EXPECT_EQ(a.outgoing.angular, b.outgoing.angular);
+    EXPECT_EQ(b.reaction.energy, 0.);
+    EXPECT_EQ(b.reaction.angular, 0.);
 }
 
 void auditDipole(System &system, double end) {
@@ -436,10 +669,11 @@ struct Voltage {
     }
 };
 
-TEST(Surface, VolumeStages) {
+void volumeStages(bool inertia) {
     stellar::Setup s;
     s.grid = {9, 6, 6, 2};
     s.shells = 5;
+    s.surfaceInertia = inertia;
     auto star = System::wind(s);
     auto &m = star.exterior();
     auto const dt = 0.25 * star.maxStep();
@@ -452,7 +686,14 @@ TEST(Surface, VolumeStages) {
     EXPECT_EQ(star.omega(2), s.omega);
     auto const b = star.step<true>(dt, sites);
     EXPECT_NEAR(star.diagnostics().change.angular, -b.surface.angular, 1.e-16);
+    EXPECT_NEAR(star.diagnostics().change.energy, -b.surface.energy, 1.e-16);
     EXPECT_LT(star.omega(2), s.omega);
+    if (inertia) {
+        EXPECT_NE(b.reaction.angular, 0.);
+        EXPECT_NE(b.reaction.energy, 0.);
+        EXPECT_GT(b.outgoing.energy, 0.);
+        EXPECT_GT(b.outgoing.angular, 0.);
+    }
     for (std::size_t k = 0; k < sites.size(); ++k) {
         auto const &site = sites[k];
         EXPECT_EQ(site.backend.calls, 1);
@@ -468,6 +709,22 @@ TEST(Surface, VolumeStages) {
     EXPECT_THROW(other.step(dt, sites), std::invalid_argument);
     EXPECT_EQ(other.omega(2), s.omega);
     EXPECT_DOUBLE_EQ(other.exterior().time(), 0.);
+    gap::Patches<Voltage> untracked(other.exterior());
+    for (int i : {1, 7}) {
+        untracked.add(gap::Site(other.exterior(), {i, 2, 1}, {1., 1.}, s.omega, 2.), {dt});
+    }
+    other.step(dt, untracked);
+    compare(m, other.exterior());
+    EXPECT_EQ(star.diagnostics().change.angular, other.diagnostics().change.angular);
+    EXPECT_EQ(star.diagnostics().change.energy, other.diagnostics().change.energy);
+}
+
+TEST(Surface, VolumeStages) {
+    volumeStages(false);
+}
+
+TEST(Surface, ReactionWithVolume) {
+    volumeStages(true);
 }
 
 TEST(Surface, EmptyVolumePreservesBothConductors) {
