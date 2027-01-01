@@ -23,7 +23,48 @@ struct Passage {
     double position = 0, enclosed = 0, upstream = 0, sound = 0, heat = 0;
     detonation::Probe sample{};
     double rate = 0, centerPressure = 0;
-    bool fresh = false;
+    bool fresh = false, validFrame = true;
+};
+
+// Integrate signed reaction increments at every tracked step, not just on
+// arrival. Ash entering a cell by transport contributes no source. In the
+// core, mass interior to the last probe is excluded even if it expands.
+struct Interval {
+    double used = 0, heat = 0;
+    int cells = 0, shocks = 0, gaps = 0;
+
+    void sample(Flow const &s, int front, double position, double dt, Passage const &prev) {
+        if (front < 0) {
+            ++gaps;
+            return;
+        }
+        bool const core = s.p.core;
+        double const metric = core ? 1 : s.layer(0).r / s.p.base;
+        double mass = 0;
+        // Core mass is accumulated from the origin. In the annulus only
+        // visit the basal band, starting at the detected pressure crossing.
+        for (int k = 0; k <= front; ++k) {
+            int const i = core ? k : front - k;
+            auto const &col = s.col(i);
+            auto const &a = s.at(i);
+            double const behind = position - col.center();
+            if (!core && (behind > 1.5 * s.p.scale || col.lo * metric < prev.position))
+                break;
+            double const dm = s.volume(i, 0) * a.rho();
+            if (core) {
+                double const inner = mass;
+                mass += dm;
+                if (inner < prev.enclosed)
+                    continue; // omit the cell straddling the previous mass surface
+            }
+            if (behind < 0 || behind > 1.5 * s.p.scale || a.seed >= 0.01)
+                continue;
+            ++cells;
+            shocks += a.shocked;
+            used += col.consumed;
+            heat += dm * (a.rate * dt);
+        }
+    }
 };
 
 struct Record {
@@ -31,6 +72,14 @@ struct Record {
     int count = 0;
     double incoming = 0, focus = 0, peak = 0, peakTime = 0, reach = 0;
     bool launched = false;
+    std::array<double, 4> unlinked{}; // first core jump rejected by distance at each probe
+    void reject(int face, int n, double time) {
+        if (face >= 4 * n && face <= 10 * n && face % (2 * n) == 0) {
+            auto &first = unlinked[face / (2 * n) - 2];
+            if (!first)
+                first = time;
+        }
+    }
     detonation::Assessment result{};
 };
 
@@ -69,16 +118,22 @@ int locate(Flow const &s, Record &history, double &position) {
             position = s.col(i).hi;
             if (position <= 2 * p.scale)
                 history.launched = true;
-            if (history.launched && position <= history.reach + 4 * s.dx)
-                return i;
+            if (history.launched) {
+                if (position <= history.reach + 4 * s.dx)
+                    return i;
+                // A disconnected compressive jump is not a passage. Preserve
+                // its first detection even when the tracker cannot follow it.
+                history.reject(s.col(i).index + s.col(i).width, p.n, s.time);
+            }
         }
     }
     return -1;
 }
 
-Passage measure(Flow const &s, int front, double position, Passage const *prev, bool verbose) {
+Passage measure(Flow const &s, int front, double position, Passage const *prev,
+    Interval const &window, bool verbose) {
     auto const &p = s.p;
-    auto const fuel = p.core ? detonation::isotope(6, 12) : detonation::isotope(2, 4);
+    auto const fuel = s.fuelIndex;
     double const x0 = p.core ? 0.5 : p.helium;
     int upstream = front + 1;
     while (upstream + 1 < s.size() &&
@@ -141,8 +196,7 @@ Passage measure(Flow const &s, int front, double position, Passage const *prev, 
             z.heat = prev->sample.heat + (out.heat - prev->heat) * p.rho * travel / swept;
         } else {
             out.fresh = false;
-            z.front = prev->sample.front + out.position - prev->position;
-            z.heat = prev->sample.heat;
+            out.validFrame = false;
         }
     }
     if (verbose)
@@ -152,7 +206,10 @@ Passage measure(Flow const &s, int front, double position, Passage const *prev, 
                   << " shock=" << z.compressed << " fresh=" << out.fresh << " Xu=" << ahead.x[fuel]
                   << " seed=" << z.original << " lag_R=" << z.lag / p.scale << " q=" << z.specific
                   << " He=" << z.ash[detonation::isotope(2, 4)] << " C=" << z.ash[detonation::isotope(6, 12)]
-                  << " O=" << z.ash[detonation::isotope(8, 16)] << '\n';
+                  << " O=" << z.ash[detonation::isotope(8, 16)] << " frame=" << out.validFrame
+                  << " consumed=" << s.consumed << " new_loss=" << window.used
+                  << " new_heat=" << window.heat << " samples=" << window.cells
+                  << " shocked=" << window.shocks << " gaps=" << window.gaps << '\n';
     return out;
 }
 
@@ -163,31 +220,54 @@ Record run(Controls const &p, bool verbose = true) {
                   << " rho_inner=" << s.layer(0).rho << " rho_outer=" << s.layer(s.rows - 1).rho
                   << " P0=" << s.layer(0).pressure << " sound=" << s.sound << '\n';
     Record h;
+    Interval window;
+    int launchGaps = 0;
+    double minStep = 0;
+    bool interrupted = false;
+    double cutHeat = 0, cutFuel = 0;
     double const stop = (p.core ? 40 : 12) * p.scale / s.sound;
     while (s.time < stop && h.count < 4) {
-        s.step(p.burn != Burn::coast || !h.count);
+        double const dt = s.step(!interrupted && (p.burn != Burn::coast || !h.count));
+        if (!minStep || dt < minStep)
+            minStep = dt;
         double position = 0;
         int const i = locate(s, h, position);
+        // Secondary control when 4R shows compression but the tracked shock
+        // never arrives. Keep normal coast and the tracker unchanged.
+        if (p.burn == Burn::interrupt && !h.count && !interrupted && h.unlinked[0]) {
+            interrupted = true;
+            cutHeat = s.source;
+            cutFuel = s.consumed;
+            if (verbose)
+                std::cout << "interrupt t=" << s.time << " heat=" << cutHeat
+                          << " consumed=" << cutFuel << '\n';
+        }
+        if (h.count)
+            window.sample(s, i, position, dt, h.probes[h.count - 1]);
+        else if (i < 0 && h.reach > 0)
+            ++launchGaps;
         if (verbose && p.core && (s.steps % p.n == 0 || h.focus == s.time)) {
             auto const &a = s.at(0);
             std::cout << "center t=" << s.time << " rho=" << a.rho() << " P=" << a.gas.pressure
                       << " T=" << a.temperature << " C=" << a.x[detonation::isotope(6, 12)]
                       << " q=" << a.heat << " reflected=" << (i < 0 ? 0 : position) << '\n';
         }
-        if (verbose && s.steps % p.n == 0) {
+        bool const last = s.time >= stop || (h.count == 3 && i >= 0 && position >= 10 * p.scale);
+        if (verbose && (s.steps % p.n == 0 || last)) {
             // Sample independently of shock tracking, even during a gap in the reflected wave.
             if (p.core)
                 std::cout << "radial t=" << s.time;
             else
                 std::cout << "basal t=" << s.time << " x=" << position << " heat=" << s.source;
             int k = 0;
-            auto const fuel = p.core ? detonation::isotope(6, 12) : detonation::isotope(2, 4);
+            auto const fuel = s.fuelIndex;
             for (int r : {2, 4, 6, 8, 10}) {
                 while (s.col(k).index + s.col(k).width <= r * p.n)
                     ++k;
                 auto const &a = s.at(k);
                 std::cout << (p.core ? " C" : " He") << r << '=' << a.x[fuel] << " T" << r << '=' << a.temperature
-                          << " P" << r << '=' << a.gas.pressure;
+                          << " P" << r << '=' << a.gas.pressure
+                          << " burn" << r << '=' << s.stationLoss[r / 2 - 1];
                 if (p.core)
                     std::cout << " u" << r << '=' << a.v(0) << " q" << r << '=' << a.heat
                               << " rate" << r << '=' << a.rate << " seed" << r << '=' << a.seed;
@@ -198,7 +278,9 @@ Record run(Controls const &p, bool verbose = true) {
             continue;
         h.reach = std::max(h.reach, position);
         if (position >= (4 + 2 * h.count) * p.scale) {
-            h.probes[h.count] = measure(s, i, position, h.count ? &h.probes[h.count - 1] : nullptr, verbose);
+            h.probes[h.count] = measure(s, i, position, h.count ? &h.probes[h.count - 1] : nullptr,
+                window, verbose);
+            window = {};
             ++h.count;
         }
     }
@@ -206,15 +288,23 @@ Record run(Controls const &p, bool verbose = true) {
     bool valid = !p.core || (h.launched && h.incoming && h.focus > h.incoming &&
         h.peakTime < h.probes[0].sample.time && h.peak > h.probes[0].centerPressure);
     double sound = s.sound;
+    bool validFrame = true;
     for (int i = 0; i < h.count; ++i) {
         samples[i] = h.probes[i].sample;
+        validFrame &= h.probes[i].validFrame;
         valid &= h.probes[i].fresh && (!i || h.probes[i].rate > 0);
         sound = std::max(sound, h.probes[i].sound);
     }
-    h.result = detonation::assess(std::span(samples).first(h.count), p.core, p.scale, p.rho, sound);
-    h.result.sustained &= valid;
+    // Never silently mix laboratory and upstream-relative distances.
+    if (validFrame)
+        h.result = detonation::assess(std::span(samples).first(h.count), p.core, p.scale, p.rho, sound);
+    if (p.burn == Burn::interrupt) {
+        require(interrupted, "No disconnected 4R jump before a tracked passage");
+        require(cutHeat == s.source && cutFuel == s.consumed, "Source changed after interruption");
+    }
+    h.result.sustained &= valid && !interrupted;
     double const error = s.balance();
-    require(error < 1.e-9, "Mass, energy, heat or seed budget failed");
+    require(error < 1.e-9, "Mass, fuel, energy, heat or seed budget failed");
     if (verbose)
         std::cout << "result candidate=" << h.result.sustained << " probes=" << h.count << " t=" << s.time
                   << " reach_R=" << h.reach / p.scale << " D=" << h.result.speed
@@ -222,7 +312,12 @@ Record run(Controls const &p, bool verbose = true) {
                   << " incoming=" << h.incoming << " focus=" << h.focus << " peak_t=" << h.peakTime
                   << " peak_P=" << h.peak << " heat=" << s.source << " balance=" << error
                   << " steps=" << s.steps << " splits=" << s.splits << " vetoes=" << s.vetoes
-                  << " limited=" << s.limited << " min_clock=" << s.minClock << '\n';
+                  << " limited=" << s.limited << " min_clock=" << s.minClock
+                  << " consumed=" << s.consumed << " frame=" << validFrame
+                  << " min_dt=" << minStep
+                  << " unlinked4=" << h.unlinked[0] << " unlinked6=" << h.unlinked[1]
+                  << " unlinked8=" << h.unlinked[2] << " unlinked10=" << h.unlinked[3]
+                  << " launch_gaps=" << launchGaps << " pending_gaps=" << window.gaps << '\n';
     return h;
 }
 
@@ -240,19 +335,55 @@ void checks() {
             require(std::abs(a.v(0)) + std::abs(a.v(1)) < 1.e-10 * still.sound &&
                 std::abs(a.rho() / still.layer(j).rho - 1) < 1.e-10, "Hydrostatic drift");
         }
-    require(!still.source && still.balance() < 1.e-12, "Cold shell energy");
+    require(!still.source && !still.consumed && still.balance() < 1.e-12, "Cold shell energy");
     p.amplitude = 2.e9;
     p.helium = 0.9;
     Flow hot(p);
     for (int i = 0; i < 6; ++i)
         hot.step();
-    require(hot.source > 0 && hot.splits && hot.balance() < 1.e-10, "Reactive shell refinement");
+    require(hot.source > 0 && hot.consumed > 0 && hot.splits && hot.balance() < 1.e-10,
+        "Reactive shell refinement");
+    double const consumed = hot.consumed, heat = hot.source;
+    auto const stations = hot.stationLoss;
+    hot.step(false);
+    require(hot.consumed == consumed && hot.source == heat && hot.stationLoss == stations &&
+        hot.balance() < 1.e-10,
+        "Transport counted as burning");
+    for (int i = 0; i < hot.size(); ++i)
+        require(!hot.col(i).consumed && !hot.at(i).rate, "Stale source after shutoff");
+    Controls independent;
+    independent.radial = 2 * independent.n;
+    independent.fixedStep = 1.e-6;
+    independent.burn = Burn::inert;
+    Flow fine(independent);
+    require(fine.dx == still.dx && fine.dr == 0.5 * still.dr &&
+        fine.step() == independent.fixedStep && !fine.consumed, "Independent shell controls");
+    // A stationary mass surface must not yield a speed in a different frame.
+    int const face = 4 * independent.n - 1;
+    double const arc = 4 * independent.scale;
+    Passage previous{};
+    previous.enclosed = fine.columnMass * arc;
+    require(!measure(fine, face, arc, &previous, {}, false).validFrame, "Unswept mass accepted");
+    independent.fixedStep = 1;
+    bool rejected = false;
+    try {
+        Flow{independent}.step();
+    } catch (std::domain_error const &) {
+        rejected = true;
+    }
+    require(rejected, "Unstable fixed timestep accepted");
     p.core = true;
     p.rho = 1.e7;
     p.scale = 1.e4;
     p.cfl = 0.15; // The cold degenerate center is sensitive to compression-step error.
     p.amplitude = 1.5;
     p.burn = Burn::inert;
+    Record gap;
+    for (int face : {2, 4, 5, 10, 12})
+        gap.reject(face * p.n, p.n, 1.);
+    gap.reject(4 * p.n, p.n, 2.);
+    require(gap.unlinked == std::array{1., 0., 0., 1.} && !gap.count && !gap.reach,
+        "Unlinked compression counted as a probe");
     auto const implosion = run(p, false);
     require(implosion.incoming && implosion.focus > implosion.incoming && implosion.launched &&
         !implosion.result.sustained, "Inert converging shock");
@@ -281,12 +412,12 @@ int main(int argc, char **argv) try {
         checks();
         return 0;
     }
-    require(argc == 16 || argc == 12,
+    require((argc >= 16 && argc <= 18) || argc == 12 || argc == 13,
         "shell he|co n R rho T amplitude CFL cap uniform|amr|early|edge4|edge8 "
-        "live|coast|inert mask|open [base height g Xhe]");
+        "live|coast|inert|interrupt mask|open [base height g Xhe [radial_n]] [dt]");
     Controls p;
     p.core = argv[1] == "co"sv;
-    require((p.core && argc == 12) || (argv[1] == "he"sv && argc == 16), "Invalid geometry");
+    require((p.core && argc <= 13) || (argv[1] == "he"sv && argc >= 16), "Invalid geometry");
     p.n = number<int>(argv[2]);
     p.scale = number<double>(argv[3]);
     p.rho = number<double>(argv[4]);
@@ -304,8 +435,14 @@ int main(int argc, char **argv) try {
         p.mesh = Mesh::edge8;
     else
         require(argv[9] == "uniform"sv, "Invalid mesh");
-    require(argv[10] == "live"sv || argv[10] == "coast"sv || argv[10] == "inert"sv, "Invalid mode");
-    p.burn = argv[10] == "live"sv ? Burn::live : argv[10] == "coast"sv ? Burn::coast : Burn::inert;
+    if (argv[10] == "coast"sv)
+        p.burn = Burn::coast;
+    else if (argv[10] == "inert"sv)
+        p.burn = Burn::inert;
+    else if (argv[10] == "interrupt"sv)
+        p.burn = Burn::interrupt;
+    else
+        require(argv[10] == "live"sv, "Invalid mode");
     require(argv[11] == "mask"sv || argv[11] == "open"sv, "Invalid mask");
     p.mask = argv[11] == "mask"sv;
     if (!p.core) {
@@ -313,7 +450,11 @@ int main(int argc, char **argv) try {
         p.height = number<double>(argv[13]);
         p.gravity = number<double>(argv[14]);
         p.helium = number<double>(argv[15]);
+        if (argc >= 17)
+            p.radial = number<int>(argv[16]);
     }
+    if (argc == 13 || argc == 18)
+        p.fixedStep = number<double>(argv[argc - 1]);
     run(p);
 } catch (std::exception const &e) {
     std::cerr << e.what() << '\n';
