@@ -145,6 +145,37 @@ class DenseReplay(unittest.TestCase):
                 self.assertEqual(replay(path, fuel, freeze_cold=True).frozen_s, 1.)
                 step.assert_not_called()
 
+    def test_cold_crossing_density_floor(self):
+        from decimal import Decimal, localcontext
+
+        floor = 25.
+        above = math.nextafter(floor, math.inf)
+        for fuel, cutoff in ((CO, 2.e8), ({"he4": 1.}, 1.e8)):
+            start = 1.e7 + math.ulp(cutoff)/2
+            end = math.nextafter(cutoff, math.inf)
+            # The last knot is valid, but the burn begins slightly earlier.
+            for a, b in ((1., floor), (1., above), (1., math.nextafter(above, math.inf)),
+                         (floor, floor)):
+                with self.subTest(cutoff=cutoff, start=a, end=b), localcontext() as ctx:
+                    ctx.prec = 80
+                    remaining = (Decimal(end) - Decimal(cutoff)) / (Decimal(end) - Decimal(start))
+                    crossing = Decimal(b) + remaining*(Decimal(a) - Decimal(b))
+                    path = [(0., a, start), (1., b, end)]
+                    if crossing < floor:
+                        with self.assertRaisesRegex(ValueError, "active density"):
+                            replay(path, fuel, freeze_cold=True)
+                    else:
+                        self.assertAlmostEqual(replay(path, fuel, freeze_cold=True).ye, .5)
+
+    def test_cold_helium_density_ceiling(self):
+        # At half time, an excess of half an ulp rounds back to the ceiling.
+        limit = 1.e7
+        path = [(0., limit, 5.e7), (1.e-8, math.nextafter(limit, math.inf), 1.5e8)]
+        with self.assertRaisesRegex(ValueError, "Cold helium"):
+            replay(path, {"he4": 1.}, freeze_cold=True)
+        path[0] = (0., math.nextafter(limit, 0.), 5.e7)
+        self.assertEqual(replay(path, {"he4": 1.}, freeze_cold=True).frozen_s, 5.e-9)
+
     def test_unrepresentable_hot_duration(self):
         path = [(0., 1.e6, 1.e7), (math.ulp(0.), 1.e6, 3.e8)]
         with self.assertRaisesRegex(ValueError, "hot duration"):

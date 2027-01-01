@@ -216,6 +216,14 @@ def _replay_knot(sample):
     return time, rho, temp
 
 
+def _crossing_density(rho0, rho1, before, after):
+    # Use the nearer knot and its independently computed time fraction.
+    # Near the end, before may round to one and rho0 + (rho1 - rho0) to zero.
+    if before <= after:
+        return rho0 + before*(rho1 - rho0)
+    return rho1 + after*(rho0 - rho1)
+
+
 def postprocess(history, initial, rtol=1.e-7, *, freeze_cold=False):
     """Return final X by isotope from (seconds, g/cm³, K) knots and initial X."""
     rtol = _widen(rtol)
@@ -244,14 +252,16 @@ def postprocess(history, initial, rtol=1.e-7, *, freeze_cold=False):
                 if min(k0, temp) < cutoff:
                     # Keep the hot duration local. An absolute crossing time
                     # can round to an endpoint and erase the whole interval.
-                    f = (cutoff-k0)/(temp-k0)
-                    density = d0 + f*(rho-d0)
+                    span = temp - k0
+                    before = (cutoff - k0) / span
+                    after = (temp - cutoff) / span
+                    density = _crossing_density(d0, rho, before, after)
                     if k0 < cutoff:
                         left = t0, density, cutoff
-                        dt *= (temp-cutoff)/(temp-k0)
+                        dt *= after
                     else:
                         right = time, density, cutoff
-                        dt *= f
+                        dt *= before
                 y = _advance(net, y, left, right, rtol, dt) / net.a
                 if abs(net.z @ y - ye) > 1.e-9:
                     raise RuntimeError(f"Charge conservation failed at t={time}")

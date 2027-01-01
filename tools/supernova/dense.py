@@ -14,7 +14,7 @@ from scipy.sparse import bmat, csr_matrix
 
 from .. import physical_constants as pc
 
-from .network import _read, _replay_knot, _widen, network
+from .network import _crossing_density, _read, _replay_knot, _widen, network
 
 
 _K = pc.BOLTZMANN  # erg/K
@@ -291,12 +291,22 @@ def _replay(history, initial, rtol=1.e-7, max_step=math.inf, freeze_cold=False,
             fraction = (cutoff - temp0) / span
             frozen += fraction*dt
             # As in fixed-Ye replay, the cold fraction can round to one.
-            dt *= (temp - cutoff) / span
-            rho0 += fraction*(rho - rho0)
-            if rho0 < 25.:
+            remaining = (temp - cutoff) / span
+            dt *= remaining
+            if rho0 < 25. or ("he4" in fuel and rho > 1.e7):
+                # Only a straddled limit needs an exact decision. Rounding
+                # the crossing first can admit an out-of-domain interval.
+                from fractions import Fraction
+
+                weight = (Fraction(cutoff) - Fraction(temp0)) / (Fraction(temp) - Fraction(temp0))
+                entry = Fraction(rho0) + weight*(Fraction(rho) - Fraction(rho0))
+            else:
+                entry = _crossing_density(rho0, rho, fraction, remaining)
+            if entry < 25.:
                 raise ValueError("Cold crossing below active density range")
-            if "he4" in fuel and rho0 > 1.e7:
+            if "he4" in fuel and entry > 1.e7:
                 raise ValueError("Cold helium freeze requires rho <= 1e7")
+            rho0 = float(entry)
             if dt <= 0.:
                 raise ValueError("Unrepresentable hot duration at cold crossing")
             temp0 = cutoff
