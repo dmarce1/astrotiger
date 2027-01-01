@@ -31,13 +31,20 @@ if(NOT status EQUAL 0 OR NOT log MATCHES "steps=2 ")
   message(FATAL_ERROR "Restart at the exact endpoint failed\n${log}")
 endif()
 list(APPEND resume --output.enabled=false)
-foreach(mismatch --run.mode=newtonian --hydro.gamma=1.5)
-  execute_process(COMMAND ${cmd} --run.configFile=run.ini ${resume} ${mismatch}
-    WORKING_DIRECTORY "${dir}" ERROR_VARIABLE error RESULT_VARIABLE status)
-  if(status EQUAL 0 OR NOT error MATCHES "Incompatible (fields|fluid_gamma)")
-    message(FATAL_ERROR "Expected incompatible checkpoint with ${mismatch}\n${error}")
-  endif()
-endforeach()
+file(READ "${dir}/run.ini" newtonian)
+string(REPLACE "mode=srhd" "mode=newtonian" newtonian "${newtonian}")
+string(REPLACE "gamma=1.4" "gamma=1.6666666666666667" newtonian "${newtonian}")
+file(WRITE "${dir}/newtonian.ini" "${newtonian}")
+execute_process(COMMAND ${cmd} --run.configFile=newtonian.ini ${resume}
+  WORKING_DIRECTORY "${dir}" ERROR_VARIABLE error RESULT_VARIABLE status)
+if(status EQUAL 0 OR NOT error MATCHES "Incompatible fields")
+  message(FATAL_ERROR "Expected incompatible checkpoint fields\n${error}")
+endif()
+execute_process(COMMAND ${cmd} --run.configFile=run.ini ${resume} --hydro.gamma=1.5
+  WORKING_DIRECTORY "${dir}" ERROR_VARIABLE error RESULT_VARIABLE status)
+if(status EQUAL 0 OR NOT error MATCHES "Incompatible fluid_gamma")
+  message(FATAL_ERROR "Expected incompatible checkpoint fluid_gamma\n${error}")
+endif()
 
 # The checkpoint stores the conserved fields, independent of solver choice.
 file(APPEND "${dir}/run.ini" "srhdSolver=hll\n")
