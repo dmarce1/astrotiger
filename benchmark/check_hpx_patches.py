@@ -9,6 +9,8 @@ The launcher is split into arguments, without a shell. Use absolute paths for
 any process-binding wrapper. Use --batch-cycles=1 to return after each cycle.
 Each invocation runs in its own scratch directory. Particle migration cases
 always start from a checkpoint with two bodies crossing the periodic seam.
+Use --shard 1 6 through --shard 6 6 for six disjoint groups of cases.
+Use --cold-stress with a migration case for the original long rejection test.
 """
 import argparse
 import csv
@@ -234,30 +236,35 @@ def run_serial(command, cwd):
     return output
 
 
-def restart_options(args, seed, options, migrate, coarsen=False):
+def restart_options(args, seed, options, migrate, coarsen=False, *, cold=False):
     seed.mkdir()
     run_serial([args.driver, "--hpx:threads=1", "--hpx:use-process-mask",
                 "--amr.parallel=false", *options], seed)
     saved = max(seed.glob("*.chk.h5"), key=lambda f: int(f.name.split(".")[-3]))
     if migrate:
         fixture = seed / "migration.chk.h5"
-        run([args.compare, "--seed-particle-migration", saved, fixture], seed)
+        mode = "--seed-cold-migration" if cold else "--seed-particle-migration"
+        run([args.compare, mode, saved, fixture], seed)
         saved = fixture
     if coarsen:
         fixture = seed / "coarsen.chk.h5"
         run([args.compare, "--seed-gas-coarsening", saved, fixture], seed)
         saved = fixture
     stop = float(next(o.split("=")[1] for o in options if o.startswith("--run.finalTime=")))
+    # In the cold copy drift only 0.0085 toward the seam from z=0.99/0.01.
+    # A full particle step crosses it and can supply heat instead of a debit.
+    end = stop + 1.e-6 if cold else 2 * stop
     return stop, [o for o in options if not o.startswith("--run.finalTime=")] + [
-        f"--checkpoint.restart={saved}", f"--run.finalTime={2 * stop}"]
+        f"--checkpoint.restart={saved}", f"--run.finalTime={end}"]
 
 
 def check_cold_rejection(args, root, options):
-    # Keep the original heavy pair as a rejection test. A signal, a failed
-    # seed, or a different error must not count as an admissibility check.
+    # Keep both heavy particles. By default, cool a separate copy of the
+    # gas to make the very first step fail. Never modify the positive case.
     heavy = ["--initial.totalMass=0.03" if o.startswith("--initial.totalMass=") else o
              for o in options]
-    _, replay = restart_options(args, root / "cold_seed", heavy, True)
+    _, replay = restart_options(args, root / "cold_seed", heavy, True,
+                                cold=not getattr(args, "cold_stress", False))
     cold = root / "cold"
     cold.mkdir()
     result = subprocess.run([args.driver, "--hpx:threads=1", "--hpx:use-process-mask",
@@ -428,6 +435,10 @@ def main():
     parser.add_argument("--skip-helmholtz", action="store_true")
     parser.add_argument("--list", action="store_true", help="show available cases and solver options")
     parser.add_argument("--case", action="append", help="run a single named case, repeatable")
+    parser.add_argument("--shard", nargs=2, type=int, metavar=("INDEX", "COUNT"),
+                        help="run one of COUNT round-robin groups after filtering (1-based)")
+    parser.add_argument("--cold-stress", action="store_true",
+                        help="use the original heavy-particle rejection test (can take hours)")
     args = parser.parse_args()
     matrix = {name: options for name, options in cases()
               if (not args.skip_helmholtz or not name.startswith("helmholtz"))
@@ -437,6 +448,11 @@ def main():
         if missing:
             parser.error(f"unknown or unavailable cases {sorted(missing)}")
         matrix = {name: matrix[name] for name in args.case}
+    if args.shard:
+        index, count = args.shard
+        if not 1 <= index <= count <= len(matrix):
+            parser.error("expected 1 <= shard index <= count <= selected case count")
+        matrix = {name: matrix[name] for name in list(matrix)[index - 1::count]}
     if args.list:
         for name, options in matrix.items():
             print(name, *options)
