@@ -12,7 +12,8 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "figures"
-OUT.mkdir(exist_ok=True)
+MONOCHROME = False
+GRID, FINE, COARSE, STEM = "#dce4e8", "#4cb8ae", "#e6eef3", "#8299a8"
 INK, GREEN, RUST, PURPLE, GREY = "#162e44", "#00756c", "#b74724", "#615b9e", "#50677b"
 plt.rcParams.update({
     "font.family": "DejaVu Sans", "font.size": 8.4, "text.color": INK,
@@ -39,12 +40,13 @@ def panels(a, b, height=2.6):
     fig, axs = plt.subplots(1, 2, figsize=(6.6, height), layout="constrained")
     for ax, title in zip(axs, [a, b]):
         ax.set_title(title)
-        ax.grid(axis="y", color="#dce4e8", linewidth=.6)
+        ax.grid(axis="y", color=GRID, linewidth=.6)
         ax.tick_params(length=3)
     return fig, axs
 
 
 def save(fig, name):
+    OUT.mkdir(parents=True, exist_ok=True)
     fig.savefig(OUT / (name + ".pdf"), metadata={"CreationDate": None, "ModDate": None})
     plt.close(fig)
 
@@ -85,16 +87,18 @@ def sphere():
     fig, (a,b) = panels("a   Limiter used from initialization", "b   Switching the limiter at t = 8", 2.38)
     history, replay = rows("sphere"), rows("switch")
     for col,label,c in [("guarded_36","Guard only", RUST),("damped","With damping",GREEN)]:
-        a.plot(values(history,"time"),1e9*values(history,col),color=c,label=label)
+        a.plot(values(history,"time"),1e9*values(history,col),color=c,label=label,
+               ls="--" if MONOCHROME and col == "guarded_36" else "-")
     a.set(ylabel=r"Mirror asymmetry  ($10^{-9}$)",ylim=(0,12))
-    a.legend(loc="upper right", borderaxespad=.1, handlelength=1.0)
+    a.legend(loc="upper right", borderaxespad=.1, handlelength=1.8 if MONOCHROME else 1.0)
     for old,new,label,c in [("guarded","guarded_to_damped","Turn on",RUST),
                             ("damped","damped_to_guarded","Turn off",GREEN)]:
         delta = values(replay,new) / values(replay,old) - 1
-        b.plot(values(replay,"time"),100*delta,color=c,label=label,lw=1.1)
+        b.plot(values(replay,"time"),100*delta,color=c,label=label,lw=1.1,
+               ls="--" if MONOCHROME and label == "Turn on" else "-")
     b.set_ylabel("Change from continuing (%)")
     b.axhline(0,color=GREY,lw=.7,zorder=0)
-    b.legend(loc="upper left", ncols=2, handlelength=1.2)
+    b.legend(loc="upper left", ncols=2, handlelength=1.8 if MONOCHROME else 1.2)
     lo,hi=b.get_ylim()
     b.set_ylim(lo,hi+.24*(hi-lo))
     for ax in [a,b]:
@@ -151,7 +155,7 @@ def patches():
                                    ("x0", "y0", "z0", "x1", "y1", "z1")]
             if z <= 0.5 < z1:
                 ax.add_patch(Rectangle((x, y), x1-x, y1-y, edgecolor=INK,
-                                       facecolor="#4cb8ae" if level else "#e6eef3", lw=.85))
+                                       facecolor=FINE if level else COARSE, lw=.85))
                 area += (x1-x)*(y1-y)
         assert abs(area-1) < 1e-12
         ticks = [0, 0.2, 0.4, 0.6, 0.8, 1]
@@ -168,7 +172,7 @@ def slope_basis():
         cases = [r for r in rows("bow") if r["end"] == end]
         x = values(cases, "n")
         old, new = values(cases, "adaptive"), values(cases, "primitive")
-        ax.vlines(x, old, new, lw=1.3, color="#8299a8")
+        ax.vlines(x, old, new, lw=1.3, color=STEM)
         ax.scatter(x, old, s=24, color=RUST, label="Conserved", zorder=3)
         ax.scatter(x, new, s=24, marker="s", color=GREEN, label="Primitive", zorder=3)
         ax.set_yscale("log")
@@ -221,7 +225,7 @@ def rotating_blast():
         residual.set(xlabel="Radius", xlim=(0, .32), xticks=[0, .1, .2, .3],
                      ylim=(-.20, .20), yticks=[-.15, 0, .15])
         for panel in (ax, residual):
-            panel.grid(axis="y", color="#dce4e8", linewidth=.6)
+            panel.grid(axis="y", color=GRID, linewidth=.6)
     axes[0, 0].set_ylabel("Mean density")
     axes[1, 0].set_ylabel("Difference")
     axes[0, 0].legend(loc="upper left", handlelength=1.8, borderaxespad=.1)
@@ -249,7 +253,7 @@ def patch_speedup():
             ax.plot(gains, y, marker, color=color, label=key.upper(), ms=5)
         ax.set(xlim=(.78, 3.8), xticks=[1, 1.5, 2, 2.5, 3, 3.5], ylim=(4.55, -.58),
                xlabel="Serial time / parallel time")
-        ax.grid(axis="x", color="#dce4e8", lw=.55)
+        ax.grid(axis="x", color=GRID, lw=.55)
     axes[0].set_yticks(range(len(layouts)), [row[1] for row in layouts])
     axes[0].legend(loc="center right", borderaxespad=.15)
     save(fig, "hpx")
@@ -265,8 +269,11 @@ def cuda_speedup():
             table = sorted((r for r in runs if r["host"] == host and r["variant"] == "Euler 3D HLLC"
                             and r["kernel"] == kernel), key=lambda r: int(r["side"]))
             x = values(table, "side")
+            band = (dict(facecolor="0.92", edgecolor="0.5",
+                         hatch="////" if kernel == "volume" else "\\\\" * 2)
+                    if MONOCHROME else dict(color=color, alpha=.23))
             ax.fill_between(x, values(table, "p10_paired"), values(table, "p90_paired"),
-                            color=color, lw=0, alpha=.23)
+                            lw=0, **band)
             ax.plot(x, values(table, "speedup"), style, color=color, label=label)
         ax.set_xscale("log", base=2)
         ax.set_yscale("log", base=2)
@@ -345,7 +352,7 @@ def mms():
         a.set_xticks([0,1,2],["8","16","32"])
         a.set_yticks(10.**np.arange(-8,-1))
         a.yaxis.set_minor_locator(ticker.NullLocator())
-        a.grid(axis="y",color="#dce4e8",lw=.6)
+        a.grid(axis="y",color=GRID,lw=.6)
         for s,c,marker in [(1,GREY,"o"),(2,RUST,"s"),(3,GREEN,"^"),(4,PURPLE,"D")]:
             sub = [d for d in table if d["field"]=="all" and d["mode"]==mode and int(d["order"])==s]
             assert [int(d["width"]) for d in sub] == [8,16,32]
@@ -363,7 +370,7 @@ def transfers():
     fig, axs = plt.subplots(1, 3, figsize=(6.65, 2.15), layout="constrained")
     for ax, title in zip(axs, ("a   WENO trace", "b   Particle mesh", "c   Dust slip")):
         ax.set_title(title)
-        ax.grid(axis="y", color="#dce4e8", lw=.6)
+        ax.grid(axis="y", color=GRID, lw=.6)
         ax.tick_params(length=3)
 
     # A jump one face to the right of the central mean. Fit both candidates
@@ -451,7 +458,19 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("selection", nargs="*", default=["sod","sphere","mms","ensman","patches","slope_basis","rotation","patch_sod","force_peaks",
                       "hpx","cuda","radiation_profiles","transfers","gravity_cost","stellar_balance"])
-    for name in parser.parse_args().selection:
+    parser.add_argument("--output", type=Path, default=OUT, help="Figure directory")
+    parser.add_argument("--monochrome", action="store_true", help="Draw a print edition in gray")
+    args = parser.parse_args()
+    OUT = args.output
+    MONOCHROME = args.monochrome
+    if MONOCHROME:
+        INK, GREEN, RUST, PURPLE, GREY = "0", "0.04", "0.38", "0.21", "0.30"
+        GRID, FINE, COARSE, STEM = "0.86", "0.62", "0.97", "0.60"
+        plt.rcParams.update({
+            "text.color": INK, "axes.labelcolor": INK, "axes.edgecolor": GREY,
+            "xtick.color": GREY, "ytick.color": GREY, "hatch.linewidth": .45,
+        })
+    for name in args.selection:
         {"stellar_balance": stellar_balance, "gravity_cost": gravity_cost, "transfers": transfers, "hpx": patch_speedup, "cuda": cuda_speedup, "radiation_profiles": radiation_profiles,
          "rotation": rotating_blast, "force_peaks": force_peaks, "patch_sod": patch_sod,
          "sod": sod, "sphere": sphere, "mms": mms, "ensman": ensman, "patches": patches, "slope_basis": slope_basis}[name]()

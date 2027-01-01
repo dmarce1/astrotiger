@@ -1,0 +1,210 @@
+\newcommand{\mapcode}[2]{\href{https://github.com/dmarce1/octoII/blob/73962c697634070953256d19b42e3a1e8be63232/#1}{#2}}
+\subsection{Fluxes on Static Mapped Cells}\label{sec:mapped}
+A uniform flow should cross a curved block boundary without accelerating. This test constrains both the volume metrics and the surface quadrature \citep{mapmetrics}.
+The \mapcode{docs/coord_release.md}{mapped-grid tests} separate those two contributions. They exercise CPU components outside the Cartesian evolution driver.
+The charts include stretched intervals, warped squares, annuli, disks and cylinders with a Cartesian core, a ball with six outer blocks, and finite spherical shells.
+
+Let $q_i=c_i+h_i\xi_i$ be the logical coordinates of a leaf with center $c_i$, half-width $h_i$, and $-1\leq\xi_i\leq1$.
+For the static chart $x=X(q)$, the \mapcode{include/coord/geometry.hpp}{cell metrics} are
+\begin{equation}\label{eq:chart}
+ A_{ai}=h_i\partial_{q_i} X_a,\qquad J=\det A>0,\qquad
+ G_{ia}=J(A^{-1})_{ia}.
+\end{equation}
+The outward area vector per unit reference face area is $\pm G_{i:}$ on $\xi_i=\pm1$.
+At a block seam, tangential indices may reverse or interchange. The state components retain their Cartesian axes.
+On a two-to-one interface in $d$ dimensions the coarse owner scales the reference area by $2^{1-d}$ once per tile.
+A separate HPX test evaluates the common flux on its owner and sends opposite contributions to the incident leaves.
+
+For total-degree Legendre products $\phi_i$, set $M_{ij}=\int\phi_i\phi_j J\,d\xi$.
+The \mapcode{include/coord/modal_hydro.hpp}{modal residual} for a source $S$ and Cartesian fluxes $F^a$ is
+\begin{equation}\label{eq:mappedmodal}
+ (M\dot U)_i=\int\sum_{k,a}\partial_{\xi_k}\phi_i\,G_{ka}F^a\,d\xi
+ +\int\phi_i JS\,d\xi-\sum_m\int_m\phi_i\widehat F_n\,dA .
+\end{equation}
+Here $m$ indexes mortars and $\widehat F_n$ is flux per unit physical area. The gas test rotates the face normal onto a coordinate axis by a Householder reflection and uses a local Lax--Friedrichs flux.
+An affine cell has diagonal mass. Curved cells use a packed $LDL^\mathsf{T}$ factorization. Positivity limiting contracts toward $\sum_jM_{0j}U_j/M_{00}$.
+
+The \mapcode{include/coord/nodal.hpp}{nodal scheme} instead interpolates at two, three or four Gauss points on each axis.
+For cardinal polynomials $L_k$, the projected weights and volume contribution to row $j$ are
+\begin{equation}\label{eq:mapnodes}
+ m_k=\int L_kJ\,d\xi,\qquad C^i_{ka}=\int L_kG_{ia}\,d\xi,\qquad
+ R^{\rm vol}_j=\sum_{k,i,a}(\partial_{\xi_i}L_j)_k C^i_{ka}F^a(U_k).
+\end{equation}
+Division of the assembled row by $m_j>0$ preserves the integral of the interpolant. These weights replace a full curved mass matrix.
+Bernstein coefficients bound the reconstructed states. Flagged cells can use a first-order subcell update with a frozen ADER predictor and the same mortar flux as their neighbors.
+
+\subsection{Physical Reconstruction and Mapped Reference Tests}\label{sec:maptests}
+The \mapcode{include/coord/weno_fit.hpp}{finite-volume reconstruction} fits neighboring averages in physical space.
+Let $V$, $\bar x$ and $C$ be the cell volume, centroid and covariance, $H=V^{1/d}$, and $z=(x-\bar x)/H$.
+The quadratic candidate for one component is
+\begin{equation}\label{eq:physicalfit}
+ P=\bar U+b\cdot z+\sum_{j\leq i}d_{ij}(z_i z_j-C_{ij}/H^2).
+\end{equation}
+The covariance subtraction fixes its mean. A distance-weighted, pivoted QR fit uses normalized differences.
+Let $\tau$ be the squared residual of the quadratic fit, $P_0=P$ and $P_j$ the $m$ directional linear candidates.
+With $\beta_k=\lVert b_k\rVert^2+\lVert\nabla_z^2 P_k\rVert_F^2$ in the normalized variables, the corrected blend is
+\begin{equation}\label{eq:physicalblend}
+ Z_k=1+\left(\frac{\tau}{\beta_k+\epsilon}\right)^2,\qquad
+ P_*=\frac{4m Z_0P+\sum_{j=1}^m(Z_j-Z_0)P_j}{4m Z_0+\sum_{j=1}^m(Z_j-Z_0)} .
+\end{equation}
+Here $\epsilon$ is the larger of the squared logical width and machine precision.
+Equal weights recover $P$. Unsupported stencils revert to a constant. After projection the code restores the physical mean explicitly.
+
+Prescribed regrids between accepted steps check balance, volume and conserved integrals.
+With four regrids, the \mapcode{docs/coord_nodal_dg.md}{annular quadratic tests} gave global and seam density $L^1$ rates of 2.65 and 2.69 from 8 to 16 with RK3 and ADER3.
+The \mapcode{docs/coord_weno.md}{six-mask WENO test} gave 2.23 and 2.25 from 16 to 32. The domains and initial data differ between studies. Neither pair establishes an asymptotic rate.
+
+The \mapcode{include/coord/gravity_reference.hpp}{free-space gravity check} places source masses $\rho Jw$ at quadrature points of weight $w$.
+For a target $a$ in the source cell, rays $\xi=a+s(v-a)$ to face $v_k=\sigma$ supply the volume factor $|\sigma-a_k|s^2$ in three dimensions. The factor cancels the inverse-square singularity.
+A separate gas test uses a prescribed static potential. Subtracting a constant $a_K$ within each cell keeps a large potential offset out of the work calculation.
+With $R_\rho=M\dot\rho$ the constant energy row becomes
+\begin{equation}\label{eq:mapwork}
+ c=M^{-1}\int_K\phi(\Phi-a_K)\,dV,\qquad
+ R_{E,0}=-\int_{\partial K}\!\left[\widehat F_E+(\Phi-a_K)\widehat F_\rho\right]dA
+ -c^\mathsf{T}R_\rho .
+\end{equation}
+Thus gas plus projected potential energy changes by boundary fluxes. Restriction accounts for the change of potential origin.
+
+Other tests isolate individual operators. For gray $\M{1}$, the state uses $H=F/c$, $f=H/E$, and $s=\sqrt{4-3\min(|f|^2,1)}$.
+The pressure is $E[(s-1)I/3+3ff^\mathsf{T}/(2+s)]$, with a global Lax--Friedrichs flux.
+Ballistic particles choose the lowest root at a tie and the positive child on a split plane.
+On a fixed forest, oriented edge integrals change face fluxes by a discrete curl. The cell divergence of this curl vanishes because every edge occurs twice with opposite signs.
+The \mapcode{docs/coord_mhd.md}{magnetic tests} omit mesh changes and fluid evolution.
+Relativistic volume integrals use $J\sqrt{\det\gamma}$ for ordinary fields and $J$ for fields already densitized.
+A separate outgoing layer maps $r=R+L\xi/(1-\xi)$ and transports $r^2E$ at $d\xi/d\tau=c/L$ in its outgoing time coordinate. The analytic test does not measure reflections from a coupled interior.
+
+\subsection{Self-gravity in Periodic Ideal MHD}\label{sec:magwork}
+The \mapcode{include/amr_mhd_gravity.hpp}{three-dimensional patch solver} couples the gas density to composite gravity on a periodic Cartesian mesh.
+The console holds the hierarchy and HPX distributes patch quadrature.
+Gravity acts through two half kicks. Their kinetic energy changes enter the modal state, but the final cell mean uses the mass that actually crossed each face \citep{mullen}.
+Let $m_{LR}$ be the signed mass transported from left to right over the accepted step. With cell volumes $V_K$ and endpoint potentials $\Phi_K^n$ and $\Phi_K^{n+1}$,
+\begin{equation}\label{eq:magwork}
+ \bar\Phi_K=\tfrac12(\Phi_K^n+\Phi_K^{n+1}),\qquad
+ V_L\Delta E_L=V_R\Delta E_R=\tfrac12 m_{LR}(\bar\Phi_L-\bar\Phi_R).
+\end{equation}
+Each cell receives half of the work even for unequal volumes. At a refined interface the accumulated fine mass replaces the coarse estimate.
+A retry restores the state and clears the rejected mass transfers.
+
+The \mapcode{include/amr_gravity_work.hpp}{thermal reserve} accounts for magnetic energy by bounding each field component with the sum of the absolute modal coefficients before squaring.
+When a cell lacks heat, nearby cells can donate their surplus. Expanding the search for donors follows the conservation principle of \citet{heatdonors}.
+After a stall or 24 local sweeps, the code grows paths from the deficient cells together. It divides available energy among shortest paths, propagates the accepted shares back and leaves intermediate cells with zero net change. An unfunded correction fails.
+The \mapcode{cmake/amr_mhd_gravity.cmake}{CPU tests} exercise modal DG and WENO, RK and ADER, both divergence treatments, synchronized and subcycled levels, restart and retry. The Jeans check uses modal DG with constrained transport.
+
+\subsection{Adaptive Relativistic Faces}\label{sec:relfaces}
+The adaptive relativistic driver adds tensor DG with $N=2$, 3 or 4 points per axis to the cell-average method of Section~\ref{sec:gramr}.
+The executable defaults to $N=3$. For a fine tile $s$, let $P_s$ evaluate the coarse trace at the fine nodes and $M_c,M_f$ denote the reference tangential mass matrices.
+The \mapcode{include/relativistic_transfer.hpp}{mass adjoint} returns the fine flux at each Gauss time,
+\begin{equation}\label{eq:relfaces}
+ R_s=2^{1-d}M_c^{-1}P_s^\mathsf{T}M_f,\qquad
+ \delta F_c=\sum_s R_sF_s^*-F(U_c).
+\end{equation}
+The subtracted term is the original physical flux of the coarse trace. The fluid uses an HLL flux. The first-order spacetime system supplies separate fluctuations.
+If a predicted fluid trace fails recovery, the flux evaluation uses a donor fluid state with a consistent metric. The geometric evolution can retain a valid interpolated trace.
+Prolongation can fall back first to the mean fluid and then to the full mean state. A parent that fails recovery on restriction remains refined.
+In the \mapcode{docs/relativistic_amr.md}{two-dimensional third-order test}, two HPX localities sharing one CPU reproduced the single-site fields exactly after four steps and three regrids.
+
+\subsection{Cold Matter and Admissible Metrics}\label{sec:coldrepair}
+For unmagnetized hybrid matter with an atmosphere, let $c_i$ be the minimum energy variable allowed by the cold curve at the updated density, momentum and geometry.
+Write $x_+=\max(x,0)$ and use the nodal quadrature weights $w_i$. When $0<A\leq B$, the \mapcode{include/valencia_limiter.hpp}{energy repair} redistributes heat within the element,
+\begin{equation}\label{eq:coldrepair}
+ A=\sum_i w_i(c_i-\tau_i)_+,\quad B=\sum_i w_i(\tau_i-c_i)_+,\quad
+ \tau'_i=\tau_i+(c_i-\tau_i)_+-\frac{A}{B}(\tau_i-c_i)_+ .
+\end{equation}
+The two corrections integrate to $A$ and $-A$. The solver checks the residual and repeats primitive recovery.
+For a stronger correction, the five densitized components $U_i$ contract toward a state with uniform undensitized components. For $\nu_i=\sqrt{\det\gamma_i}$, the initial center and contraction are
+\begin{equation}\label{eq:densecenter}
+ C_i=\nu_i\frac{\sum_j w_jU_j}{\sum_j w_j\nu_j},\qquad
+ U'_i=C_i+\theta(U_i-C_i),\qquad 0\leq\theta\leq1 .
+\end{equation}
+A common $\theta$ preserves all five weighted sums. The center can itself require a conservative heat redistribution.
+
+In the limited, frozen quadratic predictor, write the spatial metric as $\gamma=C^\mathsf{T}C$ with positive Cholesky diagonal and $\nu=\det C$.
+The \mapcode{include/valencia_frame_path.hpp}{subcell face calculation} carries $D/\nu$, $\tau/\nu$, $C^{-\mathsf{T}}S/\nu$ and $Cv$ into the common frame, where $S$ and $v$ denote covariant momentum density and contravariant velocity.
+Interfaces lie at one and two thirds of the cell. Each uses a common HLL flux and two three-point Gauss integrals of the geometric source along the paths to the face. Curvature work remains nodal.
+
+For zero shift and shift gradient, with relaxation and equilibrium subtraction disabled, one \mapcode{include/relativistic_metric.hpp}{metric check} uses the trace-free rate of change of the conformal metric $g$,
+\begin{equation}\label{eq:metrictrial}
+ R=-2\alpha\left[\widetilde A-\tfrac13g\,{\rm tr}(g^{-1}\widetilde A)\right],\qquad
+ g+\frac{R}{5w}\succ0,\qquad
+ \Delta t=\frac{\min({\rm CFL}/5,1/6)}{w}.
+\end{equation}
+Starting with the maximum summed directional wave rate, the code increases $w$ by doubling and refines the bound by bisection.
+The inequality tests a frozen derivative. The integrated predictor endpoint can still require a retry before face exchange.
+For a quadratic line with left, middle and right values $(L,M,R)$ the middle Bernstein control is $2M-(L+R)/2$.
+If the tensor test of 27 controls fails, the directional filter uses
+\begin{equation}\label{eq:metricfilter}
+ (L',M',R')=\left(\frac{L+M}{2},\frac{L+6M+R}{8},\frac{M+R}{2}\right).
+\end{equation}
+It preserves $L+4M+R$ before algebraic projection. Projection requires its own admissibility check.
+
+The \mapcode{benchmark/movie_review/stars/DG_MERGER.md}{BSk24 encounter with evolving shift} reached frame 118 at about 0.557 ms before metric failure. The baryon balance residual through that frame was at most $2.5\times10^{-13}\,M_\odot$.
+In a separate \mapcode{docs/relativistic_amr.md}{four-level zero-shift replay}, frame 105 at step 1238 had a balance residual of $1.67\times10^{-13}\,M_\odot$, yet the Hamiltonian constraint rms reached 3.763 in code units and the minimum lapse fell to $1.45\times10^{-4}$.
+Neither test establishes a physical merger trajectory.
+
+\subsection{Reaction of the Conducting Surface}\label{sec:reaction}
+Enforcing corotation replaces the electric update in the first radial half cell. The optional \mapcode{src/stellar_magnetosphere.cpp}{surface reaction} returns the corresponding torque to the star.
+In the notation of Section~\ref{sec:surfacestress}, let $F_s=V_s B_{\hat\phi}/C_s$ be the stellar twist variable, $K$ the stellar Killing energy and $J$ the angular momentum.
+The rates below already include the nodal traction and winding terms.
+For the $\Gamma=2$ stellar model, differentiation at fixed mass and poloidal field gives the effective inertia and driving torque
+\begin{equation}\label{eq:reactiondrive}
+ I_s=\frac{V_s}{\alpha_s}\left(\frac{Z_s}{C_s}\right)^2,\qquad
+ R=\dot J-\frac{2vW^2 C_s}{\alpha_s}
+       (\dot K-\Omega\dot J-H_s\dot F_s).
+\end{equation}
+Here $v$ and $W$ refer to the local azimuthal velocity and Lorentz factor.
+Summing around each ring cancels the skew azimuthal differences. Let $L_r$ be the remaining curl torque and $I_r$ the half-cell integral of $C^2 B_p^2/\alpha$.
+Solving for the joint acceleration gives
+\begin{equation}\label{eq:reactiontorque}
+ \dot\Omega=\frac{R-L_r}{I_s+I_r},\qquad T_r=L_r+I_r\dot\Omega,\qquad
+ (\dot J,\dot K)\longleftarrow(\dot J-T_r,\dot K-\Omega T_r).
+\end{equation}
+This correction enters the surface transfer once.
+In the \mapcode{docs/stellar_magnetosphere.md}{full Courant steps}, the magnitude of the energy residual with an outgoing characteristic flux, relative to stellar work, fell from 13.739\% to 0.503\% for the $65\times40$ magnetic test. It rose from 0.203\% to 0.646\% in the $49\times48$ tilted test.
+
+The coupled driver integrates one return per active column and accepted exterior step.
+In the \mapcode{docs/pulsar_evolution.md}{active wind test} on $9\times12\times12$ points, 320 steps reached $t=0.32$. The global energy residual with nodal fluxes, divided by stellar loss, changed from $-4.67799\%$ to $-0.003728\%$ with reaction.
+The two local transfers still differed by 0.1153 of the sum of their magnitudes.
+A separate weak-field control deposits the heat in stationary magnetized gas coupled to $\M{1}$ radiation. Its energy balance adds the gas and radiation gains and subtracts the heat already charged to the column. The strong-field test omits that receiver. These short calculations do not determine a secular torque.
+
+\subsection{A Prescribed Exterior for Rotating Stars}\label{sec:restexterior}
+In the aligned magnetic equilibrium test, the code subtracts the residual of the projected reference star and the reference HLL fluctuations on both sides of each face.
+The \mapcode{include/rotating_grmhd_surface.hpp}{surface treatment} resets exterior fluid nodes to a resting atmosphere while retaining the current magnetic and cleaning fields.
+Let $\mathcal A$ denote the exterior subset of a mixed cell with eight equal-weight Lobatto nodes.
+For $U=(S,D,\tau)$ the proposed transfer to an interior node is
+\begin{equation}\label{eq:restexterior}
+ \Delta U_i=\frac{D_i}{\sum_{j\notin\mathcal A}D_j}
+ \sum_{a\in\mathcal A}(U_a-U_a^{\rm rest}),\qquad i\notin\mathcal A .
+\end{equation}
+The accepted transfer preserves all five cell integrals. Moving momentum between nodes can change angular momentum.
+A failed transfer returns to ordinary limiting. A wholly exterior cell has no interior donor or receiver.
+
+For the \mapcode{docs/rotating_grmhd.md}{aligned polytrope}, both signs of the 0.001 pulse on $8^3$ elements gave $|\Delta M_b|\leq6.37\times10^{-14}$ and $|\Delta J|\simeq1.17\times10^{-5}$ in code units over three rotations.
+The negative pulse on $4^3$ elements gave 1112 rejected transfers and $\Delta M_b=-7.194\times10^{-6}$.
+The prescribed exterior damps motion and excludes a freely evolving wind.
+
+\subsection{Burning and Advection at Fixed Stations}\label{sec:stationburn}
+Fuel depletion at a fixed radius can result from passage of previously burned material.
+The \mapcode{tests/helium_shell/flow.hpp}{shell calculation} records the network contribution after transport.
+For fuel fractions $X^*$ after transport and $X^{n+1}$ after reactions, the total mass consumed in a step is $B^n$ below.
+A station samples the cell immediately outside a fixed face. The separate station counter accumulates changes in abundance,
+\begin{equation}\label{eq:stationburn}
+ B^n=\sum_i\rho_i^* V_i(X_i^*-X_i^{n+1}),\qquad
+ b_S^N=\sum_{n=0}^{N-1}(X_S^*-X_S^{n+1}),\qquad
+ T_S=X_S^0-X_S^N-b_S^N .
+\end{equation}
+Here $X_S^*$ is the post-transport value in step $n$. The contribution $T_S$ is negative when transport replenishes fuel. The station does not follow the fluid, and $b_S^N$ can exceed unity.
+In the \mapcode{docs/helium_shell_detonation.md}{masked carbon--oxygen control}, the network stopped at $338.89\,\mu{\rm s}$. The carbon fraction at eight initial radii subsequently fell to 0.0211 with zero further local consumption.
+A candidate continuous front in the unmasked calculation at 25 m lost continuity at 12.5 m.
+For the helium shell at fixed 25 km radial spacing and 0.75 ms steps, reducing the basal arc from 50 to 25 km raised the inferred speed from 6170 to $7796\,{\rm km\,s^{-1}}$ with reactions and from 3154 to $3792\,{\rm km\,s^{-1}}$ after shutoff. This sensitivity precludes a converged speed.
+
+A separate \mapcode{docs/merger_scaling.md}{synthetic detached binary} tests the workload accounting. The 416 coarse and 768 fine cells require $416+2(768)=1952$ cell updates per coarse interval.
+Three checkpoint writes totaled 5,165,928 bytes on each host. The single-worker runs used different builds. Their counts test the accounting without measuring parallel scaling or ignition.
+
+\runin{Orbital angular momentum}
+A \href{https://github.com/dmarce1/octoII/blob/0807ee59748778cf7932cdf64a2ba0e20f8fc8fb/docs/dwd_orbital_stability.md}{detached double white dwarf comparison} isolates the angular impulse from endpoint limiting on one CPU locality.
+Let $C_{ba}$ be the proposed change of the linear slope of momentum component $b$ along axis $a$.
+The optional limiter replaces $C$ by $(C+C^\mathsf{T})/2$. The antisymmetric part of the incoming slopes therefore survives that stage.
+For each added momentum correction $\delta p$, the energy slope changes by $\bar v\cdot\delta p$ at the mean velocity $\bar v$. This preserves the linearized internal energy and all cell means.
+If the resulting plasma state fails recovery, the code tests the rotational slopes on a flattened mixture. A further failure discards those slopes.
+At $20\,\mu{\rm s}$ the passive comparison based on \texttt{23437da3} changed the signed $J_z$ residual from $-1.6321\times10^{44}$ to $+1.1714\times10^{42}\,{\rm g\,cm^2\,s^{-1}}$. The maximum tracer temperature rise remained 35.17 MK in both runs.
+Thus reducing the angular impulse left the surface heating transient unresolved. The comparison must restart with the same limiter setting.

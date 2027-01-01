@@ -1,0 +1,183 @@
+\newcommand{\exchangecode}[2]{\href{https://github.com/dmarce1/octoII/blob/20cc07e8a9d19733f76485e1a2377ab80bdc5c18/#1}{#2}}
+\subsection{Gray Diffusion with Moving Gas}\label{sec:gasdiffusion}
+On a common adaptive mesh, radiation pressure can accelerate gas even if the two components are in thermal equilibrium.
+The \href{https://github.com/dmarce1/octoII/blob/a0fb96bedd62b5c5ac12241e2dfd464f1f696bc6/src/fld_euler_run.cpp}{coupled CPU driver} selects \code{fld_euler} for a moving pulse or a pressure tube. It uses periodic, three-dimensional, gamma-law gas and one gray cell average $E$ per leaf cell.
+The pressure and enthalpy terms reduce to the optically thick limit of the hyperbolic subsystem of \citet{castrogray}.
+Diffusion retains its variable limiter.
+The method omits both a velocity correction to absorption and the angular dependence of the pressure in thin gas.
+It requires $|\vect v|\ll c$, optically thick gas and negligible frame corrections to the heat source.
+It leaves the stationary multigroup and GPU solvers unchanged.
+
+After a gas interval $\Delta t$, including any gas subcycles, take $\vect v_i$ from the accepted cell means.
+For each subface $f$ of area $A_f$ and unit normal $\vect n_f$ pointing from cell $i$ to its neighbor $j$, the \exchangecode{src/fld_euler_mesh.cpp}{face update} uses
+\begin{equation}\label{eq:grayface}
+ u_f=\tfrac12(\vect v_i+\vect v_j)\cdot\vect n_f,\qquad
+ P_f=\frac{E_i+E_j}{6},\qquad
+ F_f=u_f(E_{\rm up}+P_f).
+\end{equation}
+Here $E_{\rm up}$ comes from $i$ for $u_f\geq0$ and from $j$ otherwise.
+For uniform $E$ the enthalpy flux is $4Eu_f/3$.
+With $V_i$ the cell volume and $\rho_i$ the density, the impulse per volume and kinetic work density are
+\begin{equation}\label{eq:graykick}
+ \Delta\vect m_i=-\frac{\Delta t}{V_i}\sum_f A_f(P_f-E_i/3)\vect n_f,\qquad
+ W_i=\left(\vect v_i+\frac{\Delta\vect m_i}{2\rho_i}\right)\cdot\Delta\vect m_i .
+\end{equation}
+Subtracting the cell pressure gives zero impulse for constant radiation even at a refinement boundary.
+The term quadratic in the impulse accounts for acceleration from rest.
+Gas gains $W_i$. The composite diffusion solve starts from $E_i-\Delta t\sum_f A_f F_f/V_i-W_i$ and uses total extinction $\chi_a+\chi_s$ per unit length.
+
+Let $E_*$ denote the diffused energy density and $h$ the gas internal energy density before heating.
+With $q=c\chi_a\Delta t$, $w=q/(1+q)$ and $T(h')=(\gamma-1)\mu m_u h'/(\rho k_B)$, the \exchangecode{src/fld_euler.cpp}{implicit exchange} solves
+\begin{equation}\label{eq:graythermal}
+ h'+w a_R T(h')^4=h+w E_*,\qquad
+ E'=\frac{E_*}{1+q}+w a_R T(h')^4 .
+\end{equation}
+The left side increases with nonnegative $h'$.
+Adding the two balances gives $h'+E'=h+E_*$ without requiring a subtraction of nearly equal total energies in the implementation.
+The gas polynomial receives a velocity boost. Heating changes the mean energy, while cooling blends higher modes toward a cold flow at the final mean velocity.
+The entropy tracer scales by $(h'/h)^{1/\gamma}$.
+
+The splitting is first order in time. In addition to the gas CFL bound the code limits the step to $0.4\Delta x/(\sum_d |v_d|+3c_r)$ on every occupied level, with $c_r=\sqrt{4E/(9\rho)}$.
+The module saves the owned gas modes for rollback. An external driver that supplies a gas trial must restore it on rejection.
+Adjacent owners exchange the three velocity components and $E$ while processing interior faces.
+On regridding, radiation uses constant injection and volume averaging with the gas donors.
+The \exchangecode{tests/test_fld_euler.cpp}{tests} include a pressure tube, heating and cooling, rejection and restart.
+In the restart check two HPX localities write through the console and one resumes the calculation.
+The checkpoint streams at most 512 cell rows at a time. The driver advances third-order modal gas with $\gamma=5/3$ on uniform, patch or octree meshes. Gas levels may subcycle. A composite radiation solve follows each accepted coarse interval. Density, gas energy and gray energy jumps across faces trigger refinement. Half the threshold retains existing refinement. A restart at a common endpoint restores all gas modes and the gray mean and retains the absolute regrid schedule across changes of owner count. Gravity, reactions, multiple groups and CUDA are excluded from this driver.
+
+\subsection{Magnetic Traction on a Rotating Star}\label{sec:surfacestress}
+The \exchangecode{docs/stellar_magnetosphere.md}{stellar surface model} allows the torque exerted by a three-dimensional magnetosphere to change the rotation of each stellar ring.
+The interior retains only torsional motion. Cell masses, poloidal field, shape and stationary circular metric remain fixed.
+For a perfectly conducting surface the comoving tangential electric field vanishes \citep{surfaceffe}.
+Write $C=\sqrt{\gamma_{\phi\phi}}$, $v=C(\Omega+\beta^\phi)/\alpha$ and let $\Phi$ be the signed outward magnetic flux through a surface element.
+In the local Eulerian triad, with $c=1$ and the fields divided by $\sqrt{4\pi}$, the boundary values and outward angular momentum and energy fluxes obey
+\begin{equation}\label{eq:surfpower}
+ \vect E=(vB_{\hat\theta},-vB_{\hat r},0),\qquad
+ F_J=-\alpha C\Phi B_{\hat\phi},\qquad F_K=\Omega F_J .
+\end{equation}
+The toroidal magnetic field is free to transmit stress.
+Each Runge--Kutta stage uses the same exterior trace on both sides.
+The star loses the azimuthal sum of the fluxes, with weights $1/6$, $1/6$ and $2/3$ over the three stages.
+In prescribed rotation the boundary acts as an external power source instead.
+
+Inside the star, linearized shear waves couple adjacent rings.
+For rest density $\rho$, Lorentz factor $W$, $D=\rho W$, pressure $p$ and poloidal field strength $B_p$, the \exchangecode{src/stellar_magnetosphere.cpp}{interior solver} uses the impedance $Z$ and scaled toroidal field $H$,
+\begin{equation}\label{eq:torsion}
+ Z=C^2\sqrt{D W^3+2pW^2+B_p^2},\qquad H=\alpha C B_{\hat\phi}.
+\end{equation}
+The radicand is the velocity derivative of $(\rho h W^2+B_p^2)v$ at fixed $D$ and $p/\rho^2$, with specific enthalpy $h=1+2p/\rho$.
+For a face oriented from left to right, let $\sigma$ be the sign of its magnetic flux $\Phi$.
+Matching the two characteristics gives
+\begin{equation}\label{eq:torsionflux}
+ \Omega_f=\frac{Z_L\Omega_L+Z_R\Omega_R+\sigma(H_R-H_L)}{Z_L+Z_R},\qquad
+ F_J=\Phi\left[\sigma Z_L(\Omega_L-\Omega_f)-H_L\right].
+\end{equation}
+The work flux is $\Omega_fF_J$. Winding uses $-\Phi(\Omega_f-\Omega_0)$, where the term in the constant reference rotation $\Omega_0$ cancels when the signed face fluxes sum to zero.
+Recovery subtracts the toroidal field energy and updates the velocity for the next stage.
+
+In the weak wind test the sum of absolute relative endpoint residuals for energy and angular momentum increased from 0.00759 to 0.0134 between 12 and 24 radial intervals.
+The wave had crossed only 1.59 and 3.19 cells by $t=0.08$.
+On 48, 96 and 192 intervals the rms energy residual over $0.04\leq t\leq0.08$, divided by the absolute surface transfer through $t=0.08$, fell from 0.002884 to 0.001164 to 0.000606.
+These startup measurements establish neither an asymptotic order nor a secular torque.
+
+A separate \exchangecode{include/stellar_magnetosphere_geometry.hpp}{geometry test} supplies Maxwell stress to FO-CCZ4.
+With spatial curls that exclude lapse and shift, the Eulerian current at nonzero field satisfies \citep{surfacecurrent}
+\begin{equation}\label{eq:geometrycurrent}
+ B_i j^i=\vect B\cdot\operatorname{curl}\vect B-
+ \vect E\cdot\operatorname{curl}\vect E-2K_{ij}E^i B^j .
+\end{equation}
+The last term accounts for the metric change in the orthogonality constraint.
+The stationary evolution in Equation~\eqref{eq:stationaryffe} already uses a different curl convention.
+The homogeneous expansion test conserves densitized magnetic flux and has no spatial current. A separate off-diagonal curvature test exercises Equation~\eqref{eq:geometrycurrent}.
+Neither evolves a stellar wind on a dynamical spacetime.
+
+\subsection{A Radiating Polar Gap in the Exterior Mesh}\label{sec:livegap}
+The current in Equation~\eqref{eq:gapdrive} can now come from a \exchangecode{src/polar_cap_cascade.cpp}{local discharge} that emits its own seed photons.
+A source interval $\delta\tau$ first cools each lepton with $\gamma_0>10$ at fixed curvature radius.
+Since Equation~\eqref{eq:kinpower} gives $L\propto\gamma^4$ for pure curvature radiation, the endpoint and the energy scale for the emitted spectrum are
+\begin{equation}\label{eq:linkcool}
+ \gamma_1=\max\left[10,\gamma_0(1+3L_0\delta\tau/\gamma_0)^{-1/3}\right],
+ \qquad \epsilon_c=\frac{3\bar\lambda_e}{2R}
+ \left(\frac{\gamma_0+\gamma_1}{2}\right)^3 .
+\end{equation}
+Here $L_0$ is the initial loss rate in electron rest energies per unit proper time.
+The step requires $L_0\delta\tau/\gamma_0\leq0.1$.
+Within each link, direction and logarithmic interval of $\epsilon_c$, the radiated energies $U_a$ and source positions $s_a$ define
+\begin{equation}\label{eq:linkgroup}
+ \epsilon_{\rm eff}=\frac{\sum_a U_a}{\sum_a U_a/\epsilon_{c,a}},\qquad
+ s_{\rm eff}=\frac{\sum_a U_a s_a}{\sum_a U_a}.
+\end{equation}
+For a common dimensionless spectral shape, photon number scales as $U/\epsilon_c$.
+This grouping preserves both number and energy but approximates the shape and flight distance.
+
+For curvature photons eligible for conversion the parallel and perpendicular weights are $7/8$ and $1/8$.
+These are the emission probabilities used by \citet{medincascade}. Here the code splits the weight deterministically before sampling the conversion depth.
+Light from de-excitation has equal weights.
+Each ray travels at $c$ while its position along the tube advances at the initial projected velocity.
+The prescribed bend rotates the local basis. The conversion calculation interpolates the sine of the pitch angle between link boundaries and intervening extrema.
+A first excited Landau state undergoes prompt decay only if the bound on its mean decay distance is at most $0.1c\delta\tau$.
+The decay photon can convert again within the same interval.
+The code deposits both daughter charges together at the first tick ending at or after conversion. Their current enters the next particle advance.
+A failed field step can bisect recursively to depth 12 without repeating emission.
+
+The \exchangecode{include/gap_feedback_cascade.hpp}{adapter} advances the discharge at the first exterior stage, in proper time $\alpha\Delta t$ with drive $I_{\rm req}/\alpha$.
+For signed packet charges $q_a$ on a uniform tube of length $\ell$, let $Q_{\rm esc}$ be the signed charge lost through $s=\ell$ during this interval.
+The current returned to the mesh obeys
+\begin{equation}\label{eq:tubemoment}
+ M=\sum_a q_a s_a/\ell,\qquad I_{\rm kin}\Delta t=M_{\rm after}-M_{\rm before}+Q_{\rm esc}.
+\end{equation}
+This follows by summing charge displacements. Injection and return at $s=0$ have zero endpoint weight, and a new pair has zero net moment.
+The \exchangecode{include/gap_feedback_volume.hpp}{volume update} replaces the ideal current and projection only at selected interior cells.
+It uses the same discharge result in all three stages and records the work of restoring the parallel field separately from the ideal field repairs.
+The energy budget includes photons in flight and removes the resolved parallel field once, as in Equation~\eqref{eq:gapstorage}.
+
+\begin{table}[htb]
+\centering
+\caption{Response of One Polar Column in a Prescribed Wind}\label{tab:polarcolumn}
+\begin{tabular}{lrrrrr}
+\toprule
+Conversion & Ticks & $\langle I\rangle/I_0$ & $V/V_0$ & Pairs per primary & Residual$/U_0$\\
+\midrule
+Off & 2 & 0.177778 & $-0.923833$ & 0 & $-\pow{3.04}{-5}$\\
+On & 4 & 0.446926 & $-0.621148$ & 5.831617 & $-\pow{4.45}{-4}$\\
+On & 2 & 0.446912 & $-0.621121$ & 5.831594 & $-\pow{1.62}{-4}$\\
+On & 1 & 0.446682 & $-0.621359$ & 5.831584 & $-\pow{1.41}{-5}$\\
+\bottomrule
+\end{tabular}
+\par\raggedright\tablecomments{The \exchangecode{docs/gap_feedback.md}{wind test} used 32 links, 72 proper ticks of $\ell/(64c)$, seed 42 and the discharge at \code{3c366526}.
+Ticks are per exchange. Voltage is the final value. The signed mismatch sums exterior work minus driver input plus the change of resolved parallel energy.
+For $Q=|\rho_{\rm cor}|A\ell$ and $E_0=5\times10^6m_ec^2/(eL)$, the scales are $I_0=-\alpha cQ/\ell$, $V_0=\alpha E_0\ell$ and $U_0=QV_0$, with $L=4000$~cm and $\alpha=0.8$.}
+\end{table}
+
+The \exchangecode{tests/gap_feedback/cascade.cpp}{wind calculation} supplies an electron packet of charge $-0.2Q$ with parallel momentum $\pow{1.6}{6}m_ec$.
+It prescribes a local curvature radius of $10^6$~cm in a field of $0.5 B_Q$.
+At two ticks per exchange, conversion reduced the magnitude of the final voltage by 32.8\% (Table~\ref{tab:polarcolumn}).
+More frequent exchanges reduced the work mismatch, while the voltage varied nonmonotonically.
+The rotation was prescribed and changes in surface torque were unresolved.
+The model assumes a fixed field geometry and small drift and parallel field.
+Even a small drift can change a near-threshold conversion angle.
+This short experiment gives neither a secular stellar response nor an escaping radio signal.
+
+\subsection{Spectral Coverage and Precision of Ejecta Data}\label{sec:spectraledges}
+The unscattered line in Section~\ref{sec:linebins} formerly used a fixed export window.
+For fast ejecta the \exchangecode{tools/supernova/example.py}{example} now finds the largest outer speed $v_s$ among shells containing $^{56}$Ni or $^{56}$Co.
+Faster shells without either isotope do not broaden this window.
+Let $d$ be the smallest member of $107,109,\ldots$ that satisfies
+\begin{equation}\label{eq:lineextent}
+ c\,d/847\ \geq\ v_s,\qquad
+ [E_{\min},E_{\max}]=[847-d,\max(956,847+d)]\ {\rm keV}.
+\end{equation}
+The nominal spacing stays at 2~keV.
+If the nominal lower edge reaches zero, a positive quarter of the floating-point spacing at 847~keV replaces it. Subtracting the line energy still maps that edge to $-c$.
+This extends the integration domain of the linear Doppler prescription without improving its relativistic accuracy.
+
+The \exchangecode{tools/supernova/expansion.py}{expansion check} and \exchangecode{tools/supernova/ejecta.py}{ejecta selection} promote the supplied tolerance before comparing it with the measured error.
+The \href{https://github.com/dmarce1/octoII/blob/9fa7660e94e99d76a0cdde5db6e816d9f95bb854/tools/supernova/artis.py}{ARTIS export} also tests shell speeds after conversion to km~s$^{-1}$ and back.
+Edges must remain strictly ordered and subluminal.
+The largest binary64 speed below $c$ in cm~s$^{-1}$ fails this round trip in the regression case.
+
+The ejecta tools widen represented inputs before checking bounds. For example, the nearest binary32 representation of 0.025 lies above the allowed upper endpoint for the neon-22 fraction.
+The homology test accumulates seed abundances, mass and thermal and gravitational energies in double precision. It checks that subtraction leaves a positive earlier age.
+The blackbody kernel evaluates $[hc/(\lambda k_{\rm B})]/T$ after converting the wavelength to centimeters.
+The \href{https://github.com/dmarce1/octoII/blob/73962c697634070953256d19b42e3a1e8be63232/docs/physical_constants.md}{shared constants} use Gaussian cgs units with kelvin and mole. The code derives the solar mass by dividing the nominal solar mass parameter by $G$ and uses the parameter divided by $c^2$ for its gravitational length. Python and Fortran bindings follow the long-double C++ definitions. Simulation units and calibrated fits remain separate.
+The chemical source validates all composition slots before converting mass fractions to number and charge weights.

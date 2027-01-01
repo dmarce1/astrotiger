@@ -48,7 +48,7 @@ At a quadrant boundary it distinguishes a direction just to the west from an exa
 \subsection{Synchronized Refinement in Relativistic Flows}\label{sec:gramr}
 The \surveycode{docs/relativistic_amr.md}{standalone relativistic driver} couples the first-order conformal Z4 system to Valencia hydrodynamics or magnetohydrodynamics.
 It also evolves a vacuum gauge wave. The executable uses a three-dimensional octree. The same finite-volume operator supports two-dimensional tests with three-component tensors.
-All leaves take a single forward Euler step. For Courant number $C$, leaf width $h_i$ and coordinate speed bounds $a_{id}$ from the spacetime system, the step and update are
+For $N=1$ all leaves take a single forward Euler step. Section~\ref{sec:relfaces} describes higher orders. For Courant number $C$, leaf width $h_i$ and coordinate speed bounds $a_{id}$ from the spacetime system, the step and update are
 \begin{equation}\label{eq:gramrstep}
  \Delta t=C\left[\max_i\frac{\sum_d a_{id}}{h_i}\right]^{-1},\qquad
  U_i^{n+1}=\mathcal P_i\left[U_i^n+\Delta t

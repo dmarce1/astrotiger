@@ -197,3 +197,10 @@ For an explicit distributed FLD request with one visible GPU, a process can star
 Automatic selection requires an explicit width of at least 16 for this early attempt.
 The \signalcode{src/fld_startup.hpp}{startup hint} leaves the checked backend selection in the solve path.
 Elapsed time within that path can exclude work that began during startup, so launch-to-exit time is needed to assess the total cost.
+
+\runin{Profile interpretation}
+A timer can yield before any call finishes.
+The \href{https://github.com/dmarce1/octoII/blob/20cc07e8a9d19733f76485e1a2377ab80bdc5c18/tools/apex/zero_call_csv.patch}{APEX dependency patch} preserves the yield count and measured extrema in that case, reporting zero placeholders for the mean and standard deviation.
+With no stops it also reports a zero minimum.
+These entries do not measure a zero execution time.
+The \href{https://github.com/dmarce1/octoII/blob/20cc07e8a9d19733f76485e1a2377ab80bdc5c18/docs/apex.md}{standalone check} exercised a rebuilt profiling library. It supplies no solver timing.
