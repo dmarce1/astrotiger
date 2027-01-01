@@ -119,6 +119,37 @@ class DenseReplay(unittest.TestCase):
         self.assertAlmostEqual(a.frozen_s, .005)
         self.assertAlmostEqual(a.x["c12"], b.x["c12"], delta=1.e-11)
 
+    def test_hot_duration_at_freeze_boundary(self):
+        from fractions import Fraction
+        from unittest.mock import patch
+        from tools.supernova.dense import _advance
+
+        for fuel, cutoff in ((CO, 2.e8), ({"he4": 1.}, 1.e8)):
+            # Both temperature differences round to the same double even
+            # though the final temperature is strictly above the cutoff.
+            start = 1.e7 + math.ulp(cutoff)/2
+            end = math.nextafter(cutoff, math.inf)
+            epoch = float(2**52)
+            path = [(epoch, 1.e6, start), (epoch+1, 1.e6, end)]
+            with self.subTest(cutoff=cutoff), patch(
+                    "tools.supernova.dense._advance", wraps=_advance) as step:
+                result = replay(path, fuel, freeze_cold=True)
+                step.assert_called_once()
+                duration = step.call_args.args[6]
+                expected = float((Fraction(end)-Fraction(cutoff))/(Fraction(end)-Fraction(start)))
+                self.assertAlmostEqual(duration, expected, delta=math.ulp(expected))
+                self.assertAlmostEqual(result.frozen_s + duration, 1., delta=math.ulp(1.))
+
+            path[-1] = (epoch+1, 1.e6, cutoff)
+            with self.subTest(at_cutoff=cutoff), patch("tools.supernova.dense._advance") as step:
+                self.assertEqual(replay(path, fuel, freeze_cold=True).frozen_s, 1.)
+                step.assert_not_called()
+
+    def test_unrepresentable_hot_duration(self):
+        path = [(0., 1.e6, 1.e7), (math.ulp(0.), 1.e6, 3.e8)]
+        with self.assertRaisesRegex(ValueError, "hot duration"):
+            replay(path, CO, freeze_cold=True)
+
     def test_integer_clock(self):
         epoch = 2**62
         cold = [(np.uint64(epoch+i), 1.e6, 1.e6) for i in (0, 2, 1)]
