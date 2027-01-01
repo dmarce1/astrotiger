@@ -10,6 +10,7 @@
 
 #include "constants.hpp"
 #include "fld_euler_detail.hpp"
+#include "planck.hpp"
 #include "thermal_root.hpp"
 
 namespace fld {
@@ -17,17 +18,27 @@ namespace ed = euler_detail;
 
 Euler::Euler(Layout const &layout, int width, EulerMedium m, Gas::Initial const &initial,
     Initial const &radiation, Options opts)
-  : Euler(std::make_unique<Impl>(layout, width, m, opts)) {
+  : Euler(layout, width, std::move(m), initial,
+        [&](int level, auto const &x, std::span<double> values) {
+            if (values.size() != 1) throw std::invalid_argument("Expected a multigroup initializer");
+            values[0] = radiation(level, x);
+        }, opts) {}
+
+Euler::Euler(Layout const &layout, int width, EulerMedium m, Gas::Initial const &initial,
+    GroupInitial const &radiation, Options opts)
+  : Euler(std::make_unique<Impl>(layout, width, std::move(m), opts)) {
     impl_->gas.initialize(initial);
     ed::checked([&] {
         for (std::size_t p = 0; p < layout.size(); ++p) {
             if (!gas().owns(p)) continue;
             auto const &[level, box] = layout[p];
             forEach(box, [&](auto const &x) {
-                double const e = radiation(level, x);
-                if (!(e >= 0 && std::isfinite(e)))
-                    throw std::invalid_argument("Invalid initial gray energy");
-                impl_->light[impl_->offsets[p] + box.flatten(x)] = e;
+                auto const i = impl_->offsets[p] + box.flatten(x);
+                auto row = std::span(impl_->light).subspan(i * groups(), groups());
+                radiation(level, x, row);
+                for (double e : row)
+                    if (!(e >= 0 && std::isfinite(e)))
+                        throw std::invalid_argument("Invalid initial FLD energy");
             });
         }
     });
@@ -38,14 +49,15 @@ Euler::~Euler() = default;
 Euler::Gas const &Euler::gas() const { return impl_->gas; }
 Euler::Gas &Euler::candidateGas() { return impl_->gas; }
 EulerMedium Euler::medium() const { return impl_->medium; }
-std::size_t Euler::ownedCells() const { return impl_->light.size(); }
+std::size_t Euler::groups() const { return impl_->groups; }
+std::size_t Euler::ownedCells() const { return impl_->offsets.back(); }
 double Euler::time() const { return impl_->time; }
 std::size_t Euler::steps() const { return impl_->steps; }
 
 std::span<double const> Euler::radiation(std::size_t p) const {
     auto const &a = impl_->offsets;
     if (p >= gas().size()) throw std::out_of_range("FLD patch index");
-    return std::span<double const>(impl_->light).subspan(a[p], a[p + 1] - a[p]);
+    return std::span<double const>(impl_->light).subspan(groups() * a[p], groups() * (a[p + 1] - a[p]));
 }
 
 namespace {
@@ -92,7 +104,7 @@ EulerStep Euler::advance(double stop, amr::TimeStepping stepping, bool accept) {
 
 EulerStep Euler::couple(double start, double dt, bool accept) {
     auto &s = *impl_;
-    auto const m = s.medium;
+    auto const &m = s.medium;
     double const end = start + dt;
     bool const valid = time() == start && dt > 0 && end > start && std::isfinite(end) &&
         steps() < std::numeric_limits<std::size_t>::max();
@@ -101,11 +113,20 @@ EulerStep Euler::couple(double start, double dt, bool accept) {
     if (!vote[0] || vote[0] != -vote[1] || vote[2] != -vote[3])
         throw std::invalid_argument("Inconsistent accepted FLD gas interval");
 
-    if (!m.fixedMaterial) s.mechanics(dt);
+    if (!m.fixedMaterial) {
+        if (s.groups == 1) s.mechanics(dt);
+        else s.groupedMechanics(dt);
+    }
     // Work = (v + dv/2).dp is the exact kinetic increment at fixed rho.
     // Use the same increment with opposite sign in the radiation budget.
     s.cells([&](auto p, auto j, auto i) {
         auto const &u = gas().state(p);
+        if (s.groups > 1) {
+            double *const row = s.trial.data() + i * (s.groups + 1);
+            if (m.fixedMaterial) std::copy_n(s.light.data() + i * s.groups, s.groups, row);
+            row[s.groups] = heat(u, j);
+            return;
+        }
         double e = s.light[i];
         if (!m.fixedMaterial) {
             auto &delta = s.change[i];
@@ -125,14 +146,15 @@ EulerStep Euler::couple(double start, double dt, bool accept) {
     });
     auto const c = getCodeConstants();
     auto const before = s.diffusion.bytes();
-    auto const solve = s.diffusion.advance(s.trial, std::array{m.absorption + m.scattering}, c.c * dt);
+    auto const solve = s.diffusion.advance(s.trial, s.extinction, c.c * dt);
 
     // Eliminate the backward Euler radiation unknown. With q = c dt kappa,
     // h + q/(1+q) a T(h)^4 = h_old + q/(1+q) E*. Reconstruct radiation
     // from its own equation to avoid losing the smaller reservoir.
     ed::checked([&] {
         if (!accept) throw std::runtime_error("FLD gas interval rejected");
-        if (!m.absorption) return;
+        if (!s.absorbs) return;
+        if (s.groups > 1) return s.thermalGroups(c.c * dt);
         double const q = c.c * dt * m.absorption;
         double const retain = 1. / (1. + q);
         double const emit = q * retain;
@@ -156,18 +178,79 @@ EulerStep Euler::couple(double start, double dt, bool accept) {
     return {dt, solve, s.faceBytes, s.diffusion.bytes() - before};
 }
 
+// Same fixed-edge LTE equation as the stationary multigroup source,
+// specialized to energies. No angular moments or velocity solve here:
+// the gas already received its pressure kick. With w = q/(1+q),
+// solve h + sum w_g B_g(T(h)) = h0 + sum w_g E*_g. Its derivative
+// is at least one. Store only a single sweep's worth of band data.
+void Euler::Impl::thermalGroups(double travel) {
+    auto const c = getCodeConstants();
+    double const temp = (Gas::State::kGamma - 1.) * medium.molecularWeight * c.amu / c.kB;
+    for (std::size_t g = 0; g < groups; ++g) {
+        double const a = medium.bands[g].absorption;
+        auto &t = thermal[g];
+        double const q = travel * a;
+        t.retain = 1. / (1. + q);
+        t.emit = q > 1. ? 1. - t.retain : q * t.retain;
+    }
+    cells([&](auto p, auto j, auto i) {
+        double *const row = trial.data() + (groups + 1) * i;
+        double const factor = temp / gas.state(p)[3][0][j];
+        double h = row[groups], budget = h;
+        for (std::size_t g = 0; g < groups; ++g)
+            budget = std::fma(thermal[g].emit, row[g], budget);
+        if (!(h > 0 && std::isfinite(budget)))
+            throw std::runtime_error("Invalid multigroup thermal budget");
+        double lo = 0., hi = budget;
+        for (int it = 0; it < 80; ++it) {
+            double const temperature = factor * h;
+            double const total = c.aR * fourth(temperature);
+            double residual = h - budget, slope = 1., lower = 0.;
+            ::radiation::PlanckBandSweep sweep;
+            for (std::size_t g = 0; g < groups; ++g) {
+                auto &t = thermal[g];
+                double const upper = medium.bands[g].upper / temperature;
+                if (t.emit) {
+                    auto const band = sweep.integrate(lower, upper);
+                    t.blackbody = total * band.fraction;
+                    residual = std::fma(t.emit, t.blackbody, residual);
+                    slope = std::fma(t.emit * total / h, band.derivative, slope);
+                }
+                lower = upper;
+            }
+            double const step = residual / slope;
+            if (std::abs(step) <= 8. * std::numeric_limits<double>::epsilon() * h) {
+                if (!(h > 0 && h / row[groups] > 0 && std::isfinite(h / row[groups])))
+                    throw std::runtime_error("Invalid multigroup gas update");
+                for (std::size_t g = 0; g < groups; ++g) {
+                    auto const &t = thermal[g];
+                    if (t.emit) row[g] = std::fma(t.emit, t.blackbody, t.retain * row[g]);
+                }
+                row[groups] = h;
+                return;
+            }
+            (step > 0. ? hi : lo) = h;
+            double const next = h - step;
+            h = next > lo && next <= hi ? next : lo + .5 * (hi - lo);
+        }
+        throw std::runtime_error("Multigroup thermal exchange failed to converge");
+    });
+}
+
 void Euler::Impl::publish() {
     // Lift the constant acceleration to a Galilean boost of every mode.
     // Cooling blends toward a cold flow of the same density polynomial
     // and final mean velocity. This preserves admissibility and the mean
     // momentum. Heating needs just the constant energy mode.
     cells([&](auto p, auto j, auto i) {
-        light[i] = trial[2 * i];
-        if (medium.fixedMaterial && !medium.absorption) return;
+        auto const *row = trial.data() + i * (groups + 1);
+        if (groups == 1) light[i] = row[0];
+        else std::copy_n(row, groups, light.data() + i * groups);
+        if (medium.fixedMaterial && !absorbs) return;
         auto &u = gas.state(p);
-        double const next = trial[2 * i + 1];
-        double const old = medium.absorption ? heat(u, j) : next;
-        double const ratio = medium.absorption ? next / old : 1.;
+        double const next = row[groups];
+        double const old = absorbs ? heat(u, j) : next;
+        double const ratio = absorbs ? next / old : 1.;
         double const cool = std::min(1., ratio);
         ed::Trace const zero{};
         auto const &dv = medium.fixedMaterial ? zero : change[i];
@@ -177,7 +260,7 @@ void Euler::Impl::publish() {
             v[d] = u[d][0][j] / u[3][0][j] + dv[d];
             kinetic = std::fma(.5 * v[d], v[d], kinetic);
         }
-        double const tau = medium.absorption ? std::pow(ratio, 1. / Gas::State::kGamma) : 1.;
+        double const tau = absorbs ? std::pow(ratio, 1. / Gas::State::kGamma) : 1.;
         for (std::size_t k = 0; k < u[3].size(); ++k) {
             double const rho = u[3][k][j];
             double work = 0.;
@@ -194,7 +277,7 @@ void Euler::Impl::publish() {
                 energy += work;
                 if (cool < 1.) energy = std::lerp(rho * kinetic, energy, cool);
             }
-            if (medium.absorption) u[5][k][j] *= tau;
+            if (absorbs) u[5][k][j] *= tau;
         }
     });
 }

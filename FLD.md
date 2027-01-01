@@ -326,9 +326,9 @@ enable the per-cell serial and distributed comparison. Set
 `OCTOII_FLD_THREE_LAUNCHER` for three-locality comparisons and restarts
 from two localities with the same band and gas checks.
 
-## Moving gray gas on a common leaf mesh
+## Moving gas with gray or multigroup FLD
 
-Use `--run.problem=fld_euler` for periodic 3D gamma-law gas and gray FLD
+Use `--run.problem=fld_euler` for periodic 3D gamma-law gas and gray or multigroup FLD
 on the unit cube. The executable uses the CPU [coupled stepper](include/fld_euler.hpp)
 even when built with testing disabled. Use `--run.problem=fld` for the
 stationary gray and multigroup solvers.
@@ -347,6 +347,22 @@ mpiexec -n 2 octoII --hpx:localities=2 --hpx:threads=1 \
   --checkpoint.restart=fld_euler.1.chk.h5 --run.finalTime=0.20
 ```
 
+Omit `radiation.groupEdges` for gray transport. For three bands, add
+the following options to **both** commands and use a separate output
+directory for the new run.
+
+```sh
+--radiation.groupEdges=2,4 --radiation.absorption=350,400,500 --radiation.scattering=50,30,20
+```
+
+Each interior edge is $h\nu/(k_B T_0)$ at the initial gas temperature.
+The physical frequencies stay fixed. Supply increasing positive edges
+below 800. Each opacity can be a single value or one value per band in
+ascending order. Each band needs positive total extinction. The driver
+splits the initial pulse or tube by the Planck fractions at $T_0$.
+The C++ `GroupInitial` callback can instead supply arbitrary nonnegative
+band energies. The callback receives all bands of one cell at a time.
+
 * The default `pulse` starts a localized radiation excess in gas moving
   along x at 0.03 in code units. The `tube` mode starts gas at rest with
   a radiation pressure jump. Both use density 1 and initial internal energy
@@ -364,11 +380,11 @@ mpiexec -n 2 octoII --hpx:localities=2 --hpx:threads=1 \
   entering the next gas stage. Restarts use the saved tolerance.
 * Use third-order modal RK gas with $\gamma=5/3$, full light speed and a
   power-of-two base width of at least four. The run excludes gravity,
-  reactions, multigroup transport and CUDA. Leave `amr.levels=0` for uniform
+  reactions, Compton redistribution and CUDA. Leave `amr.levels=0` for uniform
   evolution. Both patch and octree layouts support subcycled or synchronous
   gas steps. Each accepted coarse step gets one composite radiation solve.
 * The driver initially samples the profile on refined leaves. Later it
-  tags relative face jumps in density, gas total energy and gray energy,
+  tags relative face jumps in density, gas total energy and each radiation band,
   including off-site and coarse/fine faces. Half the threshold retains
   existing refinement. Owners exchange boundary values and sparse tile
   marks. Mesh changes project gas and radiation together before output.
@@ -382,7 +398,11 @@ mpiexec -n 2 octoII --hpx:localities=2 --hpx:threads=1 \
 * Either HDF5 file can restart the run at a common endpoint. Repeat the
   width, AMR controls and opacities and set a later absolute final time.
   Restoring skips initialization and retagging. The file stores layout
-  and all gas modes plus the gray mean in `gas_gray` in patch order.
+  and all gas modes in patch order. Gray files keep the version 1
+  `gas_gray` rows. Version 2 `gas_groups` rows end with one energy per
+  band. The `frequency_groups` dataset stores triples of upper edge
+  ($h\nu/k_B$, ending at infinity), absorption and scattering. Repeat
+  the same spectrum on restart. Mismatches are rejected.
   The owner count may change. A single cube can be split along x to
   share a serial checkpoint across multiple localities.
 
@@ -413,10 +433,10 @@ discuss the ordering and where neglected terms can become important.
   its step bound and its rollback. Never advance the same interval twice.
   The standalone advance saves the owned gas coefficients for rollback.
   A failed interval leaves radiation and its clock at the last acceptance.
-* Call `regrid` at synchronization. The gas projection and gray remap
+* Call `regrid` at synchronization. The gas projection and band remap
   share donor rows. Each unique remote donor contributes its DG modes
-  and one additional double per destination owner. Radiation uses constant
-  injection and volume restriction. The old state remains available
+  and one double per band to each destination owner. Radiation uses
+  constant injection and volume restriction. The old state remains available
   until the owners agree to publish.
 * `save` and `restore` use a separate versioned HDF5 checkpoint with
   the mesh, clock, units, medium, solve settings, gas modes and radiation
@@ -443,6 +463,28 @@ $(E_*+q a_R T(h')^4)/(1+q)$ to avoid subtracting nearly equal large
 reservoirs. No mechanical or thermal source is applied to the stationary
 comparison when fixed material has zero absorption.
 
+For multiple groups the kick uses $P=\sum_g E_g/3$. Each band transports
+its own enthalpy and pays its share of the work using the same midpoint
+gas velocity. An HPX face exchange sends three velocity components and
+the band energies once per boundary cell. Each group uses its own total
+extinction on the common composite mesh.
+
+The frequency term follows the isotropic limit of
+[Zhang et al. (2013), equation 43](https://ccse.lbl.gov/Publications/wqzhang/castro3.pdf#page=6).
+Expansion shifts radiation to lower frequencies and compression to higher
+ones. We use a first-order implicit upwind sweep with drift
+$-\nabla\cdot v/3$ in log frequency. Each internal edge transfers the
+same energy out of one group and into its neighbor. For the edge flux
+we assume constant spectral density within each finite band and an
+integrable $E_\nu\propto\nu^{-2}$ tail in the open last band. These are
+closure assumptions for this solver. There is no boundary flux at zero
+or infinity.
+
+All bands exchange heat with one gas reservoir. With $B_g(T)$ the Planck
+energy integrated over the fixed band and $w_g=q_g/(1+q_g)$, solve
+$h'+\sum_g w_g B_g(T(h'))=h+\sum_g w_g E_{*,g}$ by bracketed Newton
+iteration. A scattering-only band contributes no thermal term.
+
 For the executable tests, build `octoII` and `compare_fld_euler`.
 `Problems.FldEuler` checks the full driver and an interior restart.
 `AmrDistributed.FldEulerCli` also compares one and two HPX localities,
@@ -452,5 +494,7 @@ Build `check_fld_euler` as well to run the complete CTest filter
 `FldEuler`. The library test compares stationary diffusion, a moving
 thick pulse, a pressure tube and both signs of thermal exchange. It checks
 a failed interval, a vetoed remap, gas subcycling, restart and continuation.
+Multigroup checks include independent Planck quadrature, compression,
+expansion and conservative transfers.
 With `OCTOII_AMR_LAUNCHER` set, two HPX sites run the same checks and
 write a checkpoint that a one-site test reads and independently evolves.

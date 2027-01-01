@@ -4,7 +4,9 @@
 #include <cstddef>
 #include <cstdio>
 #include <exception>
+#include <limits>
 #include <numbers>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -74,7 +76,9 @@ void cells(Euler const &s, auto const &apply) {
         auto const e = s.radiation(p);
         forEach(box, [&](auto const &x) {
             auto const j = box.flatten(x);
-            apply(level, x, u, j, e[j]);
+            double sum = 0.;
+            for (std::size_t g = 0; g < s.groups(); ++g) sum += e[j * s.groups() + g];
+            apply(level, x, u, j, sum);
         });
     }
 }
@@ -112,6 +116,11 @@ auto snapshot(Euler const &s) {
             for (auto const &mode : field) values.push_back(mode[j]);
         values.push_back(e);
     });
+    if (s.groups() > 1)
+        for (std::size_t p = 0; p < s.gas().size(); ++p) {
+            auto const row = s.radiation(p);
+            values.insert(values.end(), row.begin(), row.end());
+        }
     return values;
 }
 
@@ -226,6 +235,144 @@ void transfer(bool write, bool read) {
     compare(before, budget(*r), 2.e-11, "AMR restriction conservation");
 }
 
+constexpr double infinity = std::numeric_limits<double>::infinity();
+
+void groupThermal() {
+    auto const c = getCodeConstants();
+    auto const mu = absorbing().molecularWeight;
+    double const t0 = (Gas::State::kGamma - 1.) * mu * c.amu * heat / c.kB;
+    fld::EulerMedium const medium{0., 0., mu, true,
+        {{2. * t0, 100., 30.}, {4. * t0, 0., 250.}, {infinity, 450., 5.}}};
+    constexpr std::array initial{.001, .0006, .0004};
+    Euler s(layout(), width, medium, material(0), [&](int, auto, std::span<double> row) {
+        std::copy(initial.begin(), initial.end(), row.begin());
+    });
+    s.advance(dt);
+
+    // Independent composite Simpson quadrature, then bisection of the
+    // total energy equation. The middle group only scatters.
+    auto const fraction = [](double edge) {
+        double const dx = edge / 512;
+        double sum = 0.;
+        for (int i = 1; i <= 512; ++i) {
+            double const x = i * dx;
+            sum += (i == 512 ? 1 : (i % 2 ? 4 : 2)) * x * x * x / std::expm1(x);
+        }
+        return 5. * dx * sum / std::pow(std::numbers::pi, 4);
+    };
+    std::array<double, 3> expected{};
+    double lo = heat, hi = .012;
+    for (int n = 0; n < 60; ++n) {
+        double const h = (lo + hi) / 2;
+        double const b = .0001 * std::pow(h / heat, 4);
+        double balance = h - heat;
+        for (int g = 0; g < 3; ++g) {
+            double const q = c.c * dt * medium.bands[g].absorption;
+            double const w = g ? 1. - fraction(4. * heat / h) : fraction(2. * heat / h);
+            expected[g] = (initial[g] + q * b * w) / (1. + q);
+            balance += expected[g] - initial[g];
+        }
+        if (balance > 0) hi = h;
+        else lo = h;
+    }
+    bool ok = true;
+    cells(s, [&](int, auto, auto const &u, auto j, double) {
+        ok &= std::abs(u[4][0][j] - lo) < 2.e-13;
+    });
+    for (std::size_t p = 0; p < s.gas().size(); ++p) {
+        auto const row = s.radiation(p);
+        for (std::size_t k = 0; k < row.size(); ++k)
+            ok &= std::abs(row[k] - expected[k % 3]) < 2.e-13;
+    }
+    require(ok, "Independent multigroup thermal balance");
+}
+
+void frequencyDrift() {
+    fld::EulerMedium const m{0., 0., 1., false, {{1., 0., 1.e12}, {infinity, 0., 1.e12}}};
+    Euler s(layout(), width, m, material(0), [](int, auto, std::span<double> row) {
+        row[0] = row[1] = .002;
+    });
+    auto const v = [](int x) { return .02 * std::sin(2. * std::numbers::pi * x / width); };
+    auto const visit = [&](auto const &op) {
+        for (std::size_t p = 0; p < s.gas().size(); ++p) {
+            if (!s.gas().owns(p)) continue;
+            auto const &box = s.gas().region(p).box;
+            forEach(box, [&](auto x) { op(p, box.flatten(x), x[0]); });
+        }
+    };
+    visit([&](auto p, auto j, int x) {
+        auto &u = s.candidateGas().state(p);
+        u[0][0][j] = v(x);
+        u[4][0][j] = heat + .5 * v(x) * v(x);
+    });
+    auto const before = budget(s);
+    s.couple(0., dt);
+    bool ok = true;
+    visit([&](auto p, auto j, int x) {
+        // Uniform pressure, no kick. Expansion redshifts the high band,
+        // compression blueshifts the low band. Both edge weights are one.
+        double const a = dt * width * (v(x + 1) - v(x - 1)) / 6.;
+        double const e = .002 * (1. - 4. * a);
+        double const donor = e / (1. + std::abs(a));
+        int const d = a > 0 ? 1 : 0;
+        auto const row = s.radiation(p);
+        ok &= std::abs(row[2 * j + d] - donor) < 2.e-12 &&
+            std::abs(row[2 * j + 1 - d] - (2. * e - donor)) < 2.e-12;
+    });
+    require(ok, "Redshift and blueshift of thick groups");
+    compare(before, budget(s), 2.e-12, "Frequency transfer conservation");
+}
+
+void groupDiffusion() {
+    auto const grid = layout(true);
+    fld::EulerMedium const m{0., 0., 1., true, {{1., 0., 30.}, {infinity, 0., 500.}}};
+    Euler s(grid, width, m, material(0), [](int level, auto x, std::span<double> row) {
+        row[0] = pulse(level, x);
+        row[1] = .006 - row[0];
+    });
+    std::array<std::vector<double>, 2> separate;
+    for (std::size_t g = 0; g < separate.size(); ++g) {
+        auto &row = separate[g];
+        for (std::size_t p = 0; p < s.gas().size(); ++p) {
+            auto const e = s.radiation(p);
+            for (std::size_t k = g; k < e.size(); k += 2) {
+                row.push_back(e[k]);
+                row.push_back(heat);
+            }
+        }
+        fld::Composite reference(grid, width, 1., true);
+        reference.advance(row, std::array{m.bands[g].scattering}, dt * getCodeConstants().c);
+    }
+    s.advance(dt);
+    bool ok = true;
+    std::size_t i = 0;
+    for (std::size_t p = 0; p < s.gas().size(); ++p) {
+        auto const e = s.radiation(p);
+        for (std::size_t k = 0; k < e.size(); k += 2, i += 2)
+            for (std::size_t g = 0; g < separate.size(); ++g)
+                ok &= std::abs(e[k + g] - separate[g][i]) < 1.e-12;
+    }
+    require(ok, "Unequal group diffusion differs from separate gray solves");
+}
+
+void groupedTransfer() {
+    fld::EulerMedium const m{0., 0., 1., false, {{1., 0., 30.}, {infinity, 0., 500.}}};
+    Euler s(layout(), width, m, material(.03), [](int level, auto x, std::span<double> row) {
+        row[0] = pulse(level, x);
+        row[1] = .006 - row[0];
+    });
+    auto const initial = snapshot(s);
+    auto const before = budget(s);
+    rejected([&] { s.advance(dt, Step::synchronized, dist::rank() != 0); });
+    compare(initial, snapshot(s), 0., "Multigroup step rollback");
+    rejected([&] { s.regrid(layout(true), dist::rank() != 0); });
+    compare(initial, snapshot(s), 0., "Multigroup transfer rollback");
+    s.regrid(layout(true));
+    s.advance(dt, Step::subcycle);
+    s.regrid(layout());
+    compare(before, budget(s), 2.e-11, "Multigroup AMR conservation");
+}
+
 int run(po::variables_map &vm) {
     int status = 0;
     try {
@@ -238,6 +385,10 @@ int run(po::variables_map &vm) {
         recoil(false);
         thermal(.00001);
         thermal(.001);
+        groupThermal();
+        frequencyDrift();
+        groupDiffusion();
+        groupedTransfer();
         transfer(vm["save-test"].as<bool>(), vm["load-test"].as<bool>());
         if (!dist::rank()) std::printf("FLD Euler passed on %zu site(s)\n", std::size_t(dist::sites()));
     } catch (std::exception const &e) {
@@ -252,7 +403,7 @@ int run(po::variables_map &vm) {
 }    // namespace
 
 int main(int argc, char **argv) {
-    po::options_description options("Moving Euler and gray FLD");
+    po::options_description options("Moving Euler and gray or multigroup FLD");
     options.add_options()
         ("sites", po::value<int>()->default_value(1), "Expected HPX sites")
         ("save-test", po::bool_switch(), "Keep test checkpoint")

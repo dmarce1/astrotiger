@@ -596,8 +596,9 @@ bool processOptions(int argc, char* argv[]) {
         opts.hydro.fuShuThreshold = .15;
     if (opts.radiation.grouped()) {
         if (benchmark == "fld_euler") {
-            if (!opts.radiation.groupEdges.empty())
-                throw std::invalid_argument("fld_euler requires gray radiation");
+            if (opts.radiation.compton != radiation::Compton::none || values.count("radiation.gasTemperature") ||
+                (values.count("radiation.redistribution") && opts.radiation.redistribution != "none"))
+                throw std::invalid_argument("fld_euler supports thermal absorption and elastic scattering");
         } else if (fld) {
             if (opts.radiation.compton != radiation::Compton::none || values.count("radiation.gasTemperature") ||
                 (values.count("radiation.redistribution") && opts.radiation.redistribution != "none")) {

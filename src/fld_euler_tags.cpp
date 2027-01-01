@@ -75,21 +75,24 @@ Layout Euler::taggedLayout() {
         gas().baseWidth() % a.blockSize || !(a.threshold > 0 && std::isfinite(a.threshold)))
         throw std::invalid_argument("Invalid moving FLD tagging options");
 
-    // Between accepted intervals the trace buffer is idle. The three
-    // indicators and the largest relative jump fit in its four slots.
+    // Reuse idle face slots. Check bands separately so opposite jumps
+    // cannot hide a spectral feature with flat total energy.
     auto &t = s.trace;
     s.cells([&](auto p, auto j, auto i) {
         auto const &u = gas().state(p);
-        t[i] = {u[3][0][j], u[4][0][j], s.light[i], 0.};
+        t[i] = {u[3][0][j], u[4][0][j], s.light[i * s.groups], 0.};
     });
     auto compare = [&](auto i, auto j) {
         auto &l = t[i];
         auto &r = t[j];
         if (l[3] >= a.threshold && r[3] >= a.threshold) return;
         double jump = 0.;
-        for (int k = 0; k < 3; ++k)
-            if (l[k] != r[k])
-                jump = std::max(jump, std::abs(l[k] - r[k]) / std::max(l[k], r[k]));
+        auto test = [&](double a, double b) {
+            if (a != b) jump = std::max(jump, std::abs(a - b) / std::max(a, b));
+        };
+        for (int k = 0; k < 3; ++k) test(l[k], r[k]);
+        for (std::size_t g = 1; g < s.groups; ++g)
+            test(s.light[i * s.groups + g], s.light[j * s.groups + g]);
         l[3] = std::max(l[3], jump);
         r[3] = std::max(r[3], jump);
     };
@@ -109,16 +112,23 @@ Layout Euler::taggedLayout() {
         std::vector<std::vector<double>> send(s.peers.size());
         for (std::size_t p = 0; p < s.peers.size(); ++p) {
             auto &out = send[p];
-            out.reserve(3 * s.peers[p].send.size());
-            for (auto i : s.peers[p].send)
+            out.reserve((2 + s.groups) * s.peers[p].send.size());
+            for (auto i : s.peers[p].send) {
                 out.insert(out.end(), t[i].begin(), t[i].begin() + 3);
+                for (std::size_t g = 1; g < s.groups; ++g) out.push_back(s.light[i * s.groups + g]);
+            }
         }
         auto const in = dist::exchangeDuring(std::move(send), dist::InteriorWork(interior));
         for (std::size_t p = 0; p < s.peers.size(); ++p) {
             auto const &slots = s.peers[p].receive;
-            if (in[p].size() != 3 * slots.size()) throw std::logic_error("FLD tag halo mismatch");
-            for (std::size_t j = 0; j < slots.size(); ++j)
-                t[slots[j]] = {in[p][3 * j], in[p][3 * j + 1], in[p][3 * j + 2], 0.};
+            if (in[p].size() != (2 + s.groups) * slots.size())
+                throw std::logic_error("FLD tag halo mismatch");
+            auto src = in[p].begin();
+            for (auto i : slots) {
+                t[i] = {src[0], src[1], src[2], 0.};
+                for (std::size_t g = 1; g < s.groups; ++g) s.light[i * s.groups + g] = src[2 + g];
+                src += 2 + s.groups;
+            }
         }
     }
     for (auto const &face : s.faces) compare(face.left, face.right);
