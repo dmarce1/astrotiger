@@ -22,6 +22,11 @@ if(CMAKE_SCRIPT_MODE_FILE)
       endif()
     endif()
   endfunction()
+  if(DEFINED driver_case)
+    restart_case(${sites} "${prefix}.driver" "PASS ${driver_case} sites=${sites} " ${case_arg})
+    file(REMOVE "${prefix}.driver" "${prefix}.driver.stall")
+    return()
+  endif()
   if(sites EQUAL 2)
     restart_case(2 "${prefix}.two" "PASS save sites=2 " Save)
     restart_case(2 "${prefix}.two" "PASS load sites=2->2 " Same)
@@ -92,3 +97,24 @@ foreach(magnetic_case IN ITEMS Modal Weno Ader WenoAder Glm GlmAder GlmWeno GlmW
 endforeach()
 unset(magnetic_args)
 magnetic_restart_tests(ZeroB ZeroB Subcycle)
+
+
+add_executable(check_amr_mhd_gravity_driver tests/check_amr_mhd_gravity_driver.cpp)
+target_link_libraries(check_amr_mhd_gravity_driver PRIVATE amr_mhd dark_matter grid_io ${OCTOII_STACKTRACE_LIBRARY})
+target_compile_options(check_amr_mhd_gravity_driver PRIVATE ${CXX_FLAGS})
+
+function(magnetic_driver_test suite name sites case_arg driver_case)
+  add_test(NAME "${suite}.MhdGravityDriver${name}" COMMAND "${CMAKE_COMMAND}"
+    "-Ddriver=$<TARGET_FILE:check_amr_mhd_gravity_driver>" "-Dflags=${ARGN}"
+    "-Dsites=${sites}" "-Dlauncher=${amr_launcher}" "-Dhpx_options=${amr_hpx_options}"
+    "-Dcase_arg=${case_arg}" "-Ddriver_case=${driver_case}" -P "${CMAKE_CURRENT_FUNCTION_LIST_FILE}")
+  set_tests_properties("${suite}.MhdGravityDriver${name}" PROPERTIES PROCESSORS ${sites} TIMEOUT 190
+    ENVIRONMENT "APEX_DISABLE=1;OCTOII_CUDA=0")
+endfunction()
+
+magnetic_driver_test(Amr ModalClocks 1 Clocks clocks)
+magnetic_driver_test(Amr WenoAderGlmClocks 1 Clocks clocks Weno Ader Glm)
+if(OCTOII_AMR_LAUNCHER)
+  magnetic_driver_test(AmrDistributed ModalRetry 2 Retry retry)
+  magnetic_driver_test(AmrDistributed WenoAderRetry 2 Retry retry Weno Ader)
+endif()
