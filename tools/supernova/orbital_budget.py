@@ -13,16 +13,55 @@ from .merger_stability_history import Stream, checkpoint
 from .merger_stability_profiles import inventory, read_profile
 
 
+def _check_coverage(leaves, root_width, ratio):
+    """Collapse complete sibling groups without materializing the finest grid."""
+    parents = np.empty((0, 3), dtype=leaves.dtype)
+    for level in range(int(leaves[:, 0].max()), -1, -1):
+        blocks = leaves[leaves[:, 0] == level, 1:]
+        if len(parents):
+            blocks = np.concatenate((blocks, parents))
+        # A collision is either a repeated leaf or an ancestor of finer leaves.
+        if len(np.unique(blocks, axis=0)) != len(blocks):
+            raise ValueError('Overlapping checkpoint leaves')
+        if level == 0:
+            if len(blocks) != root_width**3:
+                raise ValueError('Incomplete checkpoint coverage')
+            return
+        # Distinct blocks give at most ratio**3 children per parent.
+        blocks //= ratio
+        parents = np.unique(blocks, axis=0)
+        if len(parents) * ratio**3 != len(blocks):
+            raise ValueError('Incomplete checkpoint sibling group')
+
+
 def grid_moments(f, position=None):
     """Use physical box-centred coordinates. Return the containing cell if requested."""
     a = f.attrs
     length = float(a['dwd_length_cm'])
-    base, ratio, block = map(int, (a['base_width'], a['refinement_ratio'], a['block_size']))
+
+    def integer(name):
+        value = a.get(name)
+        if not isinstance(value, (int, np.integer)) or isinstance(value, bool):
+            raise ValueError(f'Invalid integer {name}')
+        return int(value)
+
+    base, ratio, block = map(integer, ('base_width', 'refinement_ratio', 'block_size'))
+    depth, count = integer('max_level'), integer('patch_count')
+    # Double_Det uses fitsRefinement's 32768-cell limit. Bound every scale
+    # before computing widths or narrowing level and block coordinates.
+    if not (0 < block <= base <= 32768 and base % block == 0 and ratio >= 2 and depth >= 0):
+        raise ValueError('Invalid checkpoint grid dimensions')
+    widths_by_level = [base]
+    for _ in range(depth):
+        if widths_by_level[-1] > 32768 // ratio:
+            raise ValueError('Invalid checkpoint refinement scale')
+        widths_by_level.append(widths_by_level[-1] * ratio)
+    widths_by_level = np.asarray(widths_by_level)
     patches, sx, sy, rho = (f[name] for name in ('patches', 's_x', 's_y', 'rho'))
     n = block**3
     total = n * len(patches)
-    if (base <= 0 or ratio <= 1 or not 0 < block <= base or not 0 < length < float('inf')
-            or patches.shape != (a['patch_count'], 7) or not len(patches)
+    if (not 0 < length < float('inf') or not 0 < count <= (int(widths_by_level[-1]) // block)**3
+            or patches.shape != (count, 7) or patches.dtype.kind not in 'iu'
             or rho.shape != (10, total) or sx.shape != rho.shape or sy.shape != rho.shape
             or a['order'] != 3 or a['helmholtz_density_unit'] != 1.e6
             or a['helmholtz_velocity_unit'] != 1.e8):
@@ -30,17 +69,23 @@ def grid_moments(f, position=None):
     # Box::flatten varies z fastest. Graded Legendre powers are 1,z,y,x,...
     local = np.arange(block, dtype=float) + .5
     per_batch = max(1, 8192 // n)
+    leaves = np.empty((count, 4), dtype=np.uint16)
     cell = None
     sums = np.zeros(6, dtype=np.longdouble)
     for first in range(0, len(patches), per_batch):
-        rows = patches[first:first + per_batch].astype(np.int64)
+        rows = patches[first:first + per_batch]
+        if np.any(rows < 0) or np.any(rows > 32768):
+            raise ValueError('Invalid patch coordinates')
+        rows = rows.astype(np.int64, copy=False)
         levels, lo, hi = rows[:, 0], rows[:, 1:4], rows[:, 4:]
-        if np.any((levels < 0) | (levels > a['max_level'])):
+        if np.any(levels > depth):
             raise ValueError('Invalid refinement level')
-        widths = base * np.power(float(ratio), levels)
-        if (np.any(hi - lo != block) or np.any(lo < 0)
-                or np.any(hi > widths[:, None]) or np.any(lo % block)):
+        widths = widths_by_level[levels]
+        if np.any(hi - lo != block) or np.any(hi > widths[:, None]) or np.any(lo % block):
             raise ValueError('Invalid patch box')
+        batch = leaves[first:first + len(rows)]
+        batch[:, 0] = levels
+        batch[:, 1:] = lo // block
         h = length / widths
         volume = h**3
         sl = slice(first * n, (first + len(rows)) * n)
@@ -69,6 +114,7 @@ def grid_moments(f, position=None):
                  weight @ slopes.reshape(-1, n).sum(axis=1),
                  weight @ bulk.reshape(-1, n).sum(axis=1),
                  weight @ np.where(mass < 1.e-6, slopes, 0.).reshape(-1, n).sum(axis=1))
+    _check_coverage(leaves, base // block, ratio)
     if not np.isfinite(sums).all() or not isclose(sums[0], length**3, rel_tol=1.e-13):
         raise ValueError('Invalid checkpoint moments or volume')
     if position is not None and cell is None:
