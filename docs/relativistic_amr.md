@@ -734,6 +734,122 @@ restart through frame 103 tests recovery at the old failure, whereas
 the binary evolution must be assessed independently from its initial
 data.
 
+### A timestep bound for the frozen metric predictor
+
+With the common-frame fluid update, an independent four-level run from
+the initial data reached frame 104 (step 1215). An exact replay from
+that frame failed during the nodal projection at step 1217. The same
+metric had already lost positive definiteness in the volume corrector.
+The face terms left those six components unchanged. An independent
+higher-precision factorization confirmed the loss. The mesh did not
+change at step 1216.
+
+When the Valencia predictor failed, the coupled solver switched to
+a constant-in-time predictor. For zero shift and shift gradient,
+without algebraic relaxation, [Dumbser et al., Eq. (12a)](https://arxiv.org/pdf/1707.09910#page=5)
+gives the conformal metric rate
+
+$$
+R = -2\alpha \left(\tilde A - g\,\mathrm{tr}(g^{-1}\tilde A)/3\right).
+$$
+
+Here $g$ denotes the conformal metric. The corrector for this fallback
+is $g+\Delta t R$. Its positivity depends on the **source** as well as
+the wave timestep. [Drumetz et al., Theorem 1](https://arxiv.org/pdf/2210.08842#page=12)
+give eigenvalue tests for positive definite Euler updates. We use a
+generalized eigenvalue test in the starting metric. In an orthonormal
+frame $g+\Delta t R$ is congruent to
+$I-\Delta t\,g^{-1/2}(-R)g^{-1/2}$. Let $\lambda$ be the largest
+eigenvalue of the latter compression tensor $g^{-1/2}(-R)g^{-1/2}$.
+For $\lambda>0$ the step must satisfy $\Delta t\,\lambda < 1$.
+
+For DG3 define $w$ as the sum of the three directional speeds divided
+by cell width and $C=\min(\mathrm{CFL}/5,1/6)$. The new inverse step
+contribution is the larger of $w$ and $\lambda/5$, with the latter
+rounded toward the admissible side. In particular
+$\Delta t\,\lambda \le 5C \le 5/6$. The test of $g+R/(5w)$ uses
+Sylvester's criterion. If it succeeds the old contribution is returned
+unchanged. Otherwise bracket by doubling and bisect to adjacent
+floating-point values. This keeps the old wave limit and single maximum
+reduction, independently of element or locality ordering. The common
+case adds one metric inverse, exponential, trace and trial matrix test
+per node with no new stored fields, mesh pass or communication.
+
+Only the three-dimensional, three-node, limited hybrid Valencia AMR
+solver with dynamic geometry, frozen shift, zero shift and shift
+gradient, zero determinant relaxation and no equilibrium subtraction
+uses this bound. It covers the first Picard iterate and constant
+fallback, with or without a fluid shock flag. It does not guarantee
+positivity for later Picard sweeps or control growing constraints.
+The nodal projection, spatial Bernstein filter, fluid checks and
+rejection of an oversized caller-supplied step remain in effect.
+
+The homogeneous test uses $g=I$, $\alpha=1$,
+$\tilde A=\mathrm{diag}(1,-1/2,-1/2)$, cell width 24 and CFL 0.55.
+The wave step of about 0.622 exceeds the collapse time 0.5. The
+unmodified executable reproduced the positive-definiteness exception
+after predictor fallback. The bounded step is 0.275. A separate
+test uses sheared coordinates, a nonzero trace and three orientations
+of compression to check the bound independently.
+
+### Checking the time-integrated metric before face exchange
+
+The timestep bound alone let the replay pass step 1217. At step
+1235 the metric again failed during projection, before frame 105.
+A second replay confirmed the volume endpoint was already invalid
+and its metric was bit-identical at projection. In this element
+the predictor varied in time. Positive definiteness at the Gauss
+times does not imply positive definiteness of the initial metric
+plus the quadrature of its rates.
+
+Following [Dumbser et al. (2014)](https://arxiv.org/abs/1406.7416),
+the solver rejects an inadmissible local trial and recomputes from
+the old state. In this case the check can precede **all** face work for
+the element because the HLLEM fluctuations leave the first 11 metric
+and gauge variables untouched. The solver uses OctoII's existing
+constant predictor and Lobatto subcells for this retry. The published
+ADER-WENO subcell resolution and reconstruction are different.
+
+In the same regime as the strain bound, save each old nodal state as
+the first time slice is accumulated. Test the updated metric at the
+last slice. An unsuccessful time-dependent trial restores the whole
+element and recomputes both the spacetime and the Valencia volume
+update once. Only the accepted predictor supplies traces. A rejected
+fluid predictor is already on the constant path and gets no extra
+attempt. The ordinary projection and recovery checks still apply.
+This uses the worker's existing incoming face buffer until the first
+face copy. It adds no mesh pass, stored element, extra face solve or
+message. The successful time-dependent path incurs a local copy and
+a three-minor test per node, with no repeated rate evaluation.
+
+In the homogeneous stress test, $g=I$, $\alpha=1$, $\Theta=6.75$,
+$\tilde A=\mathrm{diag}(2.5,-1.25,-1.25)$, $K=0$ and $\Delta t=0.1$.
+All three final predictor samples are positive definite. The candidate
+$g_{xx}$ is about $-0.0204$. The regression checks one retry per
+element, the projected frozen rate, scratch reuse and unchanged fields
+and traces on a shorter accepted step. It exercises both initially
+limited and unlimited elements. An oversized constant step must still
+fail.
+
+The focused BSk24 regression and the six Valencia frame tests passed
+with GCC 15 in optimized and Debug builds. Both used strict floating
+point. Debug used AddressSanitizer and UndefinedBehaviorSanitizer with
+leak detection off. All 43 general FO-CCZ4, Valencia and GRMHD tests
+passed with the same settings.
+
+Two replays of the frozen-shift binary with four refinement levels
+used 24 CPU workers on MrCharlie. One started at frame 104 and the other
+just before step 1235. Both produced byte-identical full states and
+frame output at frame 105 (step 1238). The earlier replay passed
+both failure points. The continuation is unsuitable as a physical
+reference. The
+Hamiltonian, momentum and first-order reduction RMS errors had
+already reached 1.976, 0.909 and 0.180 respectively at frame 104.
+At frame 105 they were 3.763, 2.044 and 0.2845. The minimum lapse
+was about 0.000145, despite a baryon balance residual of only
+$1.67\times 10^{-13}$. These safeguards address metric admissibility.
+They do not establish constraint control or a stable merger.
+
 ### Local CPU predictors
 
 For the standalone binary calculation, set `mesh.distributed = false`
