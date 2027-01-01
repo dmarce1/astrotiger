@@ -29,7 +29,7 @@ class Stream:
         mask = state == 0
         r = sample[mask, :3] - primary
         bins = np.searchsorted(self.edges, np.sqrt(np.einsum('ij,ij->i', r, r)))
-        mass = seeds[mask, 0] * seeds[mask, self.he]
+        mass = np.multiply(seeds[mask, 0], seeds[mask, self.he], dtype=float)
         self.radial[frame] += np.bincount(bins, weights=mass, minlength=len(self.edges) + 1)
 
     @staticmethod
@@ -68,7 +68,7 @@ class Stream:
                         or np.any(abs(seeds[:, 1:].sum(axis=1, dtype=float) - 1.) > 1.e-12)):
                     raise ValueError('Invalid tracer seeds')
                 state[:] = (sample[:, :3] - saddle) @ axis > 0
-                he = seeds[:, 0] * seeds[:, self.he]
+                he = np.multiply(seeds[:, 0], seeds[:, self.he], dtype=float)
                 self.seed_he += float(he[state == 0].sum())
                 rich = (state == 0) & (sample[:, 6] >= 1.) & (seeds[:, self.he] > .5)
                 self.seed_rich_he += float(he[rich].sum())
@@ -86,7 +86,7 @@ class Stream:
                                       seed_X_He=float(seeds[j, self.he]))
             if row['L1_valid']:
                 crossed = (state == 1) & ((sample[:, :3] - saddle) @ axis <= 0)
-                dm = float(seeds[crossed, 0].sum())
+                dm = float(seeds[crossed, 0].sum(dtype=float))
                 self.transferred += dm
                 if dm and self.crossing is None:
                     self.crossing = cycle
@@ -102,7 +102,7 @@ class Stream:
             hit = pending[inside & (np.einsum('ij,ij->i', r, v) < 0)]
             if hit.size:
                 state[hit] = 3
-                self.arrived += float(seeds[hit, 0].sum())
+                self.arrived += float(seeds[hit, 0].sum(dtype=float))
                 if self.first is None:
                     j = int(hit[0])
                     self.first = dict(cycle=cycle, id=start + j, time_s=row['time_s'],
