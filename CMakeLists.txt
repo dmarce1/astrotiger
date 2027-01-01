@@ -446,6 +446,8 @@ if(BUILD_TESTING)
   include(cmake/coord_radiation.cmake)
   include(cmake/coord_gravity.cmake)
   include(cmake/coord_particles.cmake)
+  include(cmake/coord_mhd.cmake)
+  include(cmake/coord_relativity.cmake)
   include(cmake/coord_outer.cmake)
   include(cmake/coord_release.cmake)
   # Keep the same numerical workload available for an uninstrumented comparison.
