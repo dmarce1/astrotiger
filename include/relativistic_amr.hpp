@@ -357,21 +357,16 @@ private:
     // Use exactly the same projection, operation order and conservative
     // fallback for the coarsening decision and the accepted transfer.
     bool restrictFamily(Element &out, Index const &i, bool reference, auto const &load) const {
+        auto const child = [&](int c) -> decltype(auto) { return load(childPoint(i, c), reference); };
         if constexpr (N > 1) {
-            out = {};
-            for (int c = 0; c < (1 << D); ++c) {
-                auto v = load(childPoint(i, c), reference);
-                Transfer<N>::template transform<D, true>(v, c);
-                for (int n = 0; n < points; ++n)
-                    for (std::size_t f = 0; f < State::size(); ++f) out[n][f] += v[n][f];
-            }
+            Transfer<N>::template restrictChildren<D>(out, child);
             if (prepare(out)) return true;
         }
         // Rebuild the mean from donors, before projection or cancellation
         // between positive and negative L2 weights.
         State avg{};
         for (int c = 0; c < (1 << D); ++c) {
-            auto const &v = load(childPoint(i, c), reference);
+            auto const &v = child(c);
             for (int n = 0; n < points; ++n) {
                 double const w = weight(n) / (1 << D);
                 for (std::size_t f = 0; f < State::size(); ++f) avg[f] += w * node(v, n)[f];
@@ -380,6 +375,10 @@ private:
         if (!params_.fixedMetric) fo_ccz4::project(avg.geometry);
         if constexpr (matter)
             if (!valencia::admissible(avg.geometry, avg.fluid, params_.eos())) return false;
+        if constexpr (hybridDg3) {
+            if (separateGeometry<Model>(params_) && Transfer<N>::template restrictGeometry<D>(
+                out, child, avg, [&](Element &v) { return prepare(v); })) return true;
+        }
         if constexpr (N == 1) out = avg;
         else out.fill(avg);
         return true;

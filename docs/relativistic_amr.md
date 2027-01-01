@@ -348,6 +348,48 @@ The isolated DG3 control changed from 3,520 to 2,176 elements.
 This short test exercises transfer and subsequent evolution. It does
 not establish a physical merger or long-term stability.
 
+### Preserving spacetime when siblings coarsen
+
+For three-dimensional ADER-DG with three Lobatto nodes per axis,
+dynamical FO-CCZ4 and hybrid Valencia GRHD, a failed fluid restriction
+used to replace the entire parent by its mean. This erased the spatial
+variation of the metric, lapse and conformal factor while keeping the
+averages of their evolved derivatives. Even a smooth lapse could then
+have a large first-order reduction error.
+
+The full L2 restriction still runs first. If preparation returns false,
+the same admissible donor mean is required before any retry. A rejected
+mean still vetoes coarsening. We reconstruct the parent from the original
+children because preparation may already have projected some nodes.
+Only the five densitized fluid fields are replaced by the mean. Every
+node must pass the original metric and fluid checks. If this alternative
+fails, we use the validated whole-state mean. Exceptions from the first
+projection still propagate. The approach follows the separate treatment
+of metric and matter in [Dietrich et al., §III](https://arxiv.org/pdf/1504.01266#page=4)
+and uses the same retry policy as the DG split here.
+
+A paired BSk24 binary diagnostic used width 16, four refinement levels,
+box length 384, a 28³ initial-data solve, padded stellar tags, frozen
+shift, 1+log slicing, CFL 0.55 and regridding every four steps. The
+first remap reduced 21,120 elements to 15,296 with 832 accepted joins
+and no vetoes. Twelve level-three parents lost their geometry in the
+original transfer. All twelve recovered it in the retry. The table gives
+volume-weighted RMS residuals at step 4 within a centered box
+$\lVert x\rVert_\infty < 19$. Lobatto sampling changed the mask volume
+from 50,869 to 51,848, identical between runs.
+
+| Step 4 | Hamiltonian | Momentum | First-order reduction |
+| --- | ---: | ---: | ---: |
+| Before remap | 6.47052e-4 | 1.25168e-4 | 2.24340e-4 |
+| Original remap | 6.42358e-4 | 1.24509e-4 | 1.71667e-3 |
+| Geometry retry | 6.42505e-4 | 1.24069e-4 | 2.38679e-4 |
+
+The atmosphere-adjusted absolute mass defect was 1.159e-13 in both
+runs. The regression in `check_relativistic_bsk24` checks the lapse
+polynomial, the five fluid integrals, fallback and atmosphere accounting.
+This comparison isolates the first coarsening. It does not establish
+long-term constraint stability or convergence of the merger.
+
 ### An inadmissible node during evolution
 
 A separate failure occurred in the completed ADER-DG update at step
