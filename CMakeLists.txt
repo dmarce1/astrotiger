@@ -38,7 +38,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # FLAGS
 # ------------------------------------------------------------------------------
 set(ALL_FLAGS -std=c++23 -Wall -Wno-comma-subscript -I${PROJECT_SOURCE_DIR}/include)
-set(OCTOII_CPU_FLAGS -march=native)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(ppc|powerpc)")
+  set(OCTOII_CPU_FLAGS -mcpu=native)
+else()
+  set(OCTOII_CPU_FLAGS -march=native)
+endif()
 set(CXX_FLAGS ${ALL_FLAGS} ${OCTOII_CPU_FLAGS})
 
 # The C++ driver needs -pg for both compilation and the final link.
@@ -299,7 +303,7 @@ set(octoII_header
 add_library(dg_transforms INTERFACE)
 target_include_directories(dg_transforms INTERFACE ${PROJECT_SOURCE_DIR}/include)
 target_compile_features(dg_transforms INTERFACE cxx_std_23)
-target_compile_options(dg_transforms INTERFACE -march=native)
+target_compile_options(dg_transforms INTERFACE ${OCTOII_CPU_FLAGS})
 
 add_library(linear_gr STATIC src/linear_gr.cpp src/linear_gr_run.cpp)
 target_link_libraries(linear_gr PUBLIC dg_transforms)
@@ -405,7 +409,7 @@ endif()
 option(OCTOII_HELMHOLTZ "Enable the tabulated Helmholtz EOS for Newtonian hydro" OFF)
 add_executable(amr_radiation_overlap EXCLUDE_FROM_ALL benchmark/amr_radiation_overlap.cpp)
 target_link_libraries(amr_radiation_overlap PRIVATE amr_parallel)
-target_compile_options(amr_radiation_overlap PRIVATE -march=native
+target_compile_options(amr_radiation_overlap PRIVATE ${OCTOII_CPU_FLAGS}
   $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
 add_executable(amr_species_halos EXCLUDE_FROM_ALL benchmark/amr_species_halos.cpp)
 target_link_libraries(amr_species_halos PRIVATE amr_parallel)
@@ -423,8 +427,8 @@ if(BUILD_TESTING)
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_amr_catalog.py $<TARGET_FILE:octoII> --core)
     add_test(NAME AmrDistributed.CatalogVolumeMoments COMMAND ${Python3_EXECUTABLE} -B
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_amr_catalog.py $<TARGET_FILE:octoII> --volume-moments)
-    set_tests_properties(AmrDistributed.Catalog AmrDistributed.CatalogVolumeMoments
-      PROPERTIES TIMEOUT 180)
+    set_tests_properties(AmrDistributed.Catalog PROPERTIES TIMEOUT 180)
+    set_tests_properties(AmrDistributed.CatalogVolumeMoments PROPERTIES TIMEOUT 600)
     add_test(NAME AmrDistributed.CoverageChecks COMMAND ${Python3_EXECUTABLE} -B
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_amr_coverage.py)
     add_test(NAME AmrDistributed.CatalogCoverage COMMAND ${Python3_EXECUTABLE} -B
@@ -740,7 +744,7 @@ if(OCTOII_JAMES)
     add_executable(${target} ${ARGN} ${source})
     target_link_libraries(${target} PRIVATE ${library})
     target_compile_definitions(${target} PRIVATE OCTOII_NODAL_MULTIGRID)
-    target_compile_options(${target} PRIVATE -march=native)
+    target_compile_options(${target} PRIVATE ${OCTOII_CPU_FLAGS})
     if(simd)
       target_compile_definitions(${target} PRIVATE OCTOII_NODAL_SIMD_GRAVITY)
     endif()
@@ -2371,8 +2375,10 @@ if(BUILD_TESTING)
       add_test(NAME Physics.ConstantDuplicates COMMAND ${Python3_EXECUTABLE} -B
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_physical_constants.py)
     endif()
+    # The generator compiles a helper outside CMake. Keep the toolchain's ABI
+    # flags, in particular the long double format used on POWER.
     add_test(NAME Physics.ConstantBindings COMMAND ${CMAKE_COMMAND} -E env
-      "CXX=${CMAKE_CXX_COMPILER}" ${Python3_EXECUTABLE} -B
+      "CXX=\"${CMAKE_CXX_COMPILER}\" ${CMAKE_CXX_FLAGS}" ${Python3_EXECUTABLE} -B
       ${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_physical_constants.py --check)
   endif()
   if(OCTOII_CUDA)

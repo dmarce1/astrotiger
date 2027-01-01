@@ -21,6 +21,9 @@ static_assert(offsetof(Particle, position) == 0 &&
     offsetof(Particle, momentum) == 3 * sizeof(double) &&
     offsetof(Particle, mass) == 6 * sizeof(double) && sizeof(Particle) == 7 * sizeof(double));
 
+// Instantiate the allocator outside the function template (GCC 14).
+inline constexpr auto maxParticleCount = std::vector<Particle>().max_size();
+
 template <bool writing>
 H5::DataSet particleDataset(H5::H5File &file, std::string const &path, std::size_t &size) {
     auto const &countType = H5::PredType::NATIVE_HSIZE;
@@ -32,7 +35,7 @@ H5::DataSet particleDataset(H5::H5File &file, std::string const &path, std::size
         }
         attr.read(countType, &count);
     }
-    if (count == 0 || count > std::vector<Particle>().max_size()) {
+    if (count == 0 || count > maxParticleCount) {
         throw std::runtime_error("Invalid particle count in " + path);
     }
     hsize_t const shape[] = {count, 7};

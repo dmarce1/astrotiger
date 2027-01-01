@@ -2,6 +2,7 @@
 #pragma once
 
 #include <array>
+#include <limits>
 
 #include "rotation_fit.hpp"
 
@@ -32,6 +33,7 @@ struct KickMoments {
     long double mass = 0;
     rigid_motion::Impulse force{}, torque{};
     rigid_motion::RotationFit geometry;
+    bool packed = false;
 
     void add(Vector const &x, double m, Vector const &g) {
         mass += m;
@@ -64,6 +66,7 @@ struct KickMoments {
     static KickMoments unpack(Sums const &sums) {
         KickMoments result;
         result.mass = sums[0];
+        result.packed = result.mass != 0;
         int k = 10;
         for (int i = 0; i < 3; ++i) {
             result.force[i] = sums[1 + i];
@@ -82,7 +85,10 @@ struct KickMoments {
     KickCorrection correction() const {
         KickCorrection result;
         if (mass > 0) {
-            auto const w = geometry.fit(mass, force, torque, result.center);
+            // The center and its products combine multiple binary64 roundings
+            // after transport, even on hosts with a wider long double.
+            long double const rounding = packed ? 4 * std::numeric_limits<double>::epsilon() : 0;
+            auto const w = geometry.fit(mass, force, torque, result.center, rounding);
             for (int d = 0; d < 3; ++d) {
                 result.translation[d] = double(-force[d] / mass);
                 result.rotation[d] = double(w[d]);

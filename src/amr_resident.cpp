@@ -115,6 +115,9 @@ struct Store final : d::ParticleStore {
             }
         });
         moments = row.gas;
+        // Only the initial gas sums passed through binary64. Keep their
+        // precision locally without adding a field to the ordered messages.
+        moments.packed = gas.packed;
         potential = row.energy;
         traffic.gravityBytes += 16 * sizeof(long double) + sizeof(double);
         ++traffic.gravityPackets;

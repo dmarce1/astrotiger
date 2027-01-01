@@ -18,10 +18,10 @@ def check(condition, message):
         raise RuntimeError(message)
 
 
-def invoke(*args, rejection=None):
+def invoke(*args, rejection=None, timeout=45):
     command = [str(Path(sys.argv[1]).resolve()), "--hpx:threads=1", "--hpx:use-process-mask",
                "--output.enabled=false", *args]
-    result = subprocess.run(command, capture_output=True, text=True, timeout=45,
+    result = subprocess.run(command, capture_output=True, text=True, timeout=timeout,
                             env=dict(os.environ, APEX_DISABLE="1", OCTOII_CUDA="0"))
     log = result.stdout + result.stderr
     if rejection is None:
@@ -363,7 +363,9 @@ def check_volume_moment(records, prefix, degree):
 
     def run(rejection=None, **changes):
         args = [f"--{key}={value}" for key, value in {**flags, **changes}.items()]
-        return invoke(*args, rejection=rejection)
+        # A single high-order volume source run can exceed 45 s on POWER9.
+        slow = degree >= 3 and (equilibrium or optical) and rejection is None
+        return invoke(*args, rejection=rejection, timeout=180 if slow else 45)
 
     for i, alias in enumerate([name, *sorted(aliases)]):
         args = {"run.problem": alias.replace("_", "-")}

@@ -539,16 +539,24 @@ TEST(DarkMatter, EinsteinDeSitterPlaneWaveGrowsAtTheContinuumRate) {
 }
 
 TEST(DarkMatter, NearlyRadialPointKickSurvivesPacking) {
-    gravity::KickMoments moments;
-    dark_matter::Vector const x{.25, std::nextafter(.25, 1.), 0.};
-    dark_matter::Vector const g{.25, .25, 0.};
-    moments.add(x, 3., g);
-    auto packed = gravity::KickMoments::unpack(moments.pack());
-    auto const correction = packed.correction();
-    EXPECT_EQ(correction.rotation, dark_matter::Vector{});
-    EXPECT_EQ(correction.apply(x, g), dark_matter::Vector{});
-    packed.torque[2] += 1.e-8;
-    EXPECT_THROW(packed.correction(), std::domain_error);
+    // One ulp leaves a residual at zero inertia. Three ulps can also
+    // leave a positive diagonal in a direction with no physical inertia.
+    for (double const y : {std::nextafter(.25, 1.), 0x1.0000000000003p-2}) {
+        gravity::KickMoments moments;
+        dark_matter::Vector const x{.25, y, 0.};
+        dark_matter::Vector const g{.25, .25, 0.};
+        moments.add(x, 3., g);
+        auto packed = gravity::KickMoments::unpack(moments.pack());
+        auto const correction = packed.correction();
+        EXPECT_EQ(correction.rotation, dark_matter::Vector{});
+        EXPECT_EQ(correction.apply(x, g), dark_matter::Vector{});
+        packed.torque[2] += 1.e-8;
+        EXPECT_THROW(packed.correction(), std::domain_error);
+
+        // Uncompressed inputs retain the precision of their accumulator.
+        moments.torque[2] += 4096 * std::numeric_limits<long double>::epsilon();
+        EXPECT_THROW(moments.correction(), std::domain_error);
+    }
 }
 
 TEST(DarkMatter, KineticEnergyScalesBeforeSquaring) {
