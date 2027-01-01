@@ -137,6 +137,44 @@ class Budgets(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 grid_moments(self.set_leaves(rows, block=2))
 
+    def test_tracer_box_units(self):
+        f = self.set_leaves([[0, 0, 0, 0, 8, 8, 8]], base=8, block=8)
+        nominal = 8000000001.
+        f.attrs.update(dwd_length_cm=nominal, max_level=1)
+        # One ulp shorter after conversion to seconds and back in hydroUnits.
+        length = np.nextafter(nominal, 0.)
+        _, (i, h, center) = grid_moments(f, [-nominal / 4, 0., 0.])
+        self.assertEqual(i, (1 * 8 + 4) * 8 + 4)
+        self.assertEqual(h, length / 8)
+        np.testing.assert_equal(center, np.array([1.5, 4.5, 4.5]) * h - length / 2)
+
+    def test_tracer_finest_index(self):
+        # At x=2/3 the binary64 normalized coordinate times 6 rounds to 5,
+        # but times 18 gives just under 15. The writer coarsens 14 to 4.
+        rows = [[0, *p, *(np.add(p, 1))] for p in np.ndindex(2, 2, 2) if p != (1, 1, 1)]
+        corners = (np.add(p, 3) for p in np.ndindex(3, 3, 3))
+        rows += [[1, *p, *(p + 1)] for p in corners]
+        f = self.set_leaves(rows, ratio=3)
+        f.attrs['max_level'] = 2  # No level 2 leaves yet.
+        x = 2. / 3
+        with self.subTest(mesh='coarse'):
+            self.assertEqual(grid_moments(f, [x] * 3)[1][0], 20)
+        # Refine (4,4,4). Independent per-level rounding can match two leaves.
+        del rows[20]
+        children = (np.add(p, 12) for p in np.ndindex(3, 3, 3))
+        rows += [[2, *p, *(p + 1)] for p in children]
+        f = self.set_leaves(rows, ratio=3)
+        for point, index in ((np.nextafter(x, 0.), 59), (x, 59), (np.nextafter(x, 1.), 32)):
+            with self.subTest(point=point):
+                self.assertEqual(grid_moments(f, [point] * 3)[1][0], index)
+
+    def test_tracer_domain(self):
+        self.assertEqual(grid_moments(self.f, [-1.] * 3)[1][0], 0)
+        self.assertEqual(grid_moments(self.f, [0.] * 3)[1][0], 7)
+        for position in ([1., 0., 0.], [-1.01, 0., 0.], [np.nan, 0., 0.], [0.]):
+            with self.subTest(position=position), self.assertRaises(ValueError):
+                grid_moments(self.f, position)
+
     def test_closed_mixture(self):
         # Mix equal masses with specific energies 1 and 4 and relative speed 2.
         first = np.array([0., 0., 0., 0., 0., 0., 1., 1., 1.])
