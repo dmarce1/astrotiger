@@ -6,10 +6,8 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tools.supernova import transport as rt
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools import physical_constants as pc
+from tools.supernova import transport as rt
 
 
 SUN = pc.SOLAR_MASS
@@ -102,12 +100,28 @@ class Transport(unittest.TestCase):
                           in zip(wave, wave[1:], spectral, spectral[1:]))
         self.assertAlmostEqual(total/bright.luminosity, 1, delta=5e-6)
         maximum = wave[spectral.index(max(spectral))]
-        self.assertAlmostEqual(maximum*bright.temperature/2.897772e7, 1, delta=0.003)
+        # Wien's wavelength peak solves x = 5(1 - exp(-x)). Bracket it to 0.3%.
+        x = pc.WAVENUMBER_TO_KELVIN * 1e8 / (maximum * bright.temperature)
+        lo, hi = x * (1 - 0.003), x * (1 + 0.003)
+        self.assertLessEqual(lo, -5 * math.expm1(-lo))
+        self.assertGreaterEqual(hi, -5 * math.expm1(-hi))
         self.assertIsNone(thin.radius)
         with self.assertRaises(ValueError):
             rt.spectrum(thin, [5000])
         dark, = rt.light_curve([0, V], [SUN], [{"si28": SUN}], [5])
         self.assertEqual(rt.spectrum(dark, [5000]), [0])
+
+    def test_planck_radiance(self):
+        bright, = rt.light_curve(*BALL, [14])
+        # Compare to surface area times hemispheric flux pi B_lambda, per Angstrom.
+        waves = [1000, 5000, 20000]
+        for wave, value in zip(waves, rt.spectrum(bright, waves)):
+            with self.subTest(angstrom=wave):
+                cm = wave * 1e-8
+                x = pc.PLANCK * pc.SPEED_OF_LIGHT / (pc.BOLTZMANN * bright.temperature * cm)
+                radiance = 2 * pc.PLANCK * pc.SPEED_OF_LIGHT_SQUARED / (cm**5 * math.expm1(x))
+                expected = 4 * math.pi**2 * bright.radius**2 * radiance * 1e-8
+                self.assertAlmostEqual(value / expected, 1, delta=1e-13)
 
     def test_847_profile(self):
         # Unscattered luminosity and approaching-side excess. Integrated
