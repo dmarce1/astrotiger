@@ -37,3 +37,18 @@ add_test(NAME pulsar_heating COMMAND pulsar_heating)
 add_executable(pulsar_current current.cpp)
 target_link_libraries(pulsar_current PRIVATE pulsar_sources)
 add_test(NAME pulsar_current COMMAND pulsar_current)
+
+option(PULSAR_COUPLED "Build the stellar surface and kinetic feedback cases" ON)
+if(PULSAR_COUPLED)
+    target_sources(pulsar_sources PRIVATE
+        ../../src/stellar_magnetosphere.cpp
+        ../../src/polar_cap_cascade.cpp
+        ../../src/curvature_synchrotron.cpp)
+    foreach(name IN ITEMS feedback responding discharge)
+        add_executable(pulsar_${name} ${name}.cpp)
+        target_link_libraries(pulsar_${name} PRIVATE pulsar_sources)
+        add_test(NAME pulsar_${name} COMMAND pulsar_${name})
+    endforeach()
+    add_test(NAME pulsar_radial COMMAND pulsar_responding radial)
+    add_test(NAME pulsar_reaction COMMAND pulsar_responding reaction)
+endif()
