@@ -1,11 +1,63 @@
 # Evidence for the mapped grid release matrix
 
+## Magnetic flux and spacetime charts
+
+After adding `Coord.MHD` and `Coord.Relativity` to the root build,
+all 38 single-locality Release tests and 22 selected sanitized Debug
+tests passed on Sagan. The other two sanitized Debug regrid executables
+matched the previously tested binaries byte for byte. Their earlier
+results remain separate. Both new tests passed again in both builds after
+adding rejection checks for nonfinite shift, invalid lapse or volume,
+indefinite metric and singular or nonfinite area.
+
+* [Magnetic flux](coord_mhd.md) used 910 independent single-edge
+  circulations. Every one preserved the cell balance exactly. A refined
+  ball included 64 split sides. This tests the discrete curl on each fixed
+  forest. Fluid evolution and magnetic transfer between forests remain open.
+* [Relativity](coord_relativity.md) transformed all 58 spatial field
+  gradients and integrated proper and densitized measures separately.
+  In flat spacetime on an annular chart the connection was nonzero and
+  the largest absolute Riemann component was below 4.1e-10. A curved
+  lapse profile supplied an independent nonzero control. These are
+  local chart checks, without a dynamical spacetime update.
+
+## Adaptive components on Sagan
+
+The joint CPU build at `3e64460c` passed **36 of 36** single-locality
+Release tests and **22 of 22** selected Debug tests with GCC 15.2.
+The Debug build used `-O0 -g1 -fsanitize=address,undefined -fno-omit-frame-pointer`.
+Each selected executable linked both sanitizer runtimes. The two longer
+nodal and WENO regrid tests ran again on this revision because the new
+executables differed from those tested earlier.
+
+For Release, select `^Coord[.]` and exclude the two distributed forest
+entries. For Debug, also omit the original 14 evolution tests that end in
+`ball`, `boxes`, `probe`, `rotation`, `sod`, `vortex`, `transport`, `shock`,
+`steps`, `wave`, `seams`, `Radiation.pulse` or `evolution`. Build the test
+targets first. Require each registered command to exist and every selected
+test to pass. The [qualification matrix](coord_release.md#mapped-qualification-queue)
+keeps the production status separate.
+
+| CTest under `Coord.` | What the combined tests exercised |
+|---|---|
+| [Nodal.regrid](coord_nodal_dg.md) | A contact crosses the curved interface during four prescribed regrids in RK3 and ADER3 |
+| [Weno.regrid and Weno.rollback](coord_weno.md) | Reconstruct after each of six mesh changes and recover from a rejected change |
+| [AMR.checkpoint](coord_amr.md#disk-checkpoint-and-restart) | Match the uninterrupted 64-step solution across HDF5 restarts, refuse 28 invalid files and retry a failed regrid |
+| [GravityModal](coord_gravity.md) | Use the same transported mass in the energy budget and the gravitational work at each RK stage for a prescribed field |
+| [Particles.Ballistic](coord_particles.md) | Change a seven-root ball to 14 and then 42 leaves, route across hanging faces and restore from memory within one process |
+| [Outer.shell and Outer.pulse](coord_outer.md) | Connect two finite layers to the ball and compare an outgoing scalar pulse with a longer domain |
+
+The adaptive comparisons use one process. Distributed adaptive exchange
+and CUDA parity remain open. The scalar pulse has no incoming mode,
+so it cannot measure reflection of a two-way wave.
+
 ## Wave 3 CPU components on Sagan
 
 Starting from `13dd6fcc`, the joint build combines synchronized AMR
 (`5109b2f0`), radiation (`de42f468`), nodal DG (`9cb2e0bd`) and finite
 volumes (`e83bc315`). GCC 15 passed all 28 single-locality Release
-checks under `Coord.` and all 14 Debug checks outside the evolution
+checks under `Coord.`. The first Debug build lacked sanitizer instrumentation.
+A separate build on `e365ea43` passed the 14 checks outside the evolution
 suite with AddressSanitizer and UndefinedBehaviorSanitizer. The earlier
 forest exchange is separate. These results cover the tested components
 and their common interfaces. No mapped production dispatch, distributed

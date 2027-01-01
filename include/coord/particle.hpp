@@ -154,7 +154,8 @@ public:
         }
     }
 
-    [[nodiscard]] std::optional<Location<D>> locate(Point<D> x) const {
+    // Use the same periodic representative for stored positions and ownership.
+    void wrap(Point<D> &x) const {
         if constexpr (D == 3) {
             if (period_ > 0) {
                 double const dz = x[2] - zLow_;
@@ -165,6 +166,10 @@ public:
                 if (x[2] - zLow_ >= (1 - 0.5 * tolerance) * period_) x[2] = zLow_;
             }
         }
+    }
+
+    [[nodiscard]] std::optional<Location<D>> locate(Point<D> x) const {
+        wrap(x);
         for (auto const &root : roots_) {
             if (!boxes_[root.id()].contains(x)) continue;
             auto q = inverse(root, Bounds<D>{}, x);

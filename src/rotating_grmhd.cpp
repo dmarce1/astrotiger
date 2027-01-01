@@ -9,16 +9,19 @@
 #include <optional>
 #include <stdexcept>
 #include <string_view>
+#include <vector>
 
 #include "rotating_grmhd_data.hpp"
+#include "rotating_grmhd_surface.hpp"
 
 namespace {
 
 struct Options {
     double spin = .01509, current = .005, moment = .005, floor = 1e-9;
-    double length = 24, end = .01, rho = 0;
+    double length = 24, end = .01, rho = 0, cfl = .15, pulse = 0;
     int cells = 8, radial = 192, modes = 8, interval = 0;
     bool hybrid = false, seed = false, dynamic = false, balance = false;
+    bool balanceStar = false, fixedExterior = false;
 };
 
 Options parse(int argc, char **argv) {
@@ -44,7 +47,12 @@ Options parse(int argc, char **argv) {
             o.dynamic = true;
         } else if (arg == "--balance-hydro") {
             o.balance = true;
-        } else if (!read("--omega=", o.spin) && !read("--current=", o.current) &&
+        } else if (arg == "--balance-star") {
+            o.balanceStar = true;
+        } else if (arg == "--fixed-exterior") {
+            o.fixedExterior = true;
+        } else if (!read("--pulse=", o.pulse) && !read("--cfl=", o.cfl) &&
+            !read("--omega=", o.spin) && !read("--current=", o.current) &&
             !read("--moment=", o.moment) && !read("--floor=", o.floor) &&
             !read("--length=", o.length) && !read("--time=", o.end) &&
             !read("--rho=", o.rho) && !read("--cells=", o.cells) &&
@@ -60,10 +68,44 @@ Options parse(int argc, char **argv) {
             o.floor > 0 && 1.01 * o.floor < o.rho)) {
         throw std::invalid_argument("Expected an even grid >=4, positive box and dilute floor");
     }
+    if (!(o.cfl > 0 && o.cfl <= 1 && std::abs(o.pulse) < 1)) {
+        throw std::invalid_argument("Expected 0 < CFL <= 1 and |pulse| < 1");
+    }
+    if (o.hybrid && o.pulse < 0) {
+        throw std::invalid_argument("A negative pressure pulse would put BSk24 below its cold curve");
+    }
+    if (o.balanceStar && (o.dynamic || o.seed || o.balance)) {
+        throw std::invalid_argument("Stellar balance needs a fixed metric and an aligned model");
+    }
+    if (o.fixedExterior && !o.balanceStar) {
+        throw std::invalid_argument("Fixed exterior requires --balance-star");
+    }
     return o;
 }
 
-using Grid = grmhd::Dg<3, 2>;
+using Grid = fo_ccz4::Dg<3, 2, tov::StellarSystem>;
+
+struct StationaryFluid {
+    std::vector<grmhd::Conserved> fluid;
+
+    auto const &trace(std::size_t cell, int node) const {
+        return fluid[8 * cell + node];
+    }
+};
+
+template <class Star>
+struct Pulsed {
+    Star const &star;
+    double amplitude, rhoC;
+
+    tov::MagneticSample sample(grmhd::Vector const &x) const {
+        auto s = star.sample(x);
+        double const r = s.rho / rhoC;
+        // Pressure-only perturbation, tapered smoothly to zero in the envelope.
+        s.pressure *= 1 + amplitude * r * r;
+        return s;
+    }
+};
 
 struct Measures {
     double mass{}, spin{}, density{}, energy{}, magnetic{}, div{}, h{}, m{};
@@ -117,19 +159,35 @@ void evolve(Options const &o, Star const &star, tov::Equilibrium const &q, valen
         throw std::invalid_argument("Box must enclose the star");
     }
     std::printf("model=%s eos=%s omega=%.12g cells=%d floor=%.12g M=%.12g J=%.12g "
-        "Re=%.12g re=%.12g rp=%.12g update=%.5g balance=%s\n",
+        "Re=%.12g re=%.12g rp=%.12g update=%.5g balance=%s cfl=%g pulse=%g exterior=%s\n",
         o.seed ? "perturbed" : "aligned", o.hybrid ? "bsk24" : "poly", o.spin, o.cells,
         o.floor, q.mass, q.angularMomentum, q.circumferentialRadius, q.equator, q.pole, q.residual,
-        o.balance ? "hydro" : "none");
+        o.balanceStar ? "star" : (o.balance ? "hydro" : "none"), o.cfl, o.pulse,
+        o.fixedExterior ? "fixed" : "live");
     grmhd::Parameters const p{.gamma = eos.gamma, .fixedMetric = !o.dynamic,
         .atmosphere = {o.floor, tov::kappa * o.floor * o.floor, 1.01, 1}, .hybrid = eos.hybrid};
-    Grid grid(o.cells, p, {.length = o.length, .periodic = false});
-    tov::initializeMagnetic(grid, star, o.cells, o.length, p);
+    tov::SurfaceExchange exchange;
+    tov::StellarSystem::Parameters const settings{p, o.fixedExterior ? &exchange : nullptr};
+    Grid grid(o.cells, settings, {.length = o.length, .periodic = false});
+    StationaryFluid stationary;
+    if (o.pulse == 0 || (o.balanceStar && o.end > 0)) {
+        tov::initializeMagnetic(grid, star, o.cells, o.length, p);
+    }
+    if (o.balanceStar && o.end > 0) {
+        // Only the unperturbed fixed-metric aligned model defines the reference.
+        // The hydro seed and any subsequent forcing remain live.
+        stationary.fluid.reserve(8ULL * o.cells * o.cells * o.cells);
+        grid.forEachNode([&](auto const &, grmhd::State const &u, double) {
+            stationary.fluid.push_back(u.fluid);
+        });
+    }
+    if (o.pulse != 0) {
+        tov::initializeMagnetic(grid, Pulsed<Star>{star, o.pulse, o.rho}, o.cells, o.length, p);
+    }
     auto const initial = measure(grid, o.length, eos);
     double const floorMass = grid.statistics().massChange;
     double const floorTau = grid.statistics().energyChange;
-    // Subtract only the hydro background. The live discrete curl
-    // has distinct tangential traces and must retain its full face fluxes.
+    // The separate hydro-only control leaves the full magnetic force live.
     auto reference = [&](grmhd::Vector x) {
         for (double &v : x) {
             v -= .5 * o.length;
@@ -149,20 +207,29 @@ void evolve(Options const &o, Star const &star, tov::Equilibrium const &q, valen
         std::printf("steps=%lld time=%.12g rotations=%.9g Mb0=%.12g dMb=%.9g floorMass=%.9g "
             "J0=%.12g dJ=%.9g rho0=%.12g drho=%.9g divB0=%.9g divB=%.9g "
             "H0=%.9g H=%.9g Mom0=%.9g Mom=%.9g "
-            "E0=%.12g dE=%.9g Emag0=%.12g dEmag=%.9g floorTau=%.9g\n", steps, time,
+            "E0=%.12g dE=%.9g Emag0=%.12g dEmag=%.9g floorTau=%.9g netBoundary=%.9g", steps, time,
             time * std::abs(o.spin) / (2 * std::numbers::pi), initial.mass, last.mass - initial.mass,
             grid.statistics().massChange - floorMass, initial.spin, last.spin - initial.spin,
             initial.density, last.density - initial.density, initial.div, last.div, initial.h,
             last.h, initial.m, last.m, initial.energy, last.energy - initial.energy,
-            initial.magnetic, last.magnetic - initial.magnetic, grid.statistics().energyChange - floorTau);
+            initial.magnetic, last.magnetic - initial.magnetic, grid.statistics().energyChange - floorTau,
+            last.mass - initial.mass - (grid.statistics().massChange - floorMass) - exchange.exteriorMass);
+        if (o.fixedExterior) {
+            std::printf(" exteriorMass=%.9g exteriorTau=%.9g exteriorJ=%.9g transferJ=%.9g rejected=%zu",
+                exchange.exteriorMass, exchange.exteriorTau, exchange.exteriorJ, exchange.transferJ,
+                exchange.rejected);
+        }
+        std::putchar('\n');
         std::fflush(stdout);
     };
     while (time < o.end) {
-        double const dt = std::min(grid.stableStep(.15), o.end - time);
+        double const dt = std::min(grid.stableStep(o.cfl), o.end - time);
         if (!(time + dt > time)) {
             throw std::runtime_error("Time step did not advance");
         }
-        if (hydro) {
+        if (o.balanceStar) {
+            grid.stepBalanced(dt, stationary);
+        } else if (hydro) {
             grid.stepBalanced(dt, reference);
         } else {
             grid.step(dt);

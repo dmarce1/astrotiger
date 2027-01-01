@@ -7,11 +7,12 @@ import math
 from pathlib import Path
 from struct import Struct
 
+from stellar_units import MS
+
 HEADER = Struct("=7d")
 ROW = Struct("=11d")
 COLUMNS = ("frame step t peak lapse mass floor out balance H M theta reduction "
            "xx xy heat center cells changes remap grows shrinks").split()
-MS = .00492549
 
 
 @dataclass(frozen=True)

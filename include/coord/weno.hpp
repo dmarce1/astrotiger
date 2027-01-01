@@ -1,4 +1,4 @@
-// Static, single-locality finite-volume reference. The evolved field is means only.
+// Single-locality finite-volume reference. Rebuild once per forest generation.
 #pragma once
 
 #include <algorithm>
@@ -187,7 +187,8 @@ private:
 };
 
 // Phase 06 owns family traversal, budget checks, rejection and publication.
-// A policy is bound to the old field for one synchronous remap.
+// Borrow the operator and field objects only for the synchronous remap.
+// Never retain a cell, stencil, or field element across publication.
 template <class Op>
 class Transfer {
 public:
@@ -199,11 +200,14 @@ public:
       , means_(field) {
         if (field.size() != op.size()) throw std::invalid_argument("Missing WENO donors");
     }
+    Transfer(Op const &&, Field const &) = delete;
+    Transfer(Op const &, Field const &&) = delete;
 
     State integral(Op const &op, Index i, State const &u) const { return op.integral(i, u); }
 
     State prolong(Op const &old, Index i, State const &u, Op const &next, Index j, int) const {
-        if (&old != &old_ || &u != &means_[i]) throw std::invalid_argument("Stale WENO transfer");
+        if (&old != &old_ || means_.size() != old.size() || &u != &means_[i])
+            throw std::invalid_argument("Stale WENO transfer");
         if constexpr (Op::order == 1) {
             return u;
         } else {
@@ -212,6 +216,8 @@ public:
     }
 
     State restrict(Op const &old, Index first, Field const &u, Op const &next, Index j) const {
+        if (&old != &old_ || &u != &means_ || u.size() != old.size())
+            throw std::invalid_argument("Stale WENO transfer");
         State q{};
         for (Index k = first; k < first + (1 << Op::dimension); ++k)
             modal::detail::add(q, old.cell(k).volume(), u[k]);

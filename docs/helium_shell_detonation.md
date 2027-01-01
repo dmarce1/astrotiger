@@ -5,6 +5,15 @@ The core pulse is prescribed and has no calibrated relation to shell burning.
 Neither experiment injects a perturbation into the unseeded DWD driver. A
 positive pair here cannot establish a double detonation in the binary.
 
+**Result.** No resolution-independent front speed was established.
+[Holding the timestep and radial grid fixed](#independent-arc-depth-and-timestep-controls)
+localizes most of the helium speed change to the arc spacing.
+[Turning off the shock mask](#matched-sensitivity-checks) yields a
+finite-distance C/O candidate at 25 m. The masked case fails and
+the 12.5 m tracker loses continuity even with the mask open. In a
+[separate interruption test](#source-interruption-after-loss-of-continuity)
+transport alone drives X(C) at 8R down to 0.021.
+
 ## Physical choices
 
 [Moore, Townsley & Bildsten, §§3–5](https://arxiv.org/abs/1308.4193)
@@ -58,7 +67,7 @@ reaction clocks. No failed inversion or network solve is counted as a quench.
   Φ = g_b b (1 − b/r). The spherical case instead uses r² and Δ(r³)/3 per
   steradian and subtracts the cell pressure from both momentum fluxes.
 * Advect composition, disturbed-material fraction and heat per gram with
-  the HLLC mass flux. Check mass, total energy including boundary work
+  the HLLC mass flux. Check mass, fuel, total energy including boundary work
   and nuclear heating, disturbed mass and transported heat including
   escape. The largest normalized residual must be below 10⁻⁹.
 * Local ratio-two AMR starts coarse outside the seed. Split entire columns
@@ -80,7 +89,8 @@ inside 10R, then a central rise above 2 P₀. Track an outward compressive
 face with over 10% pressure drop starting inside 2R and advancing by at most
 four fine cells per step. Check that the central pressure maximum precedes
 the first probe and has declined. Save central ρ, T, P, X(C), heat and
-reflection radius. Every n steps, record the cells immediately outside
+reflection radius. Every n steps and on the final step, record the cells
+immediately outside
 2, 4, 6, 8 and 10R independently of shock tracking. The shell records
 X(He), T and P. The core records X(C), T, P, radial velocity, advected
 heat, current heating rate and drive-shell mass fraction. A zero
@@ -153,13 +163,15 @@ python3 -B "$s" "$b/He19/shell" "$b/network" --kinds he --levels 2 --groups live
 Run a single case with the following positional arguments, in cgs.
 
 ```text
-shell he n R rho T Tseed CFL f uniform|amr|early|edge4|edge8 live|coast|inert mask|open b H g_b XHe
-shell co n R rho T A     CFL f uniform|amr|early|edge4|edge8 live|coast|inert mask|open
+shell he n R rho T Tseed CFL f uniform|amr|early|edge4|edge8 live|coast|inert mask|open b H g_b XHe [radial_n [dt]]
+shell co n R rho T A     CFL f uniform|amr|early|edge4|edge8 live|coast|inert|interrupt mask|open [dt]
 ```
 
 Use even n for n finest cells per R. The annulus has round(H n/R) radial
-rows. The unmasked control still detects jumps. Output contains one row
-per passage, time histories and a final result. Heat totals are erg per
+rows by default. Even radial_n from 2 to 64 overrides n for the radial
+grid only. Zero follows n. The unmasked control still detects jumps. Output contains one row
+per passage, time histories and a final result including the shortest
+hydro step in seconds (`min_dt`). Heat totals are erg per
 axial cm in the annulus and erg per steradian in the core. Band q and
 the travel-weighted interval mean q are erg/g. Distances and times are
 cm and s, peak rates erg/g/s. A missing lag is encoded by the front
@@ -173,6 +185,103 @@ and basal density 10⁶ g/cm³ for He. The central density for C/O is
 2 GK or use a C/O density ratio of 1.5. The weaker controls use 0.4 GK
 and 1.1. The reference CFL numbers are 0.6 for He and 0.15 for C/O.
 The independent timestep checks use 0.3 and 0.075 respectively.
+
+### Independent source and grid controls
+
+The fixture also measures how much fuel the network removes **after
+transport**. For each cell the increment is ρV times the difference
+between its initial and accepted network mass fractions for He or C.
+Rejected trials do not count. Net production has negative sign. The
+domain sum `consumed` must account for the difference between initial
+fuel and remaining plus escaped fuel within the same 10⁻⁹ tolerance.
+Heat and fuel loss are in erg and g per axial cm or per steradian.
+
+After the first passage, each probe reports two signed sums for the
+preceding interval, `new_loss` and `new_heat`. Sample the current step's
+reaction increments in cells within 1.5R behind the tracked front with
+less than 1% seed. Exclude cells straddling the previous passage boundary.
+For C/O, include only cells wholly beyond the previous **enclosed mass**.
+This excludes old ash carried out by expansion. For He require the basal
+cell's lower arc coordinate to exceed or equal the previous crossing.
+This selects a new location. Radial flow and advection prevent treating
+that arc as a material label. Neither sum is a whole-column yield.
+`samples` counts qualifying cell updates, `shocked` counts how many
+were tagged by the sensor even if the mask was open, and `gaps` counts
+steps without a tracked crossing. `launch_gaps` counts misses between
+the first detection and 4R. `pending_gaps` covers the unfinished interval
+after the last passage. No missing segment is interpolated.
+
+At each fixed station, `burn2` through `burn10` accumulate the signed
+abundance decrement X_before − X_after at every network step since
+startup, even during loss of tracking. Between any two station records,
+subtract the increase in this sum from X_earlier − X_later to obtain
+the contribution from transport. The sample is always the cell just
+outside the specified face. Constant injection preserves X on refinement
+but the cell width changes. This sum can exceed unity as new fuel moves
+through the cell. It does not follow a parcel. A positive value identifies
+local consumption even when the instantaneous rate is zero at output.
+It cannot recover a missing shock or a coast that never switched.
+
+A former fallback used laboratory displacement for an interval with
+nonpositive swept mass or nonpositive relative travel. It vetoed the
+candidate but could still report a speed including that displacement.
+Such an interval now sets `frame=0`. The combined speed is unavailable.
+The archived summaries alone do not say whether a listed run hit this
+fallback.
+
+Use `--matched` to run live, coast and inert with the same initial data
+and numerical parameters for each named variant. The reference C/O
+pulse here is A = 3. The original `--groups controls` keeps A = 1.5.
+In matched mode `weak` uses A = 1.5 or 0.4 GK, and `cold` uses 0.25 GK.
+`half_dt` halves CFL unless a fixed step was specified. The optional
+`--dt` is in seconds and a CFL violation stops the run. Choose a common
+stable step for a strict space-only comparison. `--radial` sets target
+rows per R, independently of basal zones per R. It uses the same nearest
+integer row count for the requested H. For H = 2R, the examples keep
+the seed on cell faces.
+
+```sh
+python3 -B tests/helium_shell/check_series.py
+s=tests/helium_shell/series.py
+exe="$b/Release/shell"
+python3 -B "$s" "$exe" "$b/paired" --matched reference half_dt cap unmasked weak
+python3 -B "$s" "$exe" "$b/environment" --kinds he --matched cold half_g thin mix
+python3 -B "$s" "$exe" "$b/arc" --kinds he --levels 2 4 8 --radial 8 --matched reference half_dt
+for nr in 2 4; do
+    python3 -B "$s" "$exe" "$b/depth$nr" --kinds he --levels 8 --radial "$nr" --matched reference half_dt
+done
+```
+
+The (8,8) endpoint is shared by both grid sweeps. These commands specify a
+larger study than the measured subset below. `pairs.csv` records
+the original pair decision, whether shutoff occurred, all three mean
+speeds and the live-minus-coast difference in cm/s. It independently
+reconstructs the three live interval speeds and their spread from the
+printed positions, times and upstream velocities. Empty speeds indicate
+unavailable measurements. `local_source=1` requires positive net loss and
+positive local heating in **each** interval. Zero means at least one
+interval lacks that evidence. A gap or missing transit leaves it blank.
+Require both a separated candidate and this independent source evidence
+before considering finite-distance support. Even then, test persistence
+under refinement. A success in this experiment cannot demonstrate merger
+ignition.
+
+The bound in [detonation.hpp](../include/detonation.hpp) is
+
+    max(|Δe|/e, ½ Σᵢ |ΔXᵢ|) ≤ f min(1, Δt cₛ/ℓ).
+
+Here ℓ = min(Δs r/b, Δr) in a uniform annulus. At equal spacings it
+equals Δr. In the short-step limit, halving CFL leaves the bound per
+second unchanged at fixed state, whereas halving both widths doubles
+it. Keeping Δr = 25 km in the arc sweep holds ℓ fixed and preserves
+the basal row, vertical seed extent and hydrostatic profile. The
+complementary depth sweep keeps Δs fixed. The bound need not be active.
+See [Kushnir & Katz §3.1](https://arxiv.org/pdf/1912.06151#page=4)
+on broadening and [Brady & Zingale](https://arxiv.org/abs/2505.07918)
+on shock suppression. [Moore et al. Fig. 6](https://arxiv.org/pdf/1308.4193#page=5)
+vary gravity at fixed basal density to investigate post-shock expansion.
+Their geometry and overlying column differ from this truncated annulus.
+No published calculation with this exact annulus and pulse pair was found.
 
 ### Compression error in the C/O control
 
@@ -295,6 +404,68 @@ for n in 4 8; do
 done
 ```
 
+### Which part of the speed trend changes after shutoff?
+
+This is an audit of the rounded aprox13 measurements at `be100525`.
+All speeds here are upstream-relative 4R–10R means in km/s. For a given
+mesh the coast follows the live history through 4R. Subtract its speed
+from the live speed on **that mesh** before differencing across meshes.
+
+| Δs = Δr (km) | Live | Half CFL − live | Coast | Live − coast | Dmax/Dmin | Basal projection of live |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100 | 4433 | +176 | 2337 | 2096 | 1.214 | 4389 |
+| 50 | 5885 | +148 | 3202 | 2683 | 1.351 | 5856 |
+| 25 | 7780 | −9 | 3783 | 3997 | 1.186 | 7761 |
+
+* The live increments are +1452 and +1895. The half-CFL increments
+  are +1424 and +1738. Neither contracts. The diagnostic ratio
+  log₂(|D₁₀₀ − D₅₀| / |D₅₀ − D₂₅|) gives −0.38 and −0.29.
+  A positive-order leading-error extrapolation has no support here
+  ([NASA grid convergence tutorial](https://www.grc.nasa.gov/www/wind/valid/tutorial/spatconv.html)).
+  The ±1 km/s rounding uncertainty of a difference between two rounded
+  entries is small compared with the final grid change. Interval spread
+  measures changing speed along the path. Neither spread nor timestep
+  sensitivity is a confidence interval for a terminal velocity.
+* Of those live increments, +865 and +581 persist in coast. The increments
+  of the live-minus-coast difference are +587 and +1314 (up to 2 km/s
+  from rounding). The finest change depends strongly on the response to
+  burning **after** 4R. Launch histories already differ across grids and
+  shutoff changes the subsequent flow. This subtraction cannot apportion
+  a causal fraction to the nuclear rates or to any particular guard.
+* The projected speed divides the measured relative speed by
+  1 + Δr/(2b), converting both motion and upstream drift to basal arc.
+  This small metric correction cannot remove the trend. The sampled
+  fuel state still changes with row height. The final depletion lag
+  falls from about 228 to 92 km, or 4.54 to 3.67 local arc cells.
+  The pressure wave gets closer to consumed fuel while the measured
+  reaction layer remains sensitive to the grid.
+* At 100 km removing the shock veto changes the speed by +49%, halving
+  H by +37% and halving g by +1.1%. Halving H also places the top
+  boundary at the heated patch and truncates the column. At 50 km
+  reducing the seed to 0.4 GK changes the speed by −3.5%, whereas the
+  project cap reduces it by 57%. The unmodified primary anchor at
+  25 km has no fourth passage. Its small heat at 8R excludes treating
+  that pressure signal as the strong reference front. These one-grid
+  sensitivities cannot be used as fine-grid corrections.
+
+The final pure-He band has depleted fractions of 0.253 and 0.527 on
+the 50 and 25 km grids. Its heat per gram of material increases by
+a factor of 2.111 while depletion increases by a factor of 2.083.
+The ratio q/(1 − X(He)) changes by just 1.36%, from 1.490 to 1.510
+× 10¹⁸ erg per gram of missing helium. These are ratios of advected
+band means. The [planar 48-cell/R result](detonation_convergence.md)
+has a similar ratio despite a different launch and geometry. Neither
+ratio locates the heat source or determines a speed.
+
+For C/O at A = 3 the 50 to 25 m increment is +2657 km/s (+45%).
+The half-CFL change at 25 m is +40 km/s. At 12.5 m there is **no**
+third speed. Dividing fixed-station separation by the difference in
+depletion times would mix infall, advection and burning. Neither the
+hot central cell nor a late pressure peak recovers the missing coast
+experiment. See [Seitenzahl et al. §3.2](https://arxiv.org/pdf/0901.3677#page=13)
+and [Shen & Bildsten §4](https://arxiv.org/pdf/1305.6925#page=6) for the
+importance of continued coupling to the shock beyond the initial transient.
+
 ### Focusing
 
 At n = 4 the pulse reached 2 P₀ at 0.414 ms. The central pressure peaked
@@ -377,4 +548,308 @@ for n in 2 8; do
 done
 "$b/Release/shell" co 8 1e4 1e7 1e8 3 0.15 1 uniform inert mask
 "$b/Release/shell" co 4 1e4 1e7 1e8 3 0.075 1 uniform live mask
+```
+
+## Matched source and resolution tests
+
+We repeated the standalone experiments on Sagan with GCC 15, aprox13 and Release
+`-O3 -DNDEBUG -fno-fast-math -ffp-contract=off`. AMReX 015c14b6 and
+Microphysics 99b9b47c match the pinned trees. The reference runs used
+23437da3 plus the fixture changes, including shared physical constants.
+The interruption and sensitivity runs used 933932da plus those
+changes and the interruption option. The reference binary had SHA-256
+`3026ac879ee3862a13c9f2a3447213d42cbb7baec3416d25ef5d3386867cb6b5`.
+Each `inputs.json` records its executable digest. Debug with ASan and UBSan
+and the same floating-point flags exercised `Shell.Controls`.
+
+Across 31 triplets (93 runs), the largest normalized budget residual
+was 1.51 × 10⁻¹³. Reconstructing relative distances from the passage
+logs reproduced every available transit within 10⁻⁷ relative error.
+One additional C/O run interrupted the source after tracking failed.
+The only separated candidate was the unmasked 25 m C/O case.
+
+Run `--levels 2 4 8 --matched reference` for both fuels.
+Each case has its own coast and inert runs. A dash denotes no
+valid transit. All speeds refer to the upstream gas in km/s. N is the
+number of cells per R and each interval runs from one probe to the
+next at 4, 6, 8 and 10R. The intervals are correlated samples of the
+same wave. No independent replicate or statistical error is implied.
+
+At 100 km the last helium band has substantial advected heat
+(4.48 × 10¹⁶ erg/g) even though all 24 eligible basal cell updates
+are shock-masked and their network heat and helium loss are zero.
+This combination is possible because the band includes previously
+heated material. It cannot establish an attached reaction zone.
+At 50 m the C/O live and shutoff speeds differ by less than
+0.03 km/s. Local carbon loss vanishes in the last two intervals.
+Compression alone accounts for a signal of this speed.
+
+### Where the energy is released
+
+The table reports accepted source increments summed over the new part
+of each passage, requiring a seed tracer below 1%.
+Each entry is fuel mass removed / nuclear energy delivered, in g and erg
+per axial cm for the shell or per steradian for the core. The triplets
+below are from `--matched reference`. The launch used 2 GK for He and
+A = 3 for C/O. All available passages here had zero missed steps.
+
+| Fuel | Spacing | 4→6R | 6→8R | 8→10R | Tagged updates / selected updates at 8→10R |
+|---|---:|---:|---:|---:|---:|
+| He | 100 km | 1.48e19 / 9.74e36 | 3.79e18 / 2.28e36 | 0 / 0 | 24 / 24 |
+| He | 50 km | 2.89e19 / 4.10e37 | 3.00e19 / 4.45e37 | 3.79e19 / 5.71e37 | 70 / 96 |
+| He | 25 km | 3.16e19 / 4.72e37 | 3.18e19 / 4.78e37 | 3.64e19 / 5.50e37 | 161 / 404 |
+| C | 50 m | 9.72e12 / 2.13e30 | 0 / 0 | 0 / 0 | 0 / 69 |
+| C | 25 m | 7.45e19 / 2.94e37 | 2.38e12 / 4.02e32 | 0 / 0 | 136 / 208 |
+
+For the final interval in He, normalize the local loss by
+ρ_inner Δr (x₁₀ − x₈), the original fuel per axial cm in a basal
+strip of this length. Here x includes the radial metric. This ratio
+rises from zero to 0.196 to 0.367 as the cell width falls. The raw
+50 and 25 km losses look similar because the row thickness halves.
+These are source sums divided by fixed reference masses. Fuel can
+move into or out of the row, so the ratios do not give Lagrangian
+burn fractions. The fraction of sampled updates vetoed by the mask
+is 100%, 73% and 40% in the same interval. Finer grids leave more
+of the reaction zone outside the veto. All three waves still fail
+the existing propagation test.
+
+At 25 m the C/O wave runs 2060 km/s faster than coast and has an
+interval speed ratio of just 1.094. The 10R band contains depleted
+carbon (X = 0.339) and 1.15 × 10¹⁷ erg/g of advected heat. Even the
+instantaneous specific heating rate in the 1.5R band peaks at
+1.31 × 10²³ erg/g/s. Yet none of the 208 eligible updates in the last
+interval releases heat outside the 8R mass surface. The peak can come
+from gas already enclosed at the preceding probe or the excluded cell
+straddling that surface. Expansion can bring this material back into the
+sampling band. Continuing reactions elsewhere can accelerate a shock.
+Neither the speed excess nor the hot band shows a coupled carbon front
+in fresh fuel. This conservative selection can miss a narrow zone within
+the straddling cell. It does not prove that a physical front is impossible.
+
+### Carbon depletion without a continuous track
+
+For the 12.5 m, A = 3 run, take the first output at each station with
+X(C) < 0.25. Subtract `burnN` from 0.5 − X(C) to recover the net
+transport contribution. A negative value indicates replenishment by
+flow. Times are measured from launch, rounded to 0.1 µs. The output
+cadence is eight hydro steps, so this gives an upper bound on the first
+crossing time, with no interpolation. These numbers use the current
+build. For example the 6R velocity is now 4640 km/s.
+
+| Station | Time (µs) | X(C) | Local net loss | Transport loss | Velocity (km/s) | Rate at sample (erg/g/s) |
+|---:|---:|---:|---:|---:|---:|---:|
+| 2R | 306.9 | 0.2084 | 0.4079 | −0.1163 | −4824 | 1.51e23 |
+| 4R | 346.8 | 0.1795 | 0.1582 | 0.1623 | 2844 | 0 |
+| 6R | 369.9 | 0.0797 | 0.1939 | 0.2264 | 4640 | 2.52e23 |
+| 8R | 390.1 | 0.0886 | 0.1590 | 0.2524 | 5700 | 0 |
+| 10R | 408.9 | 0.0385 | 0.1923 | 0.2692 | 6451 | 2.47e23 |
+
+The early carbon loss at 2R is local even before central focus. At 4R
+and 8R the instantaneous rate vanishes at first sampled depletion, yet
+the accumulated network loss is positive. Transport contributes over
+half the measured depletion at every station from 4R on. The data rule
+out pure ash advection, but leave the role of compression unresolved.
+
+The live pulse peaks at 315.0 µs. Tracking ends at 2.375R and the
+run records 7254 missing steps after first detection. `unlinked4`,
+`unlinked6`, `unlinked8` and `unlinked10` report the first time in
+seconds that a converging jump at the exact probe face satisfies the
+pressure test after launch but lies more than four fine cells beyond
+the maximum tracked reach. Zero indicates no such rejection. The four
+times are 338.9, 362.8, 383.3 and 402.3 µs. A compression signal exists
+at each face. Its identity across the gap is unknown. We retain zero
+tracked passages and no speed, and do not count coast as a shutoff.
+
+### Source interruption after loss of continuity
+
+[Shen & Bildsten](https://arxiv.org/pdf/1305.6925#page=6) used shock
+and composition trajectories to distinguish decoupling from ignition.
+[Brady & Zingale](https://arxiv.org/abs/2505.07918) compared permitted
+and suppressed burning at compressive jumps. We found no published
+equivalent to interrupting this particular pulse at a jump rejected
+by a tracking rule. Here that interruption tests the importance of
+continued nuclear energy input when ordinary coast never switches.
+
+```sh
+"$b/Release/shell" co 8 1e4 1e7 1e8 3 0.15 1 uniform interrupt mask
+```
+
+Use this secondary control **only for C/O**. Turn off all reactions
+after the first unlinked jump at 4R, only if no tracked passage has
+occurred. The program fails if the event is absent, or if integrated
+heat or fuel loss changes after shutoff. It never credits this event
+as a passage or allows an interrupted run to qualify as a candidate.
+
+All 540 output lines before the interruption record match the live
+history exactly, excluding the runner's command line.
+At 338.89 µs, total heat and carbon consumption freeze at 4.8674 × 10³⁸
+erg/sr and 5.3521 × 10²⁰ g/sr. The live run ends at 2.9653 × 10⁴⁰
+erg/sr and 2.3911 × 10²² g/sr. In both runs the maximum tracked
+radius remains 2.375R. At 6, 8 and 10R, the first rejected jumps now
+occur at 367.6, 396.3 and 424.5 µs. They are 4.8, 13.0 and 22.2 µs
+later than with continued burning. Thus ongoing reactions change the
+outgoing compression substantially, but a compression reaches all
+these faces even after shutoff.
+
+At 8R, X(C) falls below 0.25 at 561.2 µs and reaches a sampled minimum
+of 0.0211 with **zero** accumulated local carbon loss. Transport alone
+can produce strong apparent depletion there. At 10R the interrupted
+run bottoms out at 0.2764. This control makes the distinction between
+advection and local consumption observable. It cannot identify a
+self-sustaining detonation across a tracking gap.
+
+### Independent arc, depth and timestep controls
+
+The additional tests used the GCC 15 Release rebuild with the
+interruption option (SHA-256
+`35f28f3b61ac99ecfe89653e3f9e26da208e06eaa5885b41e0cd2d4e4fd0ea34`).
+They keep the same passage gates. For the spatial comparison all
+three modes take **exactly 0.75 ms** steps, below the CFL bound
+checked at each update. Use the same T, ρ, gravity, H = 2R and 2 GK
+patch as the reference. The table gives live / coast speeds in km/s. None of
+the inert runs reaches the fourth probe.
+
+| Basal arc Δs | Δr = 100 km | Δr = 50 km | Δr = 25 km |
+|---:|---:|---:|---:|
+| 100 km | 4662 / — | 4795 / 2146 | untested |
+| 50 km | 6126 / 3286 | 6046 / 3176 | 6170 / 3154 |
+| 25 km | untested | 7494 / 3508 | 7796 / 3792 |
+
+The 100 km square-grid coast peaks at 9.81R and misses 10R.
+For square grids the two live increments are +1384 and +1750 km/s.
+The corresponding order estimate is −0.34. A fixed hydro timestep
+retains the strong spatial trend. At 25 km the interval spread is
+7129–8513 km/s, still outside the stationary-speed gate. The final
+interval has 169/427 eligible updates masked and positive helium loss.
+
+The dominant change is along the arc. Holding Δr = 50 km fixes
+the basal hydrostatic state and radial seed sampling. Reducing
+Δs from 100 to 50 km then adds 1250 km/s. With Δr = 25 km,
+reducing Δs from 50 to 25 km adds 1625 km/s. Both comparisons
+also hold the limiting length ℓ = Δr fixed. In the latter, the
+fraction of vetoed updates in the last eligible band falls from
+176/225 to 169/427 and the depletion lag falls from 1.15R to 0.47R.
+Coast adds 638 km/s while the live excess over coast adds 987 km/s.
+Resolution affects both the compression history and the burning.
+
+In contrast, changing only Δr from 50 to 25 km adds 125 km/s at
+Δs = 50 km and 302 km/s at Δs = 25 km. At Δs = 50 km the full
+depth sequence is nonmonotone. These contrasts depend on the order
+of refinement. Rounding contributes up to 1 km/s per difference,
+much smaller than the variation with the other grid direction.
+The pressure threshold uses the local basal cell. Its reference
+P₀ changes from 2.621 to 2.733 to 2.791 × 10²² dyn/cm² along the
+depth sequence, another reason to isolate the arc.
+
+Changing the fixed step from 1.5 to 0.75 ms at 100 and 50 km
+moves the live speeds from 4652 to 4662 (+0.22%) and from 5974 to
+6046 (+1.20%). On the 50 km grid coast falls from 3218 to 3176 km/s.
+Coast never finishes at 100 km with either fixed step. In particular,
+completion of a weak pressure transit is itself timestep sensitive.
+
+For C/O with a common 125 ns step and A = 3, **all three** 50 m
+histories stall at 9.5R after three passages. At 25 m the live and
+coast speeds are 8545 and 6405 km/s. The live central pressure peaks at
+9.37 × 10²⁵ dyn/cm², about 10% lower than with CFL 0.15, while D rises
+just 0.46%. The last 318 eligible updates still have zero carbon loss.
+The finest 12.5 m CFL run requires a step as short as 45.1 ns, so the
+125 ns series stops at 25 m. It provides no three-grid order estimate.
+
+For scale, consider just the finite sampling of arrival time. For
+continuous monotone crossings bracketed in successive hydro outputs,
+the two endpoint delays each lie between zero and one timestep. The
+measured transit duration can then be off by up to one step. Holding
+the measured relative distance fixed, an N-step duration gives at most
+D/(N−1) change in D from timing alone. The 0.75 ms square He cases
+span 341, 266 and 206 steps, giving about 14, 23 and 38 km/s. The 125 ns
+C/O transit spans 544 steps, giving 16 km/s. These conditional scales
+exclude correlated changes in position and upstream motion, tracker
+failures, finite volume error and sensitivity to burning controls.
+Physical speed uncertainty therefore remains undetermined.
+
+### Matched sensitivity checks
+
+At 100 km with aprox13, each row changes one launch or numerical
+input and repeats live, coast and inert. No inert run completes and
+no live run qualifies. “All” means positive local net loss and heating
+in each of the three intervals. “Some” means at least one interval
+lacks that evidence. It carries no speed or ash requirement.
+
+| Change | Live (km/s) | Coast (km/s) | Local source |
+|---|---:|---:|---|
+| Reference | 4433 | 2337 | Some |
+| CFL 0.3 | 4609 | 2187 | Some |
+| Mask off | 6608 | 3164 | All |
+| Cap 0.1 | — | — | No 4R passage |
+| 0.4 GK seed | 4197 | — | All |
+| 0.25 GK seed | — | — | No detection |
+| Half g | 4480 | 2137 | Some |
+| Half H | 6055 | 4601 | Some |
+| 90/5/5 | 4583 | 2140 | Some |
+
+Reducing H raises the coast speed by 2264 km/s, more than the
+1622 km/s increase when burning continues. The new top boundary
+coincides with the outer edge of the heated region. Removing the
+shock veto also accelerates coast, but by only 827 km/s against
+2175 km/s live. Unmasked burning is a sensitivity test. It gives
+the largest live speed and largest interval ratio (1.57) in this
+set. Applying the project cap leaves the compression at 2.32R.
+The 0.4 GK live signal reaches the last probe but its coast stops
+at 8.77R. At 10R in the weak run just one of 27 sampled
+updates escapes the mask and X(He) in the band is still 0.94.
+This sweep cannot bound a merger ignition threshold.
+
+At 25 m, with the same A = 3 unless indicated, the reference and
+half-CFL C/O cases both lack fresh carbon loss in the final interval.
+Opening the mask changes the result qualitatively.
+
+| Change | Live (km/s) | Coast (km/s) | Inert reach/R | Decision |
+|---|---:|---:|---:|---|
+| Reference | 8506 | 6446 | 7.75 | Fails |
+| CFL 0.075 | 8546 | 6396 | 7.50 | Fails |
+| Cap 0.1 | 6203 | — | 7.75 | Fails, coast stops at 8.75R |
+| Mask off | 10496 | 6983 | 7.75 | Separated candidate |
+| A = 1.5 | — | — | 2.00 | No 4R passage, no heat |
+
+With the mask off, the three speeds are 10097, 10670 and 10793 km/s.
+The post-4R lags are all 0.875R. The final band has X(C) = 0.106,
+X(O) = 0.250 and q = 3.885 × 10¹⁷ erg/g, versus 6.68 × 10¹² erg/g
+in coast. Net carbon loss in new mass is 4.61, 6.03 and 5.90 × 10²⁰
+g/sr. Each interval releases heat without tracking gaps. This is a
+positive finite-distance experiment with an important limitation.
+The sensor tags 212/310, 184/229 and 170/191 of the sampled updates.
+These counts measure overlap with the numerically broadened shock.
+They do not measure the fraction of energy released inside the shock.
+The positive result depends on letting reactions proceed there.
+
+On the neighboring grids with the same open mask, 50 m gives
+5849 km/s live and coast, with no local source in the final interval.
+At 12.5 m the tracker reaches only 2.25R despite a peak pressure of
+3.147 × 10²⁶ dyn/cm². The jumps at 333.3, 354.4, 372.9 and 390.3 µs
+are all unlinked. There is no fourth passage, hence no refined speed
+or independent shutoff. The isolated success at 25 m does not
+establish a converged carbon detonation. The 12.5 m failure to track
+does not establish extinction either.
+
+### Reproducing the measured subset
+
+Use the standalone Release configuration above with `g++-15`.
+Use a fresh directory for each call. For the interrupted run, use
+the [separate command](#source-interruption-after-loss-of-continuity).
+
+```sh
+s=tests/helium_shell/series.py
+exe="$b/Release/shell"
+python3 -B "$s" "$exe" "$b/medium" --kinds he co --levels 2 4 --matched reference
+python3 -B "$s" "$exe" "$b/fineHe" --kinds he --levels 8 --matched reference
+python3 -B "$s" "$exe" "$b/fineCO" --kinds co --levels 8 --matched reference
+python3 -B "$s" "$exe" "$b/space" --kinds he --levels 2 4 8 --dt 0.00075 --matched reference
+python3 -B "$s" "$exe" "$b/along" --kinds he --levels 2 8 --radial 4 --dt 0.00075 --matched reference
+python3 -B "$s" "$exe" "$b/deep" --kinds he --levels 4 --radial 8 --dt 0.00075 --matched reference
+python3 -B "$s" "$exe" "$b/shallow" --kinds he --levels 4 --radial 2 --dt 0.00075 --matched reference
+python3 -B "$s" "$exe" "$b/heTime" --kinds he --levels 2 4 --dt 0.0015 --matched reference
+python3 -B "$s" "$exe" "$b/coTime" --kinds co --levels 2 4 --dt 1.25e-7 --matched reference
+python3 -B "$s" "$exe" "$b/hePerturb" --kinds he --levels 2 --matched half_dt unmasked cap weak cold half_g thin mix
+python3 -B "$s" "$exe" "$b/coPerturb" --kinds co --levels 4 --matched half_dt cap unmasked weak
+python3 -B "$s" "$exe" "$b/coMask" --kinds co --levels 2 8 --matched unmasked
 ```

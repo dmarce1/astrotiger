@@ -26,5 +26,28 @@ if(BUILD_TESTING)
     "steps=[1-9][0-9]* time=1 .*dMb=0 .*dJ=0 .*drho=0 .*divB=0 .*dE=0 Emag0=0 dEmag=0 ")
   set_tests_properties(RotatingGRMHD.BalanceSeed RotatingGRMHD.BalanceAligned PROPERTIES
     PASS_REGULAR_EXPRESSION "steps=[1-9][0-9]* time=1 .*Emag0=[1-9][^ ]* dEmag=-?[1-9]")
+  set(star_control --balance-star --cells=4 --time=1)
+  add_test(NAME RotatingGRMHD.Stationary COMMAND rotating_grmhd ${star_control})
+  add_test(NAME RotatingGRMHD.StationaryBSk24 COMMAND rotating_grmhd ${star_control} --bsk24)
+  add_test(NAME RotatingGRMHD.PressurePulse COMMAND rotating_grmhd ${star_control} --pulse=0.001)
+  unset(star_control)
+  set_tests_properties(RotatingGRMHD.Stationary RotatingGRMHD.StationaryBSk24 PROPERTIES
+    PASS_REGULAR_EXPRESSION
+      "steps=[1-9][0-9]* time=1 .*dMb=0 floorMass=0 .*dJ=0 .*drho=0 .*dE=0 Emag0=[1-9][^ ]* dEmag=0 floorTau=0 "
+    FAIL_REGULAR_EXPRESSION "failed|=-?(nan|inf)")
+  set_tests_properties(RotatingGRMHD.PressurePulse PROPERTIES
+    PASS_REGULAR_EXPRESSION "steps=[1-9][0-9]* time=1 .*drho=-?[1-9][^ ]* .*dEmag=-?[1-9]"
+    FAIL_REGULAR_EXPRESSION "failed|=-?(nan|inf)")
+
+  add_test(NAME RotatingGRMHD.FixedExterior COMMAND rotating_grmhd
+    --cells=4 --time=5 --balance-star --fixed-exterior --pulse=.001)
+  set_tests_properties(RotatingGRMHD.FixedExterior PROPERTIES
+    PASS_REGULAR_EXPRESSION "time=5 .*drho=-?[1-9].*dEmag=-?[1-9].*exteriorMass=0 .*rejected=0"
+    FAIL_REGULAR_EXPRESSION "failed|=-?(nan|inf)")
+  add_test(NAME RotatingGRMHD.InvalidExterior COMMAND rotating_grmhd --fixed-exterior)
+  add_test(NAME RotatingGRMHD.InvalidSeed COMMAND rotating_grmhd --balance-star --seed)
+  add_test(NAME RotatingGRMHD.InvalidBSkPulse COMMAND rotating_grmhd --bsk24 --pulse=-.001)
+  set_tests_properties(RotatingGRMHD.InvalidExterior RotatingGRMHD.InvalidSeed
+    RotatingGRMHD.InvalidBSkPulse PROPERTIES WILL_FAIL TRUE)
 endif()
 unset(star_root)

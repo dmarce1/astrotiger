@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <string_view>
 
+#include "balance.hpp"
 #include "stellar_magnetosphere.hpp"
 
 namespace {
@@ -28,15 +29,17 @@ int main(int argc, char **argv) try {
     using namespace stellar;
     if (argc < 3 || argc > 13) {
         throw std::invalid_argument(
-            "stellar_magnetosphere wind|dipole|tilted|magnetic prescribed|live"
+            "stellar_magnetosphere wind|dipole|tilted|magnetic prescribed|live|live_inertia"
             " [end shells nr ntheta nphi cfl_fraction outer omega floor polar_ratio]");
     }
     std::string_view const problem = argv[1], mode = argv[2];
     Setup s;
     if (mode == "prescribed") {
         s.mode = Mode::prescribed;
+    } else if (mode == "live_inertia") {
+        s.surfaceInertia = true;
     } else if (mode != "live") {
-        throw std::invalid_argument("Expected live or prescribed");
+        throw std::invalid_argument("Expected prescribed, live or live_inertia");
     }
     bool const magnetic = problem == "magnetic";
     double const end = argc > 3 ? number<double>(argv[3]) : (magnetic ? 0.5 : 0.1);
@@ -66,10 +69,11 @@ int main(int argc, char **argv) try {
     }();
     auto const before = system.diagnostics();
     Budget b;
+    Balance balance;
     int steps = 0;
     auto const &shell = system.exterior();
     while (shell.time() < end) {
-        b += system.step<true>(std::min(end - shell.time(), fraction * system.maxStep()));
+        b += system.auditStep(std::min(end - shell.time(), fraction * system.maxStep()), balance);
         ++steps;
     }
     auto const d = system.diagnostics();
@@ -93,6 +97,19 @@ int main(int argc, char **argv) try {
         b.removed.energy, d.initialFloor.energy);
     row('J', d.change.angular, dj, b.surface.angular, source.angular, b.escaped.angular,
         b.removed.angular, d.initialFloor.angular);
+    auto account = [&](char name, double Exchange::*q, double change) {
+        double const raw = change + b.escaped.*q + b.removed.*q - source.*q;
+        double const numerical = change + b.outgoing.*q + b.removed.*q - source.*q;
+        double const defect = raw + b.reaction.*q - balance.conductor.*q - balance.penalty.*q
+            - balance.poles.*q - balance.time.*q;
+        std::cout << "balance " << name << " conductor=" << balance.conductor.*q
+                  << " reaction=" << b.reaction.*q << " traction=" << b.surface.*q - b.reaction.*q
+                  << " outgoing=" << b.outgoing.*q << " numerical_residual=" << numerical
+                  << " penalty=" << balance.penalty.*q << " poles=" << balance.poles.*q
+                  << " time_defect=" << balance.time.*q << " unexplained=" << defect << '\n';
+    };
+    account('K', &Exchange::energy, de);
+    account('J', &Exchange::angular, dj);
     std::cout << "thermal_excess=" << d.thermalExcess - before.thermalExcess
               << " winding=" << d.windingEnergy << " parallel=" << b.local.parallel
               << " dominance=" << b.local.dominance << " null_field=" << b.local.nullField

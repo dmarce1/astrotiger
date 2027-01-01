@@ -3,6 +3,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
@@ -17,7 +18,7 @@
 
 namespace shell {
 
-enum class Burn { live, inert, coast };
+enum class Burn { live, inert, coast, interrupt };
 enum class Mesh { uniform, adaptive, early, edge4, edge8 };
 
 struct Controls {
@@ -27,6 +28,8 @@ struct Controls {
     double amplitude = 2.e9; // shell seed temperature or core density ratio
     double base = 5.e8, height = 4.e7, gravity = 5.e8, helium = 1;
     double cfl = 0.6, cap = 1;
+    int radial = 0; // target rows per R, zero follows n
+    double fixedStep = 0; // seconds, zero follows CFL
     Mesh mesh = Mesh::uniform;
     Burn burn = Burn::live;
     bool mask = true;
@@ -36,6 +39,11 @@ struct Controls {
               rho >= 1.e4 && rho <= 1.e8 && temperature >= 1.e7 && temperature <= 2.e8 &&
               cfl >= 0.01 && cfl <= 0.8 && cap > 0 && cap <= 1))
             throw std::invalid_argument("Invalid scale, density, temperature, even n, CFL or cap");
+        if (!(fixedStep >= 0 && std::isfinite(fixedStep)) ||
+            (radial && (core || radial < 2 || radial > 64 || radial % 2)))
+            throw std::invalid_argument("Invalid fixed step or shell radial resolution");
+        if (!core && burn == Burn::interrupt)
+            throw std::invalid_argument("Interrupted compression requires a core");
         if (core) {
             if (!(amplitude >= 1 && amplitude <= 4))
                 throw std::invalid_argument("Invalid compression");
@@ -68,16 +76,18 @@ struct Layer {
 struct Column {
     int index, width;
     double lo, hi, volume; // cm; volume per steradian for core, arc length otherwise
+    double consumed = 0; // signed network loss of basal He or core C this step, g/cm or g/sr
     double center() const { return 0.5 * (lo + hi); }
 };
 
 struct Budget {
-    double mass = 0, energy = 0, seed = 0, heat = 0;
-    void add(double dm, Cell const &a, double phi) {
+    double mass = 0, energy = 0, seed = 0, heat = 0, fuel = 0;
+    void add(double dm, Cell const &a, double phi, std::size_t species) {
         mass += dm;
         energy += dm * (a.u[3] / a.rho() + phi);
         seed += dm * a.seed;
         heat += dm * a.heat;
+        fuel += dm * a.x[species];
     }
 };
 
@@ -206,7 +216,7 @@ class Flow {
         Budget out = lost;
         for (int i = 0; i < size(); ++i)
             for (int j = 0; j < rows; ++j)
-                out.add(volume(i, j) * at(i, j).rho(), at(i, j), layers[j].phi);
+                out.add(volume(i, j) * at(i, j).rho(), at(i, j), layers[j].phi, fuelIndex);
         return out;
     }
 
@@ -242,7 +252,7 @@ class Flow {
             f[1 - d] = f[2] = f[3] = 0;
         } else if (side > 0) {
             f = a.u.flux(d, ga);
-            lost.add(dt * area * f[2], a, phi);
+            lost.add(dt * area * f[2], a, phi, fuelIndex);
             lost.energy += dt * area * a.v(d) * ga.pressure;
         } else {
             f = solveRiemannProblem(a.u, b.u, d, ga, gb);
@@ -274,6 +284,7 @@ class Flow {
     void transport(double dt) {
         work.assign(cells.size(), Cell{});
         for (int i = 0; i < size(); ++i) {
+            grid[i].consumed = 0;
             auto const &c = grid[i];
             for (int j = 0; j < rows; ++j) {
                 if (!i && !p.core)
@@ -358,7 +369,22 @@ class Flow {
                     ++limited;
                     minClock = std::min(minClock, result.elapsed / dt);
                 }
-                source += volume(i, j) * a.rho() * result.heat;
+                // burn() saves the post-transport, pre-solve composition in scratch.
+                // Count the accepted source only, including any net fuel production.
+                double const dm = volume(i, j) * a.rho();
+                double const delta = scratch[fuelIndex] - a.x[fuelIndex];
+                double const used = dm * delta;
+                consumed += used;
+                if (!j) {
+                    grid[i].consumed = used;
+                    // The stations are aligned faces even on the parent grid.
+                    // Capture source changes between output samples and during
+                    // loss of tracking. This is a fixed-position sum, not a tracer.
+                    int const face = grid[i].index;
+                    if (face >= 2 * p.n && face <= 10 * p.n && face % (2 * p.n) == 0)
+                        stationLoss[face / (2 * p.n) - 1] += delta;
+                }
+                source += dm * result.heat;
                 a.heat += result.heat;
                 a.rate = result.heat / dt;
                 a.u[3] += a.rho() * result.heat;
@@ -370,14 +396,18 @@ class Flow {
 
 public:
     Controls const p;
+    std::size_t const fuelIndex;
     double const dx;
     int const rows;
     double const dr;
-    double time = 0, sound = 0, columnMass = 0, source = 0, minClock = 1;
+    std::array<double, 5> stationLoss{}; // cumulative net source decrement in X at 2,4,...,10R
+    double time = 0, sound = 0, columnMass = 0, source = 0, consumed = 0, minClock = 1;
     int refined, steps = 0, splits = 0, limited = 0, vetoes = 0;
 
-    explicit Flow(Controls input) : p((input.validate(), input)), dx(p.scale / p.n),
-        rows(p.core ? 1 : int(std::round(p.height / dx))), dr(p.core ? 0 : p.height / rows),
+    explicit Flow(Controls input) : p((input.validate(), input)),
+        fuelIndex(p.core ? detonation::isotope(6, 12) : detonation::isotope(2, 4)), dx(p.scale / p.n),
+        rows(p.core ? 1 : int(std::round(p.height / (p.radial ? p.scale / p.radial : dx)))),
+        dr(p.core ? 0 : p.height / rows),
         refined(p.core ? 20 * p.n : p.n) {
         initialize();
     }
@@ -393,9 +423,10 @@ public:
         return std::max({std::abs(t.mass - initial.mass) / initial.mass,
             std::abs(t.energy - initial.energy - source) / initial.energy,
             std::abs(t.seed - initial.seed) / initial.seed,
+            std::abs(t.fuel + consumed - initial.fuel) / initial.fuel,
             std::abs(t.heat - source) / initial.energy});
     }
-    void step(bool allow = true) {
+    double step(bool allow = true) {
         if (p.mesh == Mesh::adaptive || p.mesh == Mesh::early)
             refine();
         double rate = 0;
@@ -409,13 +440,17 @@ public:
                     (1 / dr + 0.5 / layers[j].r);
                 rate = std::max(rate, longitudinal + transverse);
             }
-        double const dt = p.cfl / rate;
+        double const stable = p.cfl / rate;
+        if (p.fixedStep > stable)
+            throw std::domain_error("Fixed timestep exceeds CFL bound");
+        double const dt = p.fixedStep ? p.fixedStep : stable;
         if (!(time + dt > time) || ++steps > 100000)
             throw std::runtime_error("Stalled hydro step");
         transport(dt);
         if (p.burn != Burn::inert && allow)
             react(dt);
         time += dt;
+        return dt;
     }
 };
 

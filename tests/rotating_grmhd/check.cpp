@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include "rotating_grmhd_data.hpp"
+#include "rotating_grmhd_surface.hpp"
 
 namespace {
 
@@ -19,6 +20,134 @@ constexpr double spin = .01509, current = .08;
 
 double volume(MagneticSample const &s) {
     return std::exp(-3 * s.geometry[fo_ccz4::logPhi]);
+}
+
+// Two tangential discontinuities, including the periodic seam. Constant
+// pressure and |B|, v = B_normal = 0 are a weak stationary solution.
+TEST(RotatingGRMHD, CurrentSheets) {
+    auto const geometry = fo_ccz4::minkowski();
+    struct Sheets {
+        std::array<grmhd::Conserved, 2> u;
+        auto const &trace(std::size_t cell, int) const {
+            return u[cell];
+        }
+    } sheets;
+    for (int i = 0; i < 2; ++i) {
+        sheets.u[i] = grmhd::fromPrimitive(geometry,
+            {1., {}, .1, {0., i == 0 ? .125 : -.125, 0.}, 0.}, poly);
+    }
+    for (bool const fixed : {true, false}) {
+        grmhd::Parameters const p{.gamma = poly.gamma, .fixedMetric = fixed};
+        grmhd::Dg<1, 2> grid(2, p, {.length = 1, .periodic = true});
+        int node = 0;
+        auto init = [&] {
+            node = 0;
+            grid.initialize([&](auto const &) {
+                return grmhd::State{geometry, sheets.trace(node++ / 2, 0)};
+            });
+        };
+        init();
+        double const dt = grid.stableStep(.1);
+        if (!fixed) {
+            EXPECT_THROW(grid.stepBalanced(dt, sheets), std::invalid_argument);
+            continue;
+        }
+        grid.stepBalanced(dt, sheets);
+        node = 0;
+        grid.forEachNode([&](auto const &, grmhd::State const &u, double) {
+            EXPECT_EQ(u.fluid, sheets.trace(node / 2, 0));
+            ++node;
+        });
+        EXPECT_EQ(node, 4);
+        // The same field jump must dissipate under the unbalanced HLL flux.
+        grid.step(dt);
+        grid.forEachNode([&](auto const &, grmhd::State const &u, double) {
+            EXPECT_LT(std::abs(u.fluid[grmhd::magnetic + 1]), .125);
+        });
+        init();
+        grid.stepBalanced(dt, sheets, [](auto, int, int, auto const &, auto &rate) {
+            rate.fluid[grmhd::tau] += .01;
+        });
+        grid.forEachNode([&](auto const &, grmhd::State const &u, double) {
+            EXPECT_NEAR(u.fluid[grmhd::tau] - sheets.u[0][grmhd::tau], .01 * dt, 1e-15);
+        });
+    }
+}
+
+TEST(RotatingGRMHD, MixedSurface) {
+    grmhd::Parameters const p{.gamma = 2, .fixedMetric = true,
+        .atmosphere = {1.e-6, 1.e-9, 1.01, 1}};
+    std::array<grmhd::State, 8> element;
+    for (int i = 0; i < 8; ++i) {
+        auto &v = element[i];
+        v.geometry = fo_ccz4::minkowski();
+        v.geometry[fo_ccz4::logPhi] = -.02 * i;
+        v.fluid = grmhd::fromPrimitive(v.geometry,
+            {.01, {0, .1, 0}, .001, {.0002, 0, .0001}, .0003}, poly);
+    }
+    auto const before = element;
+    tov::SurfaceExchange exchange;
+    // Upper x nodes are exterior, lower x nodes have unequal masses.
+    ASSERT_TRUE(tov::surface_detail::redistribute(element, 240, p, 2, 1, exchange));
+    grmhd::Conserved delta{};
+    double torque = 0;
+    for (int i = 0; i < 8; ++i) {
+        auto const &v = element[i];
+        auto const &old = before[i].fluid;
+        EXPECT_TRUE(valencia::admissible(v.geometry, v.fluid, poly));
+        for (int k = 0; k < grmhd::magnetic; ++k) {
+            delta[k] += v.fluid[k] - old[k];
+        }
+        for (int k = grmhd::magnetic; k <= grmhd::cleaning; ++k) {
+            EXPECT_EQ(v.fluid[k], old[k]);
+        }
+        torque += 2 * ((i / 4) * (v.fluid[1] - old[1]) - (i / 2 % 2) * (v.fluid[0] - old[0]));
+        if (i >= 4) {
+            EXPECT_EQ(v.fluid[1], 0);
+        } else {
+            EXPECT_GT(v.fluid[grmhd::mass], old[grmhd::mass]);
+        }
+    }
+    for (double const v : delta) EXPECT_NEAR(v, 0., 1.e-16);
+    EXPECT_LT(torque, 0.);
+    EXPECT_NEAR(exchange.transferJ, torque, 1.e-16);
+
+    // The last recipient would have insufficient energy. Reject the
+    // entire transaction and leave both conserved states and budget alone.
+    element[7].fluid[grmhd::tau] = -1.;
+    auto const bad = element;
+    double const saved = exchange.transferJ;
+    EXPECT_FALSE(tov::surface_detail::redistribute(element, 240, p, 2, 1, exchange));
+    for (int i = 0; i < 8; ++i) EXPECT_EQ(element[i].fluid, bad[i].fluid);
+    EXPECT_EQ(exchange.transferJ, saved);
+}
+
+TEST(RotatingGRMHD, PrescribedExteriorBudget) {
+    tov::SurfaceExchange exchange;
+    grmhd::Parameters const p{.gamma = 2, .fixedMetric = true,
+        .atmosphere = {1.e-6, 1.e-9, 1.01, 1}};
+    tov::StellarSystem::Parameters settings{p, &exchange};
+    using Grid = fo_ccz4::Dg<3, 2, tov::StellarSystem>;
+    Grid grid(1, settings, {.length = 2., .periodic = false});
+    grmhd::State initial{fo_ccz4::minkowski(), {}};
+    initial.fluid[grmhd::magnetic] = 1.e-4;
+    ASSERT_TRUE(valencia::applyAtmosphere(initial.geometry, initial.fluid, poly, p.atmosphere));
+    auto reference = [&](auto const &) { return initial; };
+    grid.initialize(reference);
+    double const dt = grid.stableStep(.1);
+    grid.stepBalanced(dt, reference, [](auto, int, int, auto const &, auto &rate) {
+        rate.fluid[grmhd::mass] += 1.e-6;
+        rate.fluid[grmhd::tau] += 1.e-7;
+    });
+    grid.forEachNode([&](auto const &, grmhd::State const &u, double) {
+        EXPECT_EQ(u.fluid, initial.fluid);
+    });
+    EXPECT_NEAR(exchange.exteriorMass, -8.e-6 * dt, 1.e-19);
+    EXPECT_NEAR(exchange.exteriorTau, -8.e-7 * dt, 1.e-19);
+    EXPECT_EQ(grid.statistics().massChange, 0.);
+    EXPECT_EQ(exchange.rejected, 0u);
+    settings.fixedMetric = false;
+    EXPECT_THROW(settings.validate(), std::invalid_argument);
 }
 
 TEST(RotatingGRMHD, Seed) {
