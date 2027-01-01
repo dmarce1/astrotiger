@@ -1,7 +1,7 @@
 """Bounded-memory tracer and restart checks for Phase A."""
 
 from itertools import product
-from math import isclose
+from math import isclose, isfinite
 
 import numpy as np
 
@@ -125,21 +125,41 @@ def checkpoint(directory, report):
     import h5py
     with h5py.File(directory / 'restart.h5', 'r') as f:
         a = f.attrs
-        length = float(a['dwd_length_cm'])
-        for key, name in (('dwd_binary_bytes', 'binary.csv'), ('dwd_tracer_bytes', 'tracers.bin')):
-            if a[key] != (directory / name).stat().st_size:
+
+        def scalar(key):
+            value = a.get('dwd_' + key)
+            if not isinstance(value, np.float64) or not isfinite(value):
+                raise ValueError(f'Invalid or missing dwd_{key} scalar')
+            return float(value)
+
+        # Audit the markers the writer emits, including absence in older formats.
+        version = scalar('Double_Det_version')
+        if (version not in (1, 2, 3) or ('dwd_burning' in a) != (version != 1)
+                or ('dwd_rotation_limiter' in a) != (version == 3)
+                or (version == 3 and scalar('rotation_limiter') != 1)):
+            raise ValueError('Inconsistent Double_Det restart version or mode')
+        burning = 1 if version == 1 else scalar('burning')
+        drive, cutoff = scalar('drive_cm_s'), scalar('l1_cutoff')
+        if (burning not in (0, 1) or burning != report['burning']
+                or not -1.e7 <= drive <= 0 or drive != -1.e5 * report['drive_km_s']
+                or (version == 1 and drive != -1.e7) or cutoff != report['cutoff']):
+            raise ValueError('Restart settings differ from requested control')
+        if cutoff != 1.e4:
+            if version == 1 or drive == 0 or not 0 < cutoff < 1.e4 or scalar('regression') != 1:
+                raise ValueError('Invalid regression cutoff in restart')
+
+        length = scalar('length_cm')
+        for key, name in (('binary_bytes', 'binary.csv'), ('tracer_bytes', 'tracers.bin')):
+            if scalar(key) != (directory / name).stat().st_size:
                 raise ValueError(f'Unmatched {name} checkpoint prefix')
-        if (a['cycle'] != report['steps'] or a['time'] * (length / 1.e8) != report['time_s']
+        if (length <= 0 or a['cycle'] != report['steps'] or a['time'] * (length / 1.e8) != report['time_s']
                 or f['rho'].shape[-1] != report['cells']):
             raise ValueError('Stale grid or clock in restart')
-        if (a['dwd_driving'] != report['driving']
-                or (a['dwd_driving'] and a['dwd_switch_time'] != -1)
-                or (not a['dwd_driving'] and a['dwd_switch_time'] * (length / 1.e8) != report['switched_s'])):
+        driving, switch = scalar('driving'), scalar('switch_time')
+        if (driving not in (0, 1) or driving != report['driving']
+                or (driving and switch != -1)
+                or (not driving and switch * (length / 1.e8) != report['switched_s'])):
             raise ValueError('Different drive latch in restart')
-        if (a['dwd_drive_cm_s'] != -1.e5 * report['drive_km_s']
-                or a['dwd_l1_cutoff'] != report['cutoff']
-                or a.get('dwd_burning', 1) != report['burning']):
-            raise ValueError('Restart settings differ from requested control')
         mass = 1.e6 * length**3
         energy, angular = mass * 1.e16, mass * 1.e8 * length
         for key, expected, unit in (
@@ -152,9 +172,9 @@ def checkpoint(directory, report):
                 ('escaped_mass', report['final']['escaped_g'], mass),
                 ('escaped_energy', report['final']['escaped_erg'], energy),
                 ('escaped_J', report['final']['escaped_Jz'], angular)):
-            if not isclose(a['dwd_' + key] * unit, expected, rel_tol=2.e-15):
+            if not isclose(scalar(key) * unit, expected, rel_tol=2.e-15):
                 raise ValueError(f'Restart budget differs in {key}')
-        background = float(a['dwd_atmosphere']) * mass
+        background = scalar('atmosphere') * mass
         if (not background >= 0 or not isclose(report['initial_mass_g'] - background,
                                                 1.6 * SUN, rel_tol=1.e-8)
                 or abs((report['initial_He_g'] - background) / SUN - .02) > 1.e-8):

@@ -304,26 +304,58 @@ class Restart(unittest.TestCase):
             root = Path(directory)
             for name in ('binary.csv', 'tracers.bin'):
                 (root / name).touch()
+
+            def check(report, **overrides):
+                with h5py.File(root / 'restart.h5', 'w') as f:
+                    f['rho'] = np.zeros((1, report['cells']))
+                    f.attrs.update(cycle=report['steps'], time=float(report['time_s']), dwd_length_cm=1.e8,
+                                   dwd_driving=float(report['driving']), dwd_switch_time=float(report['switched_s']),
+                                   dwd_binary_bytes=0., dwd_tracer_bytes=0., dwd_l1_cutoff=report['cutoff'],
+                                   dwd_drive_cm_s=-1.e5 * report['drive_km_s'], dwd_regression=1.,
+                                   dwd_initial_mass=1.6 * SUN / 1.e30, dwd_atmosphere=0.,
+                                   dwd_initial_energy=report['initial_energy_erg'] / 1.e46,
+                                   dwd_initial_J=report['initial_Jz'] / 1.e46,
+                                   dwd_heat=0., dwd_escaped_mass=0., dwd_escaped_energy=0., dwd_escaped_J=0.,
+                                   dwd_drive_work=report['final']['drive_work_erg'] / 1.e46,
+                                   dwd_drive_dJ=report['final']['drive_dJz'] / 1.e46)
+                    f.attrs.update(overrides)
+                return checkpoint(root, report)
+
             report = audit(switched())
-            with h5py.File(root / 'restart.h5', 'w') as f:
-                f['rho'] = np.zeros((1, 12))
-                f.attrs.update(cycle=3, time=3., dwd_length_cm=1.e8, dwd_driving=0, dwd_switch_time=2.,
-                               dwd_binary_bytes=0, dwd_tracer_bytes=0, dwd_l1_cutoff=1.e4,
-                               dwd_drive_cm_s=-1.e7, dwd_initial_mass=1.6 * SUN / 1.e30,
-                               dwd_initial_energy=-1.e4, dwd_initial_J=5.e4, dwd_atmosphere=0.,
-                               dwd_heat=0., dwd_escaped_mass=0., dwd_escaped_energy=0., dwd_escaped_J=0.,
-                               dwd_drive_work=report['final']['drive_work_erg'] / 1.e46,
-                               dwd_drive_dJ=report['final']['drive_dJz'] / 1.e46)
-            self.assertEqual(checkpoint(root, report), 0.)
-            for key, value in [('dwd_drive_dJ', 0.), ('dwd_drive_cm_s', 0.), ('dwd_burning', 0),
-                               ('dwd_atmosphere', .1), ('dwd_switch_time', 3.), ('dwd_binary_bytes', 4)]:
-                with h5py.File(root / 'restart.h5', 'r+') as f:
-                    before = f.attrs.get(key, 1)
-                    f.attrs[key] = value
+            reference = dict(dwd_Double_Det_version=1.)
+            comparison = dict(dwd_Double_Det_version=2., dwd_burning=1.)
+            limited = dict(dwd_Double_Det_version=3., dwd_burning=1., dwd_rotation_limiter=1.)
+            self.assertEqual(check(report, **reference), 0.)
+            slow = audit(switched(50.), 50.)
+            lowered = audit(switched(), cutoff=9999.5)
+            for mode in (comparison, limited):
+                for control in (report, slow, lowered, audit(orbit(8), 0.), audit(list(switched())[:2])):
+                    self.assertEqual(check(control, **mode), 0.)
+                passive = {**mode, 'dwd_burning': 0.}
+                self.assertEqual(check(audit(orbit(8), 0., False), **passive), 0.)
+                with self.assertRaises(ValueError):
+                    check(report, **passive)
+
+            for key, value in [('dwd_drive_dJ', 0.), ('dwd_drive_cm_s', 0.), ('dwd_burning', 1.),
+                               ('dwd_atmosphere', .1), ('dwd_switch_time', 3.), ('dwd_binary_bytes', 4.),
+                               ('dwd_driving', np.array([0.])), ('dwd_l1_cutoff', np.float32(1.e4)),
+                               ('dwd_escaped_mass', math.nan), ('dwd_tracer_bytes', 0)]:
                 with self.subTest(field=key), self.assertRaises(ValueError):
-                    checkpoint(root, report)
-                with h5py.File(root / 'restart.h5', 'r+') as f:
-                    f.attrs[key] = before
+                    check(report, **reference, **{key: value})
+
+            for mode in ({}, dict(dwd_Double_Det_version=4.), dict(dwd_Double_Det_version=math.inf),
+                         dict(dwd_Double_Det_version=2.), dict(dwd_Double_Det_version=3., dwd_rotation_limiter=1.),
+                         dict(dwd_Double_Det_version=3., dwd_burning=1.), dict(comparison, dwd_burning=2.),
+                         dict(reference, dwd_burning=0.), dict(reference, dwd_rotation_limiter=1.),
+                         dict(comparison, dwd_rotation_limiter=0.), dict(limited, dwd_rotation_limiter=0.)):
+                with self.subTest(mode=mode), self.assertRaises(ValueError):
+                    check(report, **mode)
+            for control, mode in ((slow, reference), (lowered, reference),
+                                  (lowered, dict(comparison, dwd_regression=0.)),
+                                  (audit(orbit(8), 0., cutoff=1.), comparison)):
+                with self.subTest(drive=control['drive_km_s'], cutoff=control['cutoff'], mode=mode):
+                    with self.assertRaises(ValueError):
+                        check(control, **mode)
 
     def test_compare(self):
         import h5py
