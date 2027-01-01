@@ -244,10 +244,10 @@ class Grid {
             auto const &physics = physics_[l];
             int at = offsets_[p];
             bool valid = true;
-            forEach(box, [&](PointD<3> const &x) {
+            physics.forEachSource(box, time_, [&](State const &source) {
                 int const i = at++;
                 State u;
-                if (!physics.update(u, state_[i], trial_[i], x[0], x[1], x[2], time_, dt)) {
+                if (!physics.update(u, state_[i], trial_[i], source, dt)) {
                     valid = false;
                     return;
                 }
