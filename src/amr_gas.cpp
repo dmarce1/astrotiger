@@ -535,12 +535,16 @@ void ResidentMesh<Base>::beginGasRead(Layout const &layout, int count) {
     job.volume = dimensions == 3;
     job.pack(layout);
     key_ = amr::distributed::nextMeshToken();
+    std::exception_ptr failure;
     try {
         gas::dispatch(key_, std::move(job));
+        return;
     } catch (...) {
-        cancelGasRead();
-        throw;
+        failure = std::current_exception();
     }
+    // Owner cancellation can suspend and resume on a different HPX worker.
+    cancelGasRead();
+    std::rethrow_exception(failure);
 }
 
 template <class Base>

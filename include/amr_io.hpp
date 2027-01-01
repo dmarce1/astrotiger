@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -970,30 +971,29 @@ checkpoint::Step readCheckpoint(Hierarchy& mesh, std::string const& filename,
     std::optional<int> expectedSpecies = std::nullopt, int *regridOffset = nullptr,
     ProfileClock *profile = nullptr, UV *uv = nullptr) {
     OCTOII_APEX_SCOPE(readTime, "io.amr.read");
-    // Streams load directly into fresh owner stores. Never tear down a live
-    // session if a caller accidentally tries to restart on top of it.
+    // Never cancel an existing session if a restart targets a live owner.
     constexpr bool staged = requires { mesh.cancelGasRead(); };
     if constexpr (staged) {
         static_assert(noexcept(mesh.cancelGasRead()));
         if (mesh.size()) throw std::logic_error("Active AMR gas restart destination");
     }
-    if constexpr (!std::is_void_v<UV>) {
+    if constexpr (!std::is_void_v<UV>)
         if (uv && uv->key()) throw std::logic_error("Active AMR stellar light restart destination");
-    }
     auto *stream = gravity ? gravity->stream : nullptr;
     if (stream && stream->count()) throw std::logic_error("Active AMR particle restart destination");
+    std::exception_ptr failure;
     try {
         return detail::checkpointTransfer<false>(
             mesh, filename, {}, finalTime, gravity, expectedSpecies, regridOffset, nullptr, profile, uv);
     } catch (...) {
-        // A late particle error or final gas check invalidates both streams.
-        if constexpr (!std::is_void_v<UV>) {
-            if (uv) uv->cancelLightRead();
-        }
-        if (stream) stream->cancelRead();
-        if constexpr (staged) mesh.cancelGasRead();
-        throw;
+        failure = std::current_exception();
     }
+    // Cancelling all streams can suspend on HPX. Leave the handler first.
+    if constexpr (!std::is_void_v<UV>)
+        if (uv) uv->cancelLightRead();
+    if (stream) stream->cancelRead();
+    if constexpr (staged) mesh.cancelGasRead();
+    std::rethrow_exception(failure);
 }
 
 }    // namespace amr

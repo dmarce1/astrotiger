@@ -273,6 +273,45 @@ TEST(AmrParallel, JoinOnFailureAndReuse) {
     EXPECT_EQ(hpx::init(run, 2, argv, params), 0);
 }
 
+TEST(AmrParallel, FailedKickRestoresAndRethrowsAcrossWorkers) {
+    char name[] = "amr_failed_kick_test";
+    char mask[] = "--hpx:use-process-mask";
+    char *argv[] = {name, mask, nullptr};
+    hpx::init_params params;
+    params.cfg = {"hpx.os_threads=4", "hpx.stacks.small_size=1048576"};
+    auto const run = [](int, char **) {
+        EXPECT_EQ(amr::patchWorkers(), 4u);
+        auto const saved = getOptions().amr.parallel;
+        globalOptions.amr.parallel = true;
+        amr::Hydro mesh(32, 1, amr::LayoutMode::octree, 4);
+        mesh.initialize(initSodShockTube<double, 2>);
+        EXPECT_GT(mesh.size(), 1u);
+        auto const before = mesh.totals();
+        amr::Hydro::Kick const kick{[](size_t p, auto &u, double half) {
+            u[0][0] += half;
+            if (p == 1)
+                throw std::runtime_error("Failed half kick");
+        }, 1.};
+        // Restoration joins fresh HPX tasks and may migrate between workers.
+        constexpr double dt = 1.e-5;
+        for (int i = 0; i < 50; ++i) {
+            try {
+                mesh.advance(0., dt, amr::TimeStepping::synchronized, kick);
+                ADD_FAILURE() << "The failed kick was accepted";
+            } catch (std::runtime_error const &error) {
+                EXPECT_STREQ(error.what(), "Failed half kick");
+            }
+            EXPECT_EQ(mesh.totals(), before);
+            EXPECT_EQ(mesh.lastCellUpdates(), 0u);
+            EXPECT_EQ(mesh.lastFineSteps(), 0);
+        }
+        EXPECT_EQ(mesh.advance(0., dt), dt);
+        globalOptions.amr.parallel = saved;
+        return hpx::finalize();
+    };
+    EXPECT_EQ(hpx::init(run, 2, argv, params), 0);
+}
+
 TEST(AmrDistributed, OneHydroVoteIncludesRatesAndDeviceFallback) {
     using namespace amr::hydro_detail;
     using Retry = amr::Hydro::Grid::InvalidMean;
