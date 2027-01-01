@@ -551,8 +551,12 @@ TEST(MixedFrame, DustShellHeatWhenRadiationMomentsAlternateByOneUlp) {
     // Two atmospheric cells in the dusty shell. In code units c = 1.
     // At convergence H (M2) or Q (M3) can still alternate by one ulp.
     constexpr double ratio = 174.29794069767442;
-    constexpr double mu = 2.3479040134047948;
     constexpr double gamma = 1 + 2. / 3;
+    // Preserve the captured B(e)/e^4 in code units as physical constants evolve.
+    // As in molecularWeight(), solve for mu rather than changing the heat targets.
+    constexpr double emission = 5.122099214351385e-11;
+    auto const c = getCodeConstants();
+    double const mu = std::pow(emission / c.aR, .25) * c.kB / ((gamma - 1) * c.amu * c.c * c.c);
     auto const check = [&](auto solve, auto u, Gas gas, double rho, double kappa,
                            double dt, double tau, double specificHeat, double tolerance) {
         double const total = gas[3] + ratio * u[0];

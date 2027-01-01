@@ -7,7 +7,11 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools import physical_constants as pc
 
 
 def check(ok, detail):
@@ -24,9 +28,11 @@ def run(directory, flags, *, reject=None, distributed=False, length=1., levels=0
         launch = [*prefix, args.driver, "--hpx:threads=1"]
         if distributed:
             launch.extend(["--hpx:localities=2", "--hpx:ini=hpx.parcel.mpi.enable=1"])
+    time_unit = length * 1.e14
+    density_unit = 1.e-22
     cmd = [*launch, "--hpx:use-process-mask", "--run.problem=sod_3d", "--amr.layout=octree", "--grid.cellsPerAxis=4",
            f"--amr.levels={levels}", "--gravity.selfGravity=true", "--abel.hydro=true",
-           f"--abel.timeUnit={length * 1.e14}", "--hydro.densityUnit=1e-22", "--hydro.velocityUnit=1e6",
+           f"--abel.timeUnit={time_unit}", f"--hydro.densityUnit={density_unit}", "--hydro.velocityUnit=1e6",
            "--abel.spectrum=20:1e6", f"--run.finalTime={2.5e-7 / length}", *flags]
     if distributed:
         cmd += ["--amr.distributed=true", "--amr.parallel=true"]
@@ -42,7 +48,8 @@ def run(directory, flags, *, reject=None, distributed=False, length=1., levels=0
         return float(data[key])
     check(value("steps") > 0 and value("abel_heat") != 0, proc.stdout)
     check(value("potential_energy") < 0, proc.stdout)
-    check(math.isclose(value("gravity_constant"), 0.0667259 * length**2, rel_tol=1.e-13), proc.stdout)
+    gravity_unit = pc.GRAVITATIONAL_CONSTANT * density_unit * time_unit**2
+    check(math.isclose(value("gravity_constant"), gravity_unit, rel_tol=1.e-13), proc.stdout)
     check(abs(value("energy_balance_error")) < 2.e-10, proc.stdout)
     if distributed:
         check(value("localities") == 2 and value("remote_poisson_cells") > 0, proc.stdout)
