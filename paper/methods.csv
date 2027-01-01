@@ -811,3 +811,14 @@ Radiation,Final gray moment acceptance with pair transport,21.38,110,https://git
 Execution,Eight paired radiation and lepton workloads,21.38,110,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/benchmark/fpe_loops/sweep_pairs.tsv#L1-L101
 Execution,HPX worker exception masks and temporary parsing environment,21.38,110,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/include/hpx_worker_traps.hpp#L14-L42
 Execution,Worker trap availability control,21.38,110,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/tests/stacktrace/CMakeLists.txt#L29-L33
+White dwarfs,Exact AMR block coverage by sibling collapse,21.39,111,https://github.com/dmarce1/octoII/blob/0da474cdad02c8d17c079957913c5d63d8edc57e/tools/supernova/orbital_budget.py#L16-L34
+White dwarfs,Duplicate leaves and missing corner controls,21.39,111,https://github.com/dmarce1/octoII/blob/0da474cdad02c8d17c079957913c5d63d8edc57e/tests/check_orbital_budget.py#L92-L138
+White dwarfs,Tracer unit conversion and seed volume,21.39,111,https://github.com/dmarce1/octoII/blob/0da474cdad02c8d17c079957913c5d63d8edc57e/include/supernova_hydro.hpp#L44-L69
+White dwarfs,Finest level tracer location at the accepted endpoint,21.39,111,https://github.com/dmarce1/octoII/blob/0da474cdad02c8d17c079957913c5d63d8edc57e/include/supernova_hydro.hpp#L79-L95
+White dwarfs,Integer coarsening of the tracer location,21.39,111,https://github.com/dmarce1/octoII/blob/0da474cdad02c8d17c079957913c5d63d8edc57e/include/amr_exchange.hpp#L161-L169
+White dwarfs,Box length and factor-three interface controls,21.39,111,https://github.com/dmarce1/octoII/blob/0da474cdad02c8d17c079957913c5d63d8edc57e/tests/check_orbital_budget.py#L140-L176
+White dwarfs,Mean and linear angular momentum contributions,21.39,111,https://github.com/dmarce1/octoII/blob/0da474cdad02c8d17c079957913c5d63d8edc57e/tools/supernova/orbital_budget.py#L101-L137
+White dwarfs,Tracer agreement and face neighbor selection,21.39,111,https://github.com/dmarce1/octoII/blob/0da474cdad02c8d17c079957913c5d63d8edc57e/tools/supernova/orbital_budget.py#L177-L224
+White dwarfs,Signed density gain for composition and specific energy,21.39,111,https://github.com/dmarce1/octoII/blob/0da474cdad02c8d17c079957913c5d63d8edc57e/tools/supernova/orbital_budget.py#L140-L170
+White dwarfs,Kinetic energy of relative motion in a closed mixture,21.39,111,https://github.com/dmarce1/octoII/blob/0da474cdad02c8d17c079957913c5d63d8edc57e/tools/supernova/orbital_budget.py#L163-L174
+White dwarfs,Equal masses and a single spacing in density,21.39,111,https://github.com/dmarce1/octoII/blob/0da474cdad02c8d17c079957913c5d63d8edc57e/tests/check_orbital_budget.py#L178-L207

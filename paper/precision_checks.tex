@@ -184,3 +184,64 @@ On platforms with hardware support, both executable drivers request traps for in
 The \testcode{include/hpx_worker_traps.hpp}{HPX startup hook} calls the previous hook and sets the mask on each worker thread of each locality.
 A single initialization on a locality would leave the masks on other workers unchanged.
 Option parsing temporarily masks traps during numeric conversion and restores the calling environment before a distributed wait, since the task may resume on another worker.
+
+\subsection{Angular Momentum and Mixing in White Dwarf Binaries}\label{sec:orbitbudget}
+A change in a tracer's temperature can reflect a change in the gas occupying its cell.
+To interpret the surface heating in Section~\ref{sec:stationburn}, the
+\testcode{tools/supernova/orbital_budget.py}{orbital budget diagnostic}
+first checks the mesh and recovers the same cell as the tracer writer.
+For a positive density gain in a matched cell it compares the endpoints with a closed mixing model.
+
+\runin{Mesh coverage}
+The diagnostic collects the integer level and block coordinates of every leaf in the \code{Double_Det} checkpoint.
+Starting at the deepest occupied level, it rejects duplicate blocks and replaces each complete group of $r^3$ siblings by its parent for refinement ratio $r$.
+A parent that coincides with a stored coarse leaf signals double counting.
+The check requires complete sibling groups and a full tiling at the root.
+This test can detect a single missing cell on a grid of width 32768.
+Its fractional volume, $2^{-45}$, falls below the separate volume tolerance of $10^{-13}$.
+
+\runin{Tracer location}
+Let $L_0$ be the nominal box length and $v_*$ the velocity unit.
+The diagnostic repeats the \testcode{src/dwd_distributed.cpp}{conversion to a time unit} and back, $L=v_*(L_0/v_*)$, in binary64.
+For one box-centered coordinate $x$, let $N_\ell=N_0 r^\ell$ be the grid width and $D$ the configured maximum level.
+The \testcode{include/supernova_hydro.hpp}{tracer writer} computes an integer at level $D$ even when that level has no leaves.
+The \testcode{include/amr_exchange.hpp}{mesh lookup} then uses integer division,
+\begin{equation}\label{eq:tracerindex}
+ a=x/L+\tfrac12,\quad 0\le a<1,\qquad
+ j_D=\lfloor a N_D\rfloor,\qquad j_\ell=\left\lfloor j_D/r^{D-\ell}\right\rfloor .
+\end{equation}
+The order of operations matters at a face.
+In a \testcode{tests/check_orbital_budget.py}{synthetic test} with $L=2$, $x=2/3$, and $r=3$, the rounded product $18a$ lies just below 15.
+The index at width 6 is therefore $\lfloor14/3\rfloor=4$, whereas evaluating $6a$ directly gives 5.
+
+\runin{Angular momentum}
+For a cubic cell of width $h$ centered at $(x_c,y_c,z_c)$, let $\bar s_i$ denote the mean momentum density in physical units and $s_{i,d}$ the coefficient of the linear Legendre mode along $d$.
+The contribution about the $z$-axis through the box center is
+\begin{equation}\label{eq:cellspin}
+ J_{z,c}=h^3(x_c\bar s_y-y_c\bar s_x)+\frac{h^4}{6}(s_{y,x}-s_{x,y}) .
+\end{equation}
+The factor $1/6$ follows from $x-x_c=h\xi/2$ and $\langle\xi^2\rangle=1/3$.
+Higher modes are orthogonal to the coordinate weight.
+Let $\rho_d$ denote the corresponding density coefficient. Replacing $s_{i,d}$ by $\bar s_i\rho_d/\bar\rho$ isolates the part of the linear term due to translation at the mean gas velocity.
+The diagnostic compares the sum of the full cell contributions with the recorded total.
+
+\runin{Signed density gain}
+The diagnostic checks the final tracer density, velocity and specific internal energy against the checkpoint means.
+If the seed and final cell agree in center and volume, the code searches the retained seeds for the densest neighbor of equal width that initially shared a face.
+Given such a neighbor and a density increase $\Delta\rho=\rho_1-\rho_0>0$ from the initial state 0 to the final state 1, it infers the net change per unit mass gained for each isotope fraction $X_i$ and specific internal energy $e$,
+\begin{equation}\label{eq:netmix}
+ q_+=\frac{\rho_1 q_1-\rho_0 q_0}{\Delta\rho}
+     =q_1+\frac{\rho_0(q_1-q_0)}{\Delta\rho},\qquad q\in\{X_i,e\}.
+\end{equation}
+When $q_1\ne q_0$, the code evaluates the first quotient as an exact rational function of the stored numbers and rounds once.
+For an isotope with $q_0=3/4$ and $q_1=q_0-2^{-52}$, taking $\rho_0=1$ and $\Delta\rho=2^{-52}$ gives $q_+=q_1-1$.
+A negative value records a net loss of that isotope despite the gain in total mass.
+
+Consider a closed mixture in which the added gas has the initial state of the selected neighbor $d$ and all relative kinetic energy becomes heat. The energy residual per unit volume is
+\begin{equation}\label{eq:mixenergy}
+ R_e=\rho_1(e_1-e_0)-\Delta\rho(e_d-e_0)
+       -\frac{\rho_0\Delta\rho}{2\rho_1}|\vect v_d-\vect v_0|^2 .
+\end{equation}
+The last term subtracts the kinetic energy lost on mixing at fixed total momentum. In the equal-mass test, mixing unit masses with specific energies 1 and 4 at relative speed 2 gives a final specific energy of 3 and $R_e=0$.
+Even a vanishing residual cannot identify the contributing face fluxes or distinguish mixing from pressure work.
+The synthetic checks exercise the diagnostic. The heating measurement in Section~\ref{sec:stationburn} retains its original revision.

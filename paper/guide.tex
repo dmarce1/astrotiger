@@ -24,7 +24,7 @@ Chemistry\newline\S\ref{sec:chemistry}, \S\ref{sec:phase}, \S\ref{sec:birthdust}
 \rowgap
 Nuclear burning\newline\S\ref{sec:chemistry}, \S\ref{sec:thermalwd} & \code{aprox13}, \code{he-burn-19am}, \code{cno_he_burn_34am}, \code{ase-iron}, and \code{net90} & One-zone or in-flow burning, 3D self-gravity, screening and neutrino losses.\\
 \rowgap
-Type Ia supernovae\newline\S\ref{sec:binarytests}, \S\ref{sec:frontdistance}, \S\ref{sec:reactiveowners}--\ref{sec:linebins}, \S\ref{sec:spectraledges}, \S\ref{sec:stationburn}, \S\ref{sec:hotinterval} & Layered binaries, orbital checks (\S\ref{sec:orbitchecks}), reactive DG, burn limits, shock masks, fronts, fuel and spin budgets & Tracers, box growth, 160-isotope replay, yields, early iron, gray light curves and cobalt lines (\S\ref{sec:earlyiron}).\\
+Type Ia supernovae\newline\S\ref{sec:binarytests}, \S\ref{sec:frontdistance}, \S\ref{sec:reactiveowners}--\ref{sec:linebins}, \S\ref{sec:spectraledges}, \S\ref{sec:stationburn}, \S\ref{sec:hotinterval} & Layered binaries, reactive DG, burn limits, shocks, fronts, fuel, orbital and mixing budgets (\S\S\ref{sec:orbitchecks}, \ref{sec:orbitbudget}) & Tracers, box growth, 160-isotope replay, yields, early iron, gray light curves and cobalt lines (\S\ref{sec:earlyiron}).\\
 \rowgap
 Dust\newline\S\ref{sec:dust}, \S\ref{sec:phase}, \S\ref{sec:birthdust} & Pressureless grains, Epstein drag, gray and grouped $\M{1}$, heating and radiation pressure & Independent meshes, sublimation, condensation, nucleation and size redistribution.\\
 \midrule
@@ -59,6 +59,6 @@ Relativistic matter\newline\S\ref{sec:valencia}, \S\ref{sec:grrad}, \S\ref{sec:g
 Execution\newline\S\ref{sec:simd}, \S\ref{sec:execution}, \S\ref{sec:execution_update}, \S\ref{sec:reactiveowners} & SIMD, HPX patch and slab ownership, batched faces, CUDA kernels and worker traps (\S\ref{sec:sweepchecks}) & Distributed restart, one locality per GPU, CPU affinity and experimental block floating point.\\
 \bottomrule
 \end{tabular*}
-\par\raggedright\tablecomments{Sections~\ref{sec:inventory}--\ref{sec:sweepchecks} cover updates through \texttt{ad87ed0e}. Sections~\ref{sec:fixedcases} and \ref{sec:compositetest} describe the distributed AMR tests.}
+\par\raggedright\tablecomments{Sections~\ref{sec:inventory}--\ref{sec:orbitbudget} cover updates through \texttt{0da474cd}. Sections~\ref{sec:fixedcases} and \ref{sec:compositetest} describe the distributed AMR tests.}
 \end{table}
 \FloatBarrier
