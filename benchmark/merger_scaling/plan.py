@@ -41,7 +41,8 @@ def recipes(spec, config, seed, binaries, destination, audit):
                     if audit:
                         env["OCTOII_MERGER_AUDIT"] = "1"
                     command = [str(exe), f"--hpx:threads={spec['threads_per_site']}",
-                               f"--hpx:localities={sites}", "--hpx:use-process-mask", "--hpx:bind=none",
+                               f"--hpx:localities={sites}", "--hpx:use-process-mask",
+                               "--hpx:bind=compact", "--hpx:print-bind",
                                f"--run.configFile={config}", f"--run.finalTime={end}", f"--dwd.steps={cap}",
                                "--dwd.restart=true", f"--dwd.recoverFrom={seed}", f"--dwd.directory={run}"]
                     meta = dict(settings, backend=backend, localities=sites, storage=storage,
