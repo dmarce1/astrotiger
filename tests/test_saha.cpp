@@ -623,7 +623,7 @@ TEST(HelmholtzSahaDeuteriumIons, MassActionAndExchange) {
             double const r = y / x;
             auto const exchange = [&](double fraction, double mass, double shift, int spin) {
                 return fraction / s.h3PlusFraction * std::pow(mass, 1.5) *
-                    std::exp(-shift * 1.43877 / t) * spin / 8;
+                    std::exp(-shift * PhysicalConstants::wavenumberToKelvin<double>() / t) * spin / 8;
             };
             double const q1 = exchange(s.h2dPlusFraction / r, b / a * (2 * a + proton) /
                 (a + b + proton), 383.6, 12);

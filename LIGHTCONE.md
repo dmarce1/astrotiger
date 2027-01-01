@@ -93,7 +93,7 @@ import numpy as np
 
 sky = None
 for path in sorted(Path("sky").glob("lc.healpix.*.*")):
-    if path.suffix == ".tmp":
+    if path.suffix in (".tmp", ".lock"):
         continue
     with path.open("rb") as f:
         nside, lo, hi = map(int, np.fromfile(f, dtype="=i4", count=3))

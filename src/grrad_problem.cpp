@@ -27,8 +27,7 @@ void runGrRad(Run const &request) {
     std::ofstream profile;
     if (request.output) {
         profile.exceptions(std::ios::badbit | std::ios::failbit);
-        profile.open(pending.path, std::ios::noreplace);
-        pending.owned = true;
+        pending.open(profile);
     }
     auto *out = request.output ? &profile : nullptr;
     if (options.amr.distributed || backend == "1") {

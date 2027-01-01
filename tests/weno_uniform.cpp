@@ -108,6 +108,55 @@ TEST_F(WenoUniform, EveryRkStageUsesOnlyCurrentMeans) {
     EXPECT_NEAR(grid.state().getDensity()[0].sum(), 1.05 * width, 1.e-13);
 }
 
+TEST_F(WenoUniform, CurvedContactPreservesMeansAndAvoidsVanishingSteps) {
+    // A 20:1 stationary contact. In some cut cells the quadratic reconstructed
+    // from positive averages has a negative Bernstein density control.
+    constexpr int n = 24, cells = n * n;
+    using Grid = HyperSubgrid<double, 2, n, 3, Rk3Stage3<double>, EulerStateHLLC>;
+    Grid grid;
+    grid.initialize([](auto const& x) {
+        double const a = x[0] - .5, b = x[1] - .5;
+        double const rho = a * a + b * b < .2 * .2 ? 20. : 1.;
+        return EulerStateHLLC<double, 2>({0., 0., rho, 1.5, Gas::entropyTracer(1.5)});
+    });
+    auto const& rho = grid.state().getDensity();
+    auto const initial = rho[0];
+    int unresolved = 0;
+    for (int i = 0; i < cells; ++i) {
+        auto const raw = weno::reconstruct<double, 2, 3>([&](auto const& p) {
+            return initial[((i / n + p[0] + n) % n) * n + (i % n + p[1] + n) % n];
+        }, 1. / n);
+        if (dgBernsteinMinimum<double, 2, 3, Degree::total>(raw) < 0.) {
+            ++unresolved;
+            for (int m = 1; m < 6; ++m)
+                EXPECT_EQ(rho[m][i], 0.);
+        }
+    }
+    ASSERT_GT(unresolved, 0);
+    grid.initializeSpecies(2);
+    double t = 0;
+    for (int step = 0; step < 32 && t < .02; ++step)
+        t += grid.advanceHydro(t, .02);
+    EXPECT_DOUBLE_EQ(t, .02);
+    for (int i = 0; i < cells; ++i) {
+        EXPECT_NEAR(rho[0][i], initial[i], 1.e-12);
+        EXPECT_NEAR(grid.state().getEnergy()[0][i], 1.5, 1.e-12);
+        EXPECT_GT(grid.state().getTau()[0][i], 0.);
+        std::array<double, 6> total{};
+        for (int s = 0; s < 2; ++s) {
+            std::array<double, 6> q{grid.species()[s * cells + i]};
+            for (int m = 1; m < 6; ++m)
+                q[m] = grid.speciesModes()[(5 * s + m - 1) * cells + i];
+            EXPECT_GE((dgBernsteinMinimum<double, 2, 3, Degree::total>(q)), -1.e-13);
+            for (int m = 0; m < 6; ++m)
+                total[m] += q[m];
+        }
+        for (int m = 0; m < 6; ++m)
+            EXPECT_NEAR(total[m], rho[m][i], 1.e-13);
+        EXPECT_GT((dgBernsteinMinimum<double, 2, 3, Degree::total>(total)), 0.);
+    }
+}
+
 TEST_F(WenoUniform, ModalRestartRebuildsFromAveragesBeforeCfl) {
     using Grid = UniformLine<Rk3Stage3<double>, 12>;
     Grid original, replay, reference;

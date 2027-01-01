@@ -492,7 +492,8 @@ TEST_F(StarFormation, PhotoheatingAndEmissionBelowGasCutoff) {
     star_formation::detail::photoheat(mesh, light, std::log(2.) / 4, 2., 1.e-100);
     EXPECT_DOUBLE_EQ(light.moments[0][0], .25);
     EXPECT_DOUBLE_EQ(light.moments[0][3], .5);
-    double const heat = (21. - 13.6) / 21.;
+    constexpr long double photon = 21.L * PhysicalConstants::electronVolt();
+    constexpr double heat = static_cast<double>(1.L - PhysicalConstants::hydrogenIonization() / photon);
     EXPECT_DOUBLE_EQ(mesh.state(0)[4][0][0], .006 + .03125 + heat);
     EXPECT_DOUBLE_EQ(mesh.state(0)[5][0][0], Mesh::State::entropyTracer(.006 + heat));
 }

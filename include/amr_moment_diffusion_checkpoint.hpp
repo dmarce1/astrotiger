@@ -147,8 +147,8 @@ public:
         output_detail::PendingOutput temp(path + ".tmp");
         std::unique_ptr<H5::H5File> file;
         console([&](auto&) {
-            file = std::make_unique<H5::H5File>(temp.path, H5F_ACC_EXCL);
-            temp.owned = true;
+            file = std::make_unique<H5::H5File>(temp.prepare(), H5F_ACC_EXCL);
+            temp.claim();
             auto const h = header(run.width(), run.focus(), run.time(), run.cycle());
             auto const& type = H5::PredType::NATIVE_DOUBLE;
             hsize_t const size = h.size();

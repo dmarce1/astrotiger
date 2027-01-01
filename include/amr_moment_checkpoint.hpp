@@ -189,8 +189,8 @@ public:
         output_detail::PendingOutput temp(path + ".tmp");
         std::unique_ptr<H5::H5File> file;
         console([&](auto&) {
-            file = std::make_unique<H5::H5File>(temp.path, H5F_ACC_EXCL);
-            temp.owned = true;
+            file = std::make_unique<H5::H5File>(temp.prepare(), H5F_ACC_EXCL);
+            temp.claim();
             auto const values = header(run.geometry_, run.cycle_, run.time_);
             bool const adaptive = run.geometry_.threshold > 0;
             bool const packed = run.baseWidth() != Run::width;

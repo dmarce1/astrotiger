@@ -13,7 +13,19 @@
 #include "amr_layout.hpp"
 #include "amr_particles.hpp"
 #include "dark_matter_detail.hpp"
+#include "physical_constants.hpp"
 #include "star_formation.hpp"
+
+namespace star_formation::hydrogen {
+
+// The photon energy specifies the model group. Both absorption models
+// deposit the excess above the same physical H I ionization energy.
+inline constexpr double photon = 21.;
+inline constexpr double threshold =
+    static_cast<double>(PhysicalConstants::hydrogenIonization() / PhysicalConstants::electronVolt());
+inline constexpr double excess = photon - threshold;
+
+}    // namespace star_formation::hydrogen
 
 namespace star_formation::detail {
 
@@ -176,12 +188,12 @@ inline double absorb(auto &fields, std::size_t i, auto &u, double fraction, doub
     return work / fields[3][0][i];
 }
 
-// Fixed effective H I opacity. Only the excess over 13.6 eV heats
+// Fixed effective H I opacity. Only the excess over threshold heats
 // the gas. Preserve the numerical background required by the closure.
 template <class Mesh>
 void photoheat(Mesh &mesh, auto &light, double column, double ratio, double floor,
     double momentumScale = 0) {
-    constexpr double excess = (21. - 13.6) / 21.;
+    constexpr double excess = hydrogen::excess / hydrogen::photon;
     for (std::size_t p = 0; p < mesh.size(); ++p) {
         if (!mesh.owns(p)) continue;
         auto &fields = mesh.state(p);

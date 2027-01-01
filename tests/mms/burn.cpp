@@ -6,6 +6,7 @@
 
 #include "burn.hpp"
 #include "nuclear.hpp"
+#include "physical_constants.hpp"
 
 namespace manufactured {
 namespace {
@@ -86,7 +87,7 @@ void checkReaction() {
     double const heat = reaction(1, 1, x, rate);
     // For a short pure-He burn, compare the heat per gram of helium consumed
     // with 7.275 MeV per C-12 nucleus, allowing secondary reactions and losses.
-    constexpr double q = 7.275 * 9.6485332e17 / 12;
+    constexpr double q = 7.275 * PhysicalConstants::molarEnergyPerMev<double>() / 12;
     if (!(rate[he] < 0 && rate[c] > 0 && heat > 0 &&
             std::abs(std::accumulate(rate.begin(), rate.end(), 0.)) <= 2.e-9 &&
             std::abs(heat / -rate[he] - q) <= 0.05 * q)) {

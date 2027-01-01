@@ -305,13 +305,13 @@ void transfer(std::optional<H5::H5File>& file, auto& mesh) {
 
 void writeCheckpoint(Mesh const& mesh, History const& history, int order, std::string const& path) {
     setup(mesh.width, order);
-    std::optional<H5::H5File> file;
     output_detail::PendingOutput pending(path + ".tmp");
+    std::optional<H5::H5File> file;
     console([&] {
         auto h = Header::capture(history);
         h.restore(3.);
-        file.emplace(pending.path, H5F_ACC_EXCL);
-        pending.owned = true;
+        file.emplace(pending.prepare(), H5F_ACC_EXCL);
+        pending.claim();
         metadata<true>(*file, mesh.width, order, h, mesh.layout);
     });
     transfer<true>(file, mesh);

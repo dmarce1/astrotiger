@@ -10,6 +10,7 @@
 #include <mathlib/physics/periodic_table.hpp>
 
 #include "nuclear.hpp"
+#include "physical_constants.hpp"
 #ifdef OCTOII_REACTIVE_HYDRO
 #include "nuclear_hydro.hpp"
 #include "options.hpp"
@@ -112,7 +113,7 @@ TEST(Nuclear, TripleAlphaHeatAndMass) {
     EXPECT_GE(std::ranges::min(x), 0);
     // 7.275 MeV per carbon nucleus. A short step keeps secondary
     // captures and neutrino losses small compared with triple alpha.
-    double const q = 7.275 * 9.6485332e17 / 12;
+    double const q = 7.275 * PhysicalConstants::molarEnergyPerMev<double>() / 12;
     EXPECT_NEAR(result.specificHeatRelease / (1 - x[indexOf(helium)]), q, 0.05 * q);
 }
 
@@ -207,7 +208,7 @@ TEST(Nuclear, NetworkSpecificReactions) {
         // Table node log10(T)=log10(rho Ye)=9, record 1051. In the short-step
         // limit the only loss is free-proton capture and its escaping neutrino.
         constexpr double rate = 6.741889602134124;
-        constexpr double loss = 4.044586484219056e19 + 0.782 * 9.6485332e17 * rate;
+        constexpr double loss = 4.044586484219056e19 + 0.782 * PhysicalConstants::molarEnergyPerMev<double>() * rate;
         auto const result = network.burn(1.e9, 1.e9, dt, x);
         EXPECT_NEAR(x[indexOf(neutron)] / dt, rate, 1.e-5 * rate);
         EXPECT_NEAR(result.electronFraction, 1 - x[indexOf(neutron)], 1.e-12);

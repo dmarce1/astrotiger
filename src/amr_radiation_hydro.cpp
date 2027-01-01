@@ -176,11 +176,13 @@ void RadiationHydro<Gas>::storeGas(Cell g, std::array<Modes, 5>& fields) {
     for (int f = 0; f < 5; ++f) {
         int const field = f < 3 ? f : f + 1;
         auto& u = fields[f];
+#ifndef NDEBUG
         for (double value : u) {
             if (!std::isfinite(value)) {
                 throw std::runtime_error("Nonfinite AMR gas source projection");
             }
         }
+#endif
         if (field >= 4) {
             if (!(u[0] > 0)) {
                 throw std::runtime_error("Nonpositive AMR gas energy or tracer");

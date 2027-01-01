@@ -84,10 +84,7 @@ void output(Hierarchy const &mesh, std::string const &base, int cycle, double ti
     auto const filename = base + "." + std::to_string(cycle) + ".silo";
     output_detail::PendingOutput pending(filename + ".tmp");
     // As for single-block Silo, reserve the path before passing it to DBCreate.
-    if (!std::ofstream(pending.path, std::ios::noreplace)) {
-        throw std::runtime_error("Cannot create temporary AMR snapshot " + pending.path);
-    }
-    pending.owned = true;
+    pending.reserve();
     std::unique_ptr<DBfile, decltype(&DBClose)> file(
         DBCreate(pending.path.c_str(), DB_CLOBBER, DB_LOCAL, "OctoII AMR", DB_HDF5), DBClose);
     std::unique_ptr<DBoptlist, decltype(&DBFreeOptlist)> options(DBMakeOptlist(4), DBFreeOptlist);
@@ -383,10 +380,10 @@ namespace detail {
         using State = typename Hierarchy::State;
         constexpr bool mhd = MagneticHierarchy<Mesh>;
         output_detail::PendingOutput pending(writing ? filename + ".tmp" : filename);
-        auto const& path = pending.path;
+        auto const& path = pending.prepare(writing);
         try {
             H5::H5File file(path, writing ? H5F_ACC_EXCL : H5F_ACC_RDONLY);
-            pending.owned = writing;
+            pending.claim(writing);
             auto const attribute = [&]<typename T>(char const* name, T value) {
                 auto const& type = checkpoint::dataType<T>();
                 if constexpr (writing) {
@@ -587,6 +584,8 @@ namespace detail {
                 require("gamma", State::kGamma);
                 require("pressure_switch", getOptions().hydro.dualEnergy.pressureSwitch);
                 require("update_switch", getOptions().hydro.dualEnergy.updateSwitch);
+                if (writing || file.attrExists("fu_shu_threshold"))
+                    require("fu_shu_threshold", getOptions().hydro.fuShuThreshold);
             }
             if (!writing && !ct && (file.nameExists("ct_background") || file.nameExists("ct_potential")))
                 throw std::runtime_error("Unexpected AMR CT data in " + path);

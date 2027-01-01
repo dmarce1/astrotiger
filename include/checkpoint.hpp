@@ -229,10 +229,10 @@ Step transfer(std::string const& filename, T h, auto& fields, std::vector<std::s
     OCTOII_APEX_IO(checkpointTime, writing, "grid");
     // Publish a checkpoint only after all datasets have closed successfully.
     output_detail::PendingOutput pending(writing ? filename + ".tmp" : filename);
-    auto const& path = pending.path;
+    auto const& path = pending.prepare(writing);
     try {
         H5::H5File file(path, writing ? H5F_ACC_EXCL : H5F_ACC_RDONLY);
-        pending.owned = writing;
+        pending.claim(writing);
         auto const attribute = [&]<typename V>(char const* name, V value) {
             auto const& type = dataType<V>();
             if constexpr (writing) {
@@ -292,6 +292,8 @@ Step transfer(std::string const& filename, T h, auto& fields, std::vector<std::s
                 require("fluid_gamma", fields.kGamma);
                 require("pressure_switch", getOptions().hydro.dualEnergy.pressureSwitch);
                 require("update_switch", getOptions().hydro.dualEnergy.updateSwitch);
+                if (writing || file.attrExists("fu_shu_threshold"))
+                    require("fu_shu_threshold", getOptions().hydro.fuShuThreshold);
             } else if (file.attrExists("fluid_gamma") || file.attrExists("pressure_switch") ||
                 file.attrExists("update_switch")) {
                 // Legacy Euler files had none of these attributes.
