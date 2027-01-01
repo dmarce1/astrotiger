@@ -7,6 +7,7 @@
 #include "mcfld/cuda_transport.hpp"
 #endif
 #include "radiation_detail.hpp"
+#include "volume_sampler.hpp"
 
 namespace mcfld {
 using namespace radiation_detail;
@@ -66,6 +67,7 @@ void Radiation::populateRegion(std::vector<Packet>& destination, Grid const&, si
         return;
     }
     checkBatch(destination);
+    cut_cell::VolumeSampler const sampler(region);
     Energy remainingEnergy = energy;
     Vec3 pairedDirection{};
     for (size_t n = 0; n < config_.packetsPerCell; ++n) {
@@ -81,7 +83,7 @@ void Radiation::populateRegion(std::vector<Packet>& destination, Grid const&, si
         for (double& sample : samples) {
             sample = uniform(packet.randomState);
         }
-        packet.position = cut_cell::sampleVolume(region, samples);
+        packet.position = sampler.draw(samples);
         Vec3 comovingDirection = isotropic(packet.randomState);
         if (!volumeSource && config_.packetsPerCell % 2 == 0) {
             // An isotropic census carries no net comoving flux. Pair directions
