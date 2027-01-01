@@ -29,6 +29,13 @@ def overlay(screen, compact):
     before("        try {\n#ifdef OCTOII_NUCLEAR_CUDA", "        source.points += points;")
     files["include/nuclear_dg.hpp"] = text
 
+    text = (ROOT / "src/gravity.cpp").read_text()
+    before('#include "gravity.hpp"', header)
+    # Preserve the exact scalar/Hermite selection in the generated TU.
+    solve = "return impl_->opts.hermiteDegree ? impl_->solveHermite(density) : impl_->solveScalar(density);"
+    replace(solve, "return merger_probe::gravity([&] { " + solve + " });")
+    files["src/gravity.cpp"] = text
+
     text = (ROOT / "src/amr_hydro.cpp").read_text()
     before('#include "amr_parallel.hpp"', header)
     if not compact:
@@ -69,7 +76,9 @@ def overlay(screen, compact):
            "            probe.advanced = merger_probe::Clock::now();")
     replace("                if (!next.empty()) field.regrid(next);",
             """                if (!next.empty()) {
+                    merger_probe::Phase const phase{"regrid"};
                     field.regrid(next);
+                    phase.finish();
                     probe.changed = true;
                     probe.regridHwm = merger_probe::highWater();
                 }""")
