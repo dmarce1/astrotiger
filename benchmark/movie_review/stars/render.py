@@ -61,7 +61,7 @@ def compression(im, run, j):
     label(d, min(1300, mark), 828, f"Original end  {ORIGINAL_MS:.4f} ms", 19, GOLD, "mm")
 
 
-def graph(im, run, j):
+def graph(im, run, j, central=False):
     d = ImageDraw.Draw(im)
     if run.case:
         y = run.center / run.peak * 100
@@ -70,8 +70,9 @@ def graph(im, run, j):
         scale = 100
         origin = 787
     else:
-        y = (run.peak/run.peak[0]-1)*100
-        title = "Peak density drift"
+        values = run.center if central else run.peak
+        y = (values/values[0]-1)*100
+        title = "Central density drift" if central else "Peak density drift"
         value = f"{y[j]:+.2f}%"
         scale = max(.1, np.ceil(np.max(abs(y))*10)/10)
         origin = 717
@@ -96,7 +97,7 @@ def graph(im, run, j):
     label(d, 1545, 828, f"{run.ms[-1]:.3f}", 21, MUTED, "rm")
 
 
-def frames(run, report, grid, indices=None, extended=False):
+def frames(run, report, grid, indices=None, extended=False, central=False):
     size, mini = 808, 290
     span = 10.8 if not run.case else run.sep/2+11.
     if grid:
@@ -157,7 +158,10 @@ def frames(run, report, grid, indices=None, extended=False):
         label(d, 1213, 471, "Peak density", 20, MUTED)
         label(d, 1213, 514, f"{run.peak[j]*UNIT:.2f} × 10¹⁴ g/cm³", 26, GOLD, bold=True)
         d.line((894, 562, 1546, 562), GRID, 2)
-        (compression if extended else graph)(im, run, j)
+        if extended:
+            compression(im, run, j)
+        else:
+            graph(im, run, j, central)
         yield im
 
 
