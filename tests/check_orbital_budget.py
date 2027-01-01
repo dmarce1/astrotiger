@@ -98,6 +98,23 @@ class Budgets(unittest.TestCase):
         self.assertEqual(mixing_budget(first, last, donor, a, (a + b) / 2, b)['remainder_erg_cm3'], .5)
         self.assertIsNone(mixing_budget(first, first, donor, a, a, b))
 
+    def test_small_density_gain(self):
+        # For rho0=1 and rho1=1+d the signed gain per gram is q1 + (q1-q0)/d.
+        d = 2.0**-52
+        first = np.zeros(9)
+        first[6], first[8] = 1., 3. * 2**52
+        last = first.copy()
+        last[6] += d
+        x = np.array([.75, .25])
+        for change in (0, 1):
+            y = x + np.array([-d, d]) * change
+            last[8] = first[8] - 2 * change
+            budget = mixing_budget(first, last, first, x, y, x)
+            with self.subTest(change=change, field='composition'):
+                self.assertEqual(budget['net_added_X'], [y[0] - change, y[1] + change])
+            with self.subTest(change=change, field='energy'):
+                self.assertEqual(budget['net_added_e_erg_g'], last[8] - change * 2**53)
+
     def test_cell_identity(self):
         rows = np.zeros((2, 4, 10))
         rows[0, :, 6] = [1.e6, 2.e6, 3.e6, 4.e6]

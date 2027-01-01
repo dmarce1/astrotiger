@@ -87,13 +87,29 @@ def mixing_budget(initial, final, donor, x0, x1, xd):
     gain = r1 - r0
     if gain <= 0:
         return None
+    # A tiny gain amplifies rounding of the two density products. Evaluate
+    # their signed difference exactly for this one endpoint, then round once.
+    from fractions import Fraction
+
+    def exact(value):
+        return Fraction(*value.as_integer_ratio())
+
+    start, end = exact(r0), exact(r1)
+    delta = end - start
+
+    def added(before, after):
+        if before == after:
+            return float(after)
+        return float((end * exact(after) - start * exact(before)) / delta)
+
     # The two parcels retain their specific internal energies. Dissipating
     # relative velocity while conserving total energy supplies the last term.
     contrast = gain * (ed - e0)
     kinetic = .5 * gain * (r0 / r1) * np.dot(vd - v0, vd - v0)
     observed = r1 * (e1 - e0)
-    return dict(net_density_gain=gain, net_added_X=((r1 * x1 - r0 * x0) / gain).tolist(),
-                donor_X=xd.tolist(), net_added_e_erg_g=(r1 * e1 - r0 * e0) / gain,
+    return dict(net_density_gain=gain,
+                net_added_X=[added(a, b) for a, b in zip(x0, x1, strict=True)],
+                donor_X=xd.tolist(), net_added_e_erg_g=added(e0, e1),
                 donor_e_erg_g=ed, observed_excess_erg_cm3=observed,
                 donor_contrast_erg_cm3=contrast, relative_kinetic_erg_cm3=kinetic,
                 remainder_erg_cm3=observed - contrast - kinetic,
