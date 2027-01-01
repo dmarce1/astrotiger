@@ -3,6 +3,8 @@
 
 template <int D, int N>
 void MHD<D, N>::stage(Workspace &work, double dt, double weight) {
+    if (mass_)
+        mass_->weight = dt * (N == 2 ? 0.5 : (weight == 2. / 3 ? 2. / 3 : 1. / 6));
 #ifdef OCTOII_CUDA
     if (deviceTerms(work, -1, -1, nullptr)) {
         faces<true>([&](Interface const &f) {
@@ -233,6 +235,11 @@ template <int D, int N>
 void MHD<D, N>::derivatives(Workspace &work, int first, int last, double dt, int stage) {
     if (work.checks)
         measureCT(work.checks->stages);
+    double const b = N == 2 ? 0.5 : (stage == 2 ? 2. / 3 : 1. / 6);
+    if (mass_) {
+        mass_->first = first;
+        mass_->weight = dt * b;
+    }
     // Provisional fine and dense parent values change the WENO stencil.
     // Refresh both donor rings before the stage, coarse before fine.
     if (weno_ && (first > first_ || last < last_)) {
@@ -258,7 +265,6 @@ void MHD<D, N>::derivatives(Workspace &work, int first, int last, double dt, int
     if (!offload) {
         patchTerms(work, first, last);
     }
-    double const b = N == 2 ? 0.5 : (stage == 2 ? 2. / 3 : 1. / 6);
     size_t index = 0;
     auto const solve = [&](Interface const &face, FacePlan *plan = nullptr) {
         if (face.half < 0) {
@@ -611,6 +617,8 @@ void MHD<D, N>::aderStep([[maybe_unused]] Workspace &work, double dt) {
         predictorA_.resize(size());
     }
     double const fineDt = dt / lastFineSteps_;
+    if (mass_)
+        mass_->weight = fineDt;
     for (int tick = 0; tick < lastFineSteps_; ++tick) {
         if (work.checks)
             measureCT(work.checks->stages);
@@ -735,7 +743,7 @@ double MHD<D, N>::advanceInterval(
     // Resident and streaming MHD kernels both encode binary subfaces.
     // An explicit audit needs the live potential before each solve. Keep
     // the ordinary resident path free of intermediate device transfers.
-    bool const gpu = !checks && !diffusivity_ && refinementRatio() == 2 && owners_.empty() &&
+    bool const gpu = !mass_ && !checks && !diffusivity_ && refinementRatio() == 2 && owners_.empty() &&
         astro_cuda::enabled(cells());
     if (gpu && !cache) {
         int const index = astro_cuda::deviceIndex();
@@ -754,7 +762,17 @@ double MHD<D, N>::advanceInterval(
     // External callers can change cell averages through state().
     if (weno_)
         checkNodes();
-    double dt = std::min(timeStep(work) * lastFineSteps_, finalTime - time);
+    double limit = timeStep(work) * lastFineSteps_;
+    if (mass_ && mass_->acceleration > 0) {
+        // A half-kick changes the signal speeds. Bound the extra CFL rate
+        // by beta * dt on the coarsest active clock, including GLM damping.
+        double const waves = ct_ ? 2 * N - 1 : D * (2 * N - 1) + State::kDamping;
+        double const beta = 0.5 * waves * (width_ * refinementPower(last_) / lastFineSteps_) *
+            mass_->acceleration;
+        double const rate = 1. / limit;
+        limit = 2. / (rate + std::hypot(rate, 2 * std::sqrt(beta)));
+    }
+    double dt = std::min(limit, finalTime - time);
 #ifdef OCTOII_CUDA
     if (work.wantStages && work.staged && time + dt > time && residentStep(work, dt))
         return dt;
@@ -791,9 +809,34 @@ double MHD<D, N>::advanceInterval(
                     local_.rollbackA[p] = savedA_[p];
             }
     }
+    if (mass_) {
+        mass_->interior.resize(size());
+        mass_->mortar.resize(plan_.interfaces.size());
+        local_.rollback.resize(size());
+        for (size_t p = 0; p < size(); ++p) {
+            mass_->interior[p].resize(interiorCount(p));
+            if (!local || ader || region(p).level == first_)
+                local_.rollback[p] = saved_[p];
+        }
+    }
     for (int attempt = 0; attempt < 12 && time + dt > time; ++attempt) {
         std::exception_ptr error;
         try {
+            if (mass_) {
+                // Preserve the unforced endpoint separately. SSP stages
+                // combine against the kicked state, retries never do.
+                std::ranges::fill(mass_->mortar, 0.);
+                forPatches(size(), [&](size_t p) {
+                    std::ranges::fill(mass_->interior[p], 0.);
+                    mass_->kick(p, u_[p], 0.5 * dt);
+                });
+                if (weno_)
+                    checkNodes();
+                if (!ct_)
+                    timeStep(work);
+                if (!ader)
+                    copyFluid(saved_, u_);
+            }
             if (checks)
                 checks->stages = checks->intermediate = checks->closing = {};
             if (ader) {
@@ -832,7 +875,7 @@ double MHD<D, N>::advanceInterval(
                         savedA_[p] = local_.rollbackA[p];
                 }
         }
-        copyFluid(u_, saved_);
+        copyFluid(u_, mass_ ? local_.rollback : saved_);
         a_ = savedA_;
         projectMagnetic();
         if (weno_)

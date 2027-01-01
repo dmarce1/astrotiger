@@ -148,18 +148,24 @@ namespace {
 template <int D, int N>
 template <bool ader>
 void MHD<D, N>::interface(Interface const &f, Register *reg, double weight,
-    bool leftActive, bool rightActive, int tick, FacePlan *plan) {
+    bool leftActive, bool rightActive, int tick, FacePlan *plan, size_t slot) {
     int const span = ader && !ct_ ? std::min(ticks(f.left.patch), ticks(f.right.patch)) : 1;
     if constexpr (ader) {
         if (span > 1 && tick % span) {
             return;
         }
     }
+    // The provisional coarse solve is refluxed away. Count only the
+    // quadrature that advanced the finer side, including a shared start.
+    double *mass = nullptr;
+    if (mass_ && (region(f.left.patch).level >= region(f.right.patch).level ? leftActive : rightActive))
+        mass = plan ? &mass_->mortar[&f - plan_.interfaces.data()] :
+                      &mass_->interior[f.left.patch][slot];
     size_t const owner = plan && plan->token ? faceOwner(*plan, f) : 0;
     if (owner) {
-        applyFlux<true>(f, receiveFlux(*plan, owner, f.axis), reg, weight, leftActive, rightActive, span);
+        applyFlux<true>(f, receiveFlux(*plan, owner, f.axis), reg, weight, leftActive, rightActive, span, mass);
     } else {
-        applyFlux<false>(f, faceFlux<ader>(f, span, tick), reg, weight, leftActive, rightActive, span);
+        applyFlux<false>(f, faceFlux<ader>(f, span, tick), reg, weight, leftActive, rightActive, span, mass);
     }
 }
 
@@ -228,7 +234,7 @@ auto MHD<D, N>::faceFlux(Interface const &f, int span, int tick) const -> Face {
 template <int D, int N>
 template <bool projected>
 void MHD<D, N>::applyFlux(Interface const &f, Face const &flux, Register *reg, double weight,
-    bool leftActive, bool rightActive, int span) {
+    bool leftActive, bool rightActive, int span, double *mass) {
     int const i = f.axis;
     int const delta = region(f.right.patch).level - region(f.left.patch).level;
     // The same mortar solve supplies both conservative lifts. The
@@ -247,6 +253,10 @@ void MHD<D, N>::applyFlux(Interface const &f, Face const &flux, Register *reg, d
                         return dgAnalyze<double, D - 1, N, lobatto>(flux[n]);
                     }
                 }();
+                if (n == 3 && mass) {
+                    int const level = region(delta > 0 ? f.right.patch : f.left.patch).level;
+                    *mass += mass_->interval(level) * (span * modal[0]);
+                }
                 if (weno_) {
                     // One face integral, scaled by the receiving cell's
                     // volume. A mortar covers 1/r^(D-1) of a coarse face.

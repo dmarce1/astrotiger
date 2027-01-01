@@ -549,6 +549,7 @@ if(BUILD_TESTING)
       PROPERTIES PROCESSORS 2 TIMEOUT 600
       SKIP_RETURN_CODE 77 RESOURCE_LOCK species_hpx)
   endif()
+  include(cmake/amr_mhd_gravity.cmake)
   include(cmake/dust_radiation.cmake)
   add_test(NAME AmrParallel.Sod COMMAND hpx_patches --hpx:threads=2 --hpx:use-process-mask
     --width=32 --levels=2 --cycles=4 --repeats=1)
