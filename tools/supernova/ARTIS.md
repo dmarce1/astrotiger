@@ -34,6 +34,12 @@ The new directory holds [the two ARTIS inputs](https://github.com/artis-mcrt/art
   it subtracts the rounded velocity cubes for this check. If the implied
   mass differs from the input by more than 10⁻⁹ in relative terms, export
   stops before writing any files. Use wider velocity bins in that case.
+  The 10⁻⁹ check covers the velocity conversion and volume calculation.
+  [ARTIS stores the starting density in single precision](https://github.com/artis-mcrt/artis/blob/v2026.11.9/grid.cc#L2076-L2083)
+  after diluting the snapshot density by the cube of the ratio of snapshot
+  age to start time. The exporter rejects any occupied shell whose density
+  would round to zero even at the snapshot age. A later start can still
+  empty a tenuous shell. Check the imported mass at the actual start time.
 * Each isotope dictionary gives grams under lowercase sn160 names. The
   exporter divides by the total represented nuclear mass. It writes
   `X_Ni56`, `X_Co56`, `X_Fe52`, `X_Cr48` and named columns for all other
