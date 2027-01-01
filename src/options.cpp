@@ -156,7 +156,7 @@ bool processOptions(int argc, char* argv[]) {
             "spatial reconstruction (modal DG, nodal cubic DG for periodic 2D Euler, or finite-volume weno)")
         ("hydro.integrator", withDefault(opts.hydro.integrator), "hydro time integrator (rk or ader)")
         ("hydro.fuShuThreshold", withDefault(opts.hydro.fuShuThreshold),
-            "modified Fu-Shu threshold for Newtonian modal DG (0 limits all cells)")
+            "modified Fu-Shu threshold for Newtonian modal DG (0 limits all cells, fld_euler defaults to 0.15)")
         ("hydro.species", withDefault(opts.hydro.species),
             "number of advected chemical species (0 disables)")
         ("hydro.composition", po::value<std::string>(),
@@ -336,9 +336,9 @@ bool processOptions(int argc, char* argv[]) {
         ("lightcone.observerTime", withDefault(opts.lightcone.observerTime), "observation time (0 for finalTime)")
         ("lightcone.interval", withDefault(opts.lightcone.interval), "additional map flush interval in steps (0 off)")
         ("checkpoint.restart", po::value(&opts.checkpoint.restart),
-            "resume hydro, MHD or dark matter from HDF5, or MCFLD from its binary checkpoint")
+            "resume hydro, MHD, FLD or dark matter from HDF5, or MCFLD from its binary checkpoint")
         ("checkpoint.interval", withDefault(opts.checkpoint.interval),
-            "checkpoint hydro, MHD, particles or MCFLD every N steps and at completion (0 disables)");
+            "checkpoint hydro, MHD, FLD, particles or MCFLD every N steps and at completion (0 disables)");
 
     po::options_description settings;
     settings.add(run).add(grid).add(amr).add(physics).add(mcfld).add(output);
@@ -588,8 +588,17 @@ bool processOptions(int argc, char* argv[]) {
     if (values.count("radiation.fldPointwiseTarget") && (!fld || opts.amr.levels <= 0 || opts.radiation.groupEdges.empty() ||
             !(opts.radiation.fldPointwiseTarget > 0 && opts.radiation.fldPointwiseTarget < 1)))
         throw std::invalid_argument("--radiation.fldPointwiseTarget requires (0,1) and adaptive multigroup FLD");
+    // For the P2 moving-radiation problem, gate the moment limiter on
+    // density or energy jumps. In smooth cells the unconditional cascade
+    // can amplify last-bit differences from owner-local preconditioning.
+    // Fu & Shu, J. Comput. Phys. (2017), Sec. 3, P2 threshold.
+    if (benchmark == "fld_euler" && values["hydro.fuShuThreshold"].defaulted())
+        opts.hydro.fuShuThreshold = .15;
     if (opts.radiation.grouped()) {
-        if (fld) {
+        if (benchmark == "fld_euler") {
+            if (!opts.radiation.groupEdges.empty())
+                throw std::invalid_argument("fld_euler requires gray radiation");
+        } else if (fld) {
             if (opts.radiation.compton != radiation::Compton::none || values.count("radiation.gasTemperature") ||
                 (values.count("radiation.redistribution") && opts.radiation.redistribution != "none")) {
                 throw std::invalid_argument(

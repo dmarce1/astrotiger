@@ -37,6 +37,8 @@ Euler::Euler(std::unique_ptr<Impl> state) : impl_(std::move(state)) {}
 Euler::~Euler() = default;
 Euler::Gas const &Euler::gas() const { return impl_->gas; }
 Euler::Gas &Euler::candidateGas() { return impl_->gas; }
+EulerMedium Euler::medium() const { return impl_->medium; }
+std::size_t Euler::ownedCells() const { return impl_->light.size(); }
 double Euler::time() const { return impl_->time; }
 std::size_t Euler::steps() const { return impl_->steps; }
 

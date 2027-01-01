@@ -10,6 +10,7 @@
     "shu_osher": ["tube"],
     "noh_wall": ["noh"],
     "noh_corner": ["corner"],
+    "fld_euler": ["fld_euler"],
     "radiation_hydro_3d": ["coupled"]
   },
   "pilots": {},

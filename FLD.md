@@ -328,10 +328,63 @@ from two localities with the same band and gas checks.
 
 ## Moving gray gas on a common leaf mesh
 
-The separate CPU library in [fld_euler.hpp](include/fld_euler.hpp) couples
-periodic 3D gamma-law DG gas to gray radiation on the unit cube. It is a
-module for a coupled stepper, built with the test targets. The stationary
-driver and its CUDA and multigroup paths are unchanged.
+Use `--run.problem=fld_euler` for periodic 3D gamma-law gas and gray FLD
+on the unit cube. The executable uses the CPU [coupled stepper](include/fld_euler.hpp)
+even when built with testing disabled. Use `--run.problem=fld` for the
+stationary gray and multigroup solvers.
+
+```sh
+export OCTOII_CUDA=0
+octoII --run.problem=fld_euler --run.mode=pulse --grid.cellsPerAxis=8 \
+  --amr.layout=octree --amr.blockSize=2 --amr.levels=1 --amr.threshold=0.14 \
+  --amr.regridInterval=2 --checkpoint.interval=1 --run.finalTime=0.16
+
+# Resume an interior step on two HPX localities using the MPI parcelport.
+mpiexec -n 2 octoII --hpx:localities=2 --hpx:threads=1 \
+  --hpx:ini=hpx.parcel.mpi.enable=1 --amr.distributed=true \
+  --run.problem=fld_euler --grid.cellsPerAxis=8 --amr.layout=octree \
+  --amr.blockSize=2 --amr.levels=1 --amr.threshold=0.14 --amr.regridInterval=2 \
+  --checkpoint.restart=fld_euler.1.chk.h5 --run.finalTime=0.20
+```
+
+* The default `pulse` starts a localized radiation excess in gas moving
+  along x at 0.03 in code units. The `tube` mode starts gas at rest with
+  a radiation pressure jump. Both use density 1 and initial internal energy
+  density 0.01. The molecular weight sets the equilibrium radiation density
+  to 0.0001 at this gas temperature. Scalar `radiation.absorption` and
+  `radiation.scattering` default to 10 and 30 per code length.
+* The moving driver defaults to `hydro.fuShuThreshold=0.15`, the quadratic
+  threshold of [Fu and Shu, Section 3](https://archive.ymsc.tsinghua.edu.cn/pacm_download/113/9050-paper-revsub.pdf#page=8).
+  OctoII uses the density and energy indicators to select cells for its
+  moment limiter. An explicit zero limits every cell. In that mode,
+  repartitioning can change the limiter decisions in smooth regions
+  because the diffusion preconditioner depends on the owner cut.
+  Keep the same limiter setting when restarting. Fresh moving runs use a
+  relative diffusion residual tolerance of `1e-14` to reduce perturbations
+  entering the next gas stage. Restarts use the saved tolerance.
+* Use third-order modal RK gas with $\gamma=5/3$, full light speed and a
+  power-of-two base width of at least four. The run excludes gravity,
+  reactions, multigroup transport and CUDA. Leave `amr.levels=0` for uniform
+  evolution. Both patch and octree layouts support subcycled or synchronous
+  gas steps. Each accepted coarse step gets one composite radiation solve.
+* The driver initially samples the profile on refined leaves. Later it
+  tags relative face jumps in density, gas total energy and gray energy,
+  including off-site and coarse/fine faces. Half the threshold retains
+  existing refinement. Owners exchange boundary values and sparse tile
+  marks. Mesh changes project gas and radiation together before output.
+  A zero regrid interval freezes the initial mesh. The regrid cadence
+  uses the absolute accepted step, including after restart.
+* A fresh run writes `fld_euler.0.h5`. Later snapshots use
+  `fld_euler.N.h5` at `output.interval` and completion. When a checkpoint
+  is due, the same data are written once as `fld_euler.N.chk.h5`.
+  A positive `checkpoint.interval` also checkpoints the final step.
+  `output.enabled=false` suppresses all writes.
+* Either HDF5 file can restart the run at a common endpoint. Repeat the
+  width, AMR controls and opacities and set a later absolute final time.
+  Restoring skips initialization and retagging. The file stores layout
+  and all gas modes plus the gray mean in `gas_gray` in patch order.
+  The owner count may change. A single cube can be split along x to
+  share a serial checkpoint across multiple localities.
 
 The model uses the leading, optically thick, nonrelativistic pressure and
 enthalpy terms of [Zhang et al. (2011), equations 13–22](https://arxiv.org/pdf/1105.2466).
@@ -390,8 +443,13 @@ $(E_*+q a_R T(h')^4)/(1+q)$ to avoid subtracting nearly equal large
 reservoirs. No mechanical or thermal source is applied to the stationary
 comparison when fixed material has zero absorption.
 
-Build the `check_fld_euler` target and run CTest with the filter
-`FldEuler`. The serial case compares stationary diffusion, a moving
+For the executable tests, build `octoII` and `compare_fld_euler`.
+`Problems.FldEuler` checks the full driver and an interior restart.
+`AmrDistributed.FldEulerCli` also compares one and two HPX localities,
+including restarts in both directions, when `OCTOII_AMR_LAUNCHER` is set.
+
+Build `check_fld_euler` as well to run the complete CTest filter
+`FldEuler`. The library test compares stationary diffusion, a moving
 thick pulse, a pressure tube and both signs of thermal exchange. It checks
 a failed interval, a vetoed remap, gas subcycling, restart and continuation.
 With `OCTOII_AMR_LAUNCHER` set, two HPX sites run the same checks and
