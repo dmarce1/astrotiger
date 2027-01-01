@@ -194,9 +194,15 @@ def dense_neighbour(history, j, h):
 def surface(f, cell, history, j):
     i, h, center = cell
     initial, final = history.rows[0, j], history.rows[-1, j]
-    rho = f['rho'][0, i]
-    v = 1.e8 * np.array([f['s_' + axis][0, i] for axis in 'xyz']) / rho
-    e = 1.e16 * f['eg'][0, i] / rho - .5 * np.dot(v, v)
+    rho = float(f['rho'][0, i])
+    momentum = np.array([f['s_' + axis][0, i] for axis in 'xyz'], dtype=float)
+    v = momentum * (1.e8 / rho)
+    # Match HelmholtzState::specificEnergy before scaling to CGS. Converting
+    # the total and kinetic energies separately can swamp the thermal residual.
+    internal = float(f['eg'][0, i])
+    for s in momentum:
+        internal -= .5 * s * (s / rho)
+    e = (internal / rho) * 1.e16
     if (not isclose(1.e6 * rho, final[6], rel_tol=1.e-12)
             or not np.allclose(v, final[3:6], rtol=1.e-12, atol=1.e-7)
             or not isclose(e, final[8], rel_tol=1.e-11)):
