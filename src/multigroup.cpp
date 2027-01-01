@@ -567,7 +567,8 @@ int MultigroupExchange<rank>::lowSpeed(std::span<Moments> state, Gas const& gas,
                 auto& p = work_[g];
                 double const upper = groups_[g].upper / temperature;
                 if (groups_[g].absorption > 0) {
-                    auto const band = bands.integrate(lower, upper);
+                    double const width = groups_[g].upper - (g ? groups_[g - 1].upper : 0.);
+                    auto const band = bands.integrate(lower, upper, width, temperature);
                     T const energy = blackbody * band.fraction;
                     T const edge = blackbody * (4 * band.fraction - band.derivative);
                     if constexpr (std::is_same_v<T, long double>) {

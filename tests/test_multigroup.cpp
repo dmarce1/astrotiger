@@ -79,6 +79,36 @@ TYPED_TEST(Multigroup, AllBandsSeeTheSameImplicitTemperature) {
     }
 }
 
+TYPED_TEST(Multigroup, IsolatedNarrowLineRecoversPrescribedTemperature) {
+    // Invert the backward-Euler balance at the desired temperature.
+    // Evaluate the narrow line independently by composite Simpson quadrature
+    // in physical frequency, preserving the actual binary64 edge spacing.
+    auto const c = this->c;
+    constexpr double bolometric = 1.e6 * heat;
+    double const t = std::pow(bolometric / c.aR, .25);
+    double const mu = t * rho * c.kB / ((gammaGas - 1) * c.amu * heat);
+    for (double width : {1.e-4, 3.e-4, 1.e-3, 3.e-3, 1.e-2}) {
+        SCOPED_TRACE(width);
+        double const lo = 3 * t, hi = (3 + width) * t;
+        constexpr int n = 32;
+        long double const dx = (hi - lo) / (n * static_cast<long double>(t));
+        long double sum = 0;
+        for (int j = 0; j <= n; ++j) {
+            long double const x = static_cast<long double>(lo) / t + j * dx;
+            sum += (j == 0 || j == n ? 1 : j % 2 ? 4 : 2) * x * x * x / std::expm1(x);
+        }
+        double const line = bolometric * 5 * dx * sum / std::pow(std::acos(-1.L), 4);
+        std::array<FrequencyGroup, 3> const groups{{{lo, 0., 30.}, {hi, 1000., 30.}, {infinity, 0., 30.}}};
+        TypeParam solver(groups);
+        Gas gas{0., 0., 0., .8 * heat};
+        double const initial = line + (heat - gas[3]) * 1.001;
+        std::array u{this->isotropic(0.), this->isotropic(initial), this->isotropic(0.)};
+        solver.solve(u, gas, rho, mu, gammaGas, 1. / c.c, 1., true);
+        EXPECT_NEAR(gas[3] / heat, 1., 1.e-14);
+        EXPECT_NEAR((u[1][0] + gas[3]) / (initial + .8 * heat), 1., 3.e-14);
+    }
+}
+
 TYPED_TEST(Multigroup, StationaryHeatSurvivesRoundedRadiationLoss) {
     std::array<FrequencyGroup, 1> const bands{{{infinity, 1., 0.}}};
     TypeParam solver(bands);

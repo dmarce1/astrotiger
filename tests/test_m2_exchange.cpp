@@ -87,6 +87,48 @@ TEST(M2Exchange, FiniteEmissionAtExtremeTemperatureScales) {
     }
 }
 
+TEST(M2Exchange, StiffMovingGasAtRadiationRoundoff) {
+    // The radiation energy has seven orders of magnitude more weight
+    // than the gas heat. Test both opacity splits against the contracted
+    // source equation and conservation, including the kinetic work.
+    auto const c = getCodeConstants();
+    constexpr double e = .1, flux = .15 * e, heat = e / 1.e7, speed = 1.e-4;
+    constexpr double total = heat + .5 * speed * speed;
+    for (auto const [factor, k] : {std::array{.73, 17.}, std::array{1.3, 3.}}) {
+        double const mu = std::pow(factor * e / c.aR, .25) * c.kB / c.amu / heat;
+        for (double scatter : {0., 1.}) {
+            SCOPED_TRACE(k);
+            SCOPED_TRACE(scatter);
+            auto const check = [&](auto u, auto solve) {
+                SCOPED_TRACE(u.size());
+                // These are the moments of the positive dipole 1 + .45 mu.
+                if constexpr (u.size() >= 16) {
+                    u[9] = .6 * flux;
+                    u[12] = .2 * flux;
+                }
+                std::array<double, 4> gas{speed, 0., 0., total};
+                solve(u, gas, 1., mu, {k, k + scatter, scatter}, 2., 1. / c.c, nullptr, 1., true);
+                EXPECT_NEAR(gas[3] + u[0], total + e, 3.e-15 * e);
+                EXPECT_NEAR(gas[0] + u[1] / c.c, speed + flux / c.c, 3.e-15 * e / c.c);
+                double const beta = gas[0] / c.c, inv = 1 - beta * beta;
+                double const thermal = gas[3] - .5 * gas[0] * gas[0];
+                ASSERT_GT(thermal, 0.);
+                double const j = (u[0] - 2 * beta * u[1] + beta * beta * u[4]) / inv;
+                double const transfer = (u[0] - e - beta * (u[1] - flux)) / (k * std::sqrt(inv));
+                // Invert the emission law to check heat at the same
+                // absolute roundoff used by the conserved energy update.
+                double const implied = heat * std::pow((j + transfer) / (factor * e), .25);
+                EXPECT_NEAR(thermal, implied, 8 * std::numeric_limits<double>::epsilon() * e);
+            };
+            check(radiation::M2{e, flux, 0., 0., e / 3, 0., 0., e / 3}, radiation::solveImplicitM2);
+            check(radiation::M3{e, flux, 0., 0., e / 3, 0., 0., e / 3}, radiation::solveImplicitM3);
+            radiation::M4 u{e, flux, 0., 0., e / 3, 0., 0., e / 3};
+            radiation::setIsotropicFourth(u);
+            check(u, radiation::solveImplicitM4);
+        }
+    }
+}
+
 TEST(M2Exchange, StationaryGasWithTinyDensityKeepsPositiveHeat) {
     constexpr double rho = 0x1p-600, e = rho / 1024;
     Grid<2> grid;
