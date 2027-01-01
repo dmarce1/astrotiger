@@ -33,8 +33,8 @@ inline grmhd::State magneticState(MagneticSample const &p, valencia::Eos eos,
 // Initialize a matching uniform, nonperiodic box. Interpolate A_i on
 // Lobatto nodes, then use the same commuting strong derivatives as Dg.
 // Only the current element's primitives and two nonzero A_i are needed.
-template <int N, class Star>
-void initializeMagnetic(grmhd::Dg<3, N> &grid, Star const &star, int cells,
+template <int N, class Star, class System = grmhd::Coupled>
+void initializeMagnetic(fo_ccz4::Dg<3, N, System> &grid, Star const &star, int cells,
     double length, grmhd::Parameters const &p) {
     static_assert(N >= 2);
     if (!(cells > 0 && length > 0 && std::isfinite(length) && p.atmosphere.enabled())) {

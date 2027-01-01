@@ -263,16 +263,22 @@ class Dg {
     void equilibriumRates(std::size_t cell, bool limited, auto &equilibrium, Element &balance) {
         auto &reference = scratch_[0];
         for (int p = 0; p < points; ++p) {
-            auto x = coordinates(cell, p);
-            if (box_.periodic) {
-                for (int d = 0; d < D; ++d) {
-                    if (x[d] == box_.length) {
-                        x[d] = 0;
+            if constexpr (requires { equilibrium.trace(cell, p); }) {
+                // Fixed geometry, already projected, distinct tangential traces.
+                reference[p].geometry = elements_[cell][p].geometry;
+                reference[p].fluid = equilibrium.trace(cell, p);
+            } else {
+                auto x = coordinates(cell, p);
+                if (box_.periodic) {
+                    for (int d = 0; d < D; ++d) {
+                        if (x[d] == box_.length) {
+                            x[d] = 0;
+                        }
                     }
                 }
+                reference[p] = equilibrium(x);
+                System::projectEquilibrium(reference[p], parameters_);
             }
-            reference[p] = equilibrium(x);
-            System::projectEquilibrium(reference[p], parameters_);
         }
         // rates writes the complete nodal rates into its spare argument.
         // External time-dependent forcing belongs only to the live solution.
@@ -352,7 +358,7 @@ class Dg {
     // Each space-time face holds N^(D-1) spatial nodes at N times. Keep
     // just the last outgoing trace and the first (periodic) trace per
     // open line of elements. Process every interface exactly once.
-    void faces(std::size_t cell, Predictor const &q, double dt) {
+    void faces(std::size_t cell, Predictor const &q, double dt, auto &equilibrium) {
         std::size_t stride = 1, offset = N + 1;
         for (int d = D - 1; d >= 0; --d) {
             int const i = cell / stride % cells_;
@@ -392,7 +398,16 @@ class Dg {
                     double const scale = dt * inverseWidth_ * Time::weights[t] / Space::weights[0];
                     auto apply = [&](std::size_t l, std::size_t r, State const &left,
                                      State const &right) {
-                        auto const jump = System::fluctuations(left, right, d, parameters_);
+                        auto jump = System::fluctuations(left, right, d, parameters_);
+                        if constexpr (requires { equilibrium.trace(l, hi); }) {
+                            auto const ref = System::fluctuations(
+                                State{left.geometry, equilibrium.trace(l, hi)},
+                                State{right.geometry, equilibrium.trace(r, lo)}, d, parameters_);
+                            for (std::size_t f = 0; f < Flux{}.size(); ++f) {
+                                jump.left.fluid[f] -= ref.left.fluid[f];
+                                jump.right.fluid[f] -= ref.right.fluid[f];
+                            }
+                        }
                         for (std::size_t f = firstFaceField; f < left.size(); ++f) {
                             elements_[l][hi][f] -= scale * jump.left[f];
                             elements_[r][lo][f] -= scale * jump.right[f];
@@ -561,14 +576,23 @@ public:
         advance(dt, source, nullptr);
     }
 
-    // A continuous stationary Valencia solution sampled at Lobatto nodes.
+    // An analytic equilibrium(x) is continuous at paired Lobatto nodes.
     // At a shared coordinate the two reference traces coincide, so the
     // strong-form HLL and path fluctuations vanish. Open faces copy the
     // interior. For periodic data, use the same endpoint values at 0
-    // and length. The optional applied source acts only on the live state.
+    // and length. A discrete trace(cell, node) can instead supply distinct
+    // projected fluid states on each side, including floors. Use the fixed
+    // live metric and subtract both reference fluctuations. Trace providers
+    // must match the exterior flux at open faces. Both forms leave any
+    // applied source active only on the live state.
     template <class Equilibrium, class Source = std::nullptr_t>
     void stepBalanced(double dt, Equilibrium &&equilibrium, Source &&source = nullptr)
         requires (differentiateFlux && requires(State &u) { System::projectEquilibrium(u, parameters_); }) {
+        if constexpr (requires { equilibrium.trace(0, 0); }) {
+            if (!parameters_.fixedMetric) {
+                throw std::invalid_argument("Discrete trace balance requires a fixed metric");
+            }
+        }
         advance(dt, source, equilibrium);
     }
 
@@ -652,7 +676,7 @@ private:
                 if constexpr (balanced) equilibriumRates(cell, flag, equilibrium, *balance);
             };
             auto const q = volume(cell, elements_[cell], dt, limited, source, balance.get(), rebalance);
-            faces(cell, q, dt);
+            faces(cell, q, dt, equilibrium);
         }
         for (auto &u : elements_) {
             for (auto &node : u) {
