@@ -21,7 +21,8 @@ class CandidateChecks(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.directory = Path(temp.name)
 
-    def history(self, *, x=1., temperature=3.e8, seed=None, frames=2, **binary):
+    def history(self, *, x=1., temperature=3.e8, seed=None, frames=2,
+                internal=0., potential=0., **binary):
         if seed is None:
             seed = {2004: .625, 6012: 0., 8016: .375, 10020: 0.}
         with (self.directory / "tracers.bin").open("wb") as stream:
@@ -29,7 +30,8 @@ class CandidateChecks(unittest.TestCase):
             np.array(list(seed), dtype="<u8").tofile(stream)
             np.array([1., *seed.values()], dtype="<f8").tofile(stream)
             for t in range(frames):
-                np.array([t, x, 0., 0., 0., 0., 0., 1.e6, temperature, 0., 0.], dtype="<f8").tofile(stream)
+                np.array([t, x, 0., 0., 0., 0., 0., 1.e6, temperature, internal, potential],
+                         dtype="<f8").tofile(stream)
         row = dict(cycle=0, time_s=0, primary_mass_g=1., primary_x=0., primary_y=0., primary_z=0.,
                    secondary_mass_g=1., secondary_x=10., secondary_y=0., secondary_z=0.)
         with (self.directory / "binary.csv").open("w", newline="") as stream:
@@ -43,6 +45,31 @@ class CandidateChecks(unittest.TestCase):
         steps = [dict(he4=x, c12=0., o16=1.-x, ne20=0.) for x in remaining]
         with patch("tools.supernova.double_det.postprocess", side_effect=steps):
             return list(search(self.directory))
+
+    def test_cold_seed_validation(self):
+        for seed in ({8016: math.nan}, {8016: math.inf}, {8016: -.25, 6012: 1.25},
+                     {8016: .25}, {8016: 1. + 2.**-39}):
+            with self.subTest(seed=seed), patch("tools.supernova.double_det.postprocess") as burn:
+                self.history(temperature=5.e7, seed=seed)
+                with self.assertRaisesRegex(ValueError, "tracer 0"):
+                    list(search(self.directory, freeze_cold=True))
+                burn.assert_not_called()
+
+    def test_cold_sparse_skip(self):
+        # The second seed lies just inside the existing 1e-12 normalization tolerance.
+        for seed in ({8016: 1.}, {8016: 1., 6012: 2.**-40}):
+            with self.subTest(seed=seed), patch("tools.supernova.double_det.postprocess") as burn:
+                self.history(temperature=math.nextafter(3.e8, 0.), seed=seed)
+                self.assertEqual(list(search(self.directory)), [])
+                burn.assert_not_called()
+
+    def test_sample_energy_signs(self):
+        for temperature in (5.e7, 3.e8):
+            for internal, potential in ((-1., -2.), (1., 2.)):
+                with self.subTest(T=temperature, u=internal, phi=potential):
+                    self.history(temperature=temperature, internal=internal, potential=potential)
+                    with self.assertRaisesRegex(ValueError, "sample"):
+                        self.helium(.4)
 
     def test_inclusive_consumption(self):
         self.history()
