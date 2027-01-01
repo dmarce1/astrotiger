@@ -1,0 +1,7 @@
+if(BUILD_TESTING)
+  add_executable(coord_mhd ${CMAKE_CURRENT_LIST_DIR}/../tests/coord_mhd.cpp)
+  target_include_directories(coord_mhd PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../include)
+  target_compile_features(coord_mhd PRIVATE cxx_std_23)
+  target_compile_options(coord_mhd PRIVATE ${CXX_FLAGS} -fno-fast-math -ffp-contract=off)
+  add_test(NAME Coord.MHD COMMAND coord_mhd)
+endif()
