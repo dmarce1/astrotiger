@@ -598,9 +598,14 @@ inline auto projection(double s, Vector const& x, Vector const& energies, double
     double const r = std::sqrt(r2);
     double const cosine = std::clamp(1 - 2 * (1 - x[2]) / (x[0] * x[1]), -1., 1.);
     double const sine = three_detail::AxisRule::area(x) / (x[0] * x[1]);
-    double const across = sine > 0 ?
+    double across = sine > 0 ?
         std::clamp((energies[1] / x[1] - mean - cosine * along) / sine, -r, r) : r;
-    double const normal = std::sqrt(std::max(0., r2 - across * across));
+    double normal = std::sqrt(std::max(0., r2 - across * across));
+    // As in PairBoost, cancellation in a squared projection leaves
+    // O(sqrt(epsilon)) noise. Complete the frame from the resolved axes.
+    double const floor = 0x1p-23 * mean;
+    if (std::abs(across) < floor) across = 0.;
+    if (normal < floor) normal = 0.;
     return std::array{along, across, normal, cosine, sine};
 }
 
@@ -622,11 +627,11 @@ inline void transportThree(std::span<double const> gammas, std::span<double> row
         };
         u[d] = axis(a, 0);
         v[d] = sine > 1e-10 ? (axis(b, 1) - cosine * u[d]) / sine :
-            across > 1e-10 * mean ? (h[d] - along * u[d]) / across : 0.;
-        n[d] = normal > 1e-8 * mean ?
+            across != 0 ? (h[d] - along * u[d]) / across : 0.;
+        n[d] = normal > 0 ?
             (h[d] - along * u[d] - across * v[d]) / normal : 0.;
     }
-    leptons::completeFrame(u, v, n, slab, sine <= 1e-10 && across <= 1e-10 * mean);
+    leptons::completeFrame(u, v, n, slab, sine <= 1e-10 && across == 0);
     auto scratch = row.subspan(row.size() / 2);
     std::fill(scratch.begin(), scratch.end(), 0.);
     three_detail::AxisRule const rule(s);

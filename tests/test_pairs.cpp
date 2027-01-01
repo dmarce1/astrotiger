@@ -1393,6 +1393,60 @@ TEST(AnisotropicLeptons, CollinearThreePhotonTrace) {
     EXPECT_NEAR(second / total, 2.25 * .75 * .49634417037665, 2e-13);
 }
 
+TEST(AnisotropicLeptons, OpposedThreePhotonBeamsPreserveTransverseMoments) {
+    using namespace radiation::angular;
+    constexpr double e = .8, s = 2 * e * e;
+    constexpr std::array gammas{1., 2.};
+    // Two +axis photons and one -axis photon. The exact transverse boost
+    // vanishes, but its squared magnitude rounds slightly positive.
+    auto const run = [&](int axis, bool slab) {
+        Ray a{}, c{};
+        a.lab[axis] = 1.;
+        c.lab[axis] = -1.;
+        std::array<double, 100> row{};
+        pairs::transportThree<24>(gammas, row, s, {.5, .5, 1.}, {e, e, e}, a, a, c, slab, 1.);
+        EXPECT_NEAR(row[0] + row[1], 1., 1.e-13);
+        EXPECT_NEAR(row[0] + 2 * row[1], 1.5 * e, 1.e-13);
+        return row;
+    };
+    auto const ref = run(0, true);
+    for (int d = 0; d < 3; ++d) {
+        auto const row = run(d, false);
+        for (int i = 0; i < 2; ++i) {
+            int const j = 2 + 24 * i;
+            double const xx = row[j + 3], yy = row[j + 6];
+            std::array const second{xx, yy, row[i] - xx - yy};
+            double const xxxx = row[j + 15], yyyy = row[j + 22];
+            double const zzzz = row[i] - 2 * (xx + yy) + xxxx + 2 * row[j + 18] + yyyy;
+            std::array const fourth{xxxx, yyyy, zzzz};
+            EXPECT_NEAR(second[d], ref[j + 3], 1.e-13);
+            EXPECT_NEAR(fourth[d], ref[j + 15], 1.e-13);
+            for (int k = 0; k < 3; ++k)
+                if (k != d) EXPECT_NEAR(second[k], ref[j + 6], 1.e-13);
+        }
+    }
+}
+
+TEST(AnisotropicLeptons, CoplanarTripleRetainsNormalVariance) {
+    using namespace radiation::angular;
+    // Boost an equilateral COM triangle along the first ray (beta=.6).
+    // A few ulps in the invariant cannot destroy its normal axis.
+    double const y = std::sqrt(48.) / 7, x = 2. / 3.;
+    Ray a{}, b{}, c{};
+    a.lab = {1., 0., 0.};
+    b.lab = {1. / 7, y, 0.};
+    c.lab = {1. / 7, -y, 0.};
+    auto const run = [&](double s) {
+        std::array<double, 36> row{};
+        pairs::transportThree<8>(std::array{1., 4.}, row, s, {x, x, x},
+            {8. / 3, 7. / 6, 7. / 6}, a, b, c, false, 1.);
+        return 1. - row[5] - row[8] - row[13] - row[16];
+    };
+    double const expected = run(4.);
+    EXPECT_GT(expected, 0.);
+    EXPECT_NEAR(run(4. - 0x1p-49), expected, 1.e-13);
+}
+
 TEST(AnisotropicLeptons, OutOfPlaneBoostAndExchangeSymmetry) {
     using namespace radiation::angular::pairs;
     // Equilateral COM photon triangle. A boost normal to the plane

@@ -722,6 +722,44 @@ TEST(Mcfld, ChangesRepresentationWithoutDoubleCounting) {
     }
 }
 
+TEST(Mcfld, ExhaustedCouplingReportsOnlyFailedChecksAndRollsBack) {
+    for (bool const p1 : {false, true}) {
+        auto c = benchmark(2);
+        c.p1Interface = p1;
+        c.hydro = !p1;
+        c.couplingIterations = 1;
+        c.packetsPerCell = 1;
+        c.seed = 24;
+        Grid grid(c);
+        // In P1 the ray hits the interior face and supplies a nonzero moment.
+        // With absorption and hydro the emitted packets cause recoil before
+        // the ray reaches the face, so only the frame fails on the last retry.
+        setCell(grid, 0, 1., p1 ? 0. : .1, 0.);
+        setCell(grid, 1, 0., 0., 6.);
+        Radiation radiation(c);
+        radiation.initialize(grid);
+        auto const field = grid.radiation;
+        auto const gas = grid.gas;
+        Diagnostics d;
+        d.couplingIterations = 17;
+        try {
+            radiation.step(grid, make<Time>(.04), d);
+            FAIL() << "Accepted an unconverged replay";
+        } catch (std::runtime_error const& error) {
+            std::string const message = error.what();
+            EXPECT_TRUE(message.starts_with("radiation subdivision limit reached: "
+                "MC-diffusion source iteration failed to converge after 1 pass")) << message;
+            EXPECT_EQ(message.contains("[P1 face currents]"), p1) << message;
+            EXPECT_EQ(message.contains("[diffusion cell moment]"), p1) << message;
+            EXPECT_EQ(message.contains("[material frame velocity]"), !p1) << message;
+            EXPECT_TRUE(message.contains("12/12 halvings")) << message;
+        }
+        EXPECT_EQ(d.couplingIterations, 17);
+        EXPECT_TRUE(grid.radiation == field);
+        EXPECT_TRUE(grid.gas == gas);
+    }
+}
+
 TEST(Mcfld, FailedStepRestoresFieldsAndDiagnostics) {
     auto c = benchmark(2);
     c.mode = RadiationMode::diffusion;

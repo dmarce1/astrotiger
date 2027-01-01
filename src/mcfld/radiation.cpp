@@ -79,6 +79,7 @@ void Radiation::attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, doubl
     if (config_.p1Interface && hasDiffusion) p1.emplace().backward = implicitness == 1.;
     auto* currents = p1 ? &*p1 : nullptr;
     int linearWork = 0;
+    bool facesConverged = true, momentConverged = true, frameConverged = true;
     for (int iteration = 0; iteration < config_.couplingIterations; ++iteration) {
         trial.gas = sourceGas;
         if (iteration != 0) {
@@ -142,8 +143,7 @@ void Radiation::attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, doubl
         std::fill(incoming.begin(), incoming.end(), EnergyDensity{});
         std::fill(nextMoment.begin(), nextMoment.end(), EnergyDensity{});
         transport(trial, packets_, dt, fleck, incoming, nextMoment, pass, currents);
-        bool const facesConverged =
-            !p1 || p1->finish(trial, incoming, config_.couplingTolerance);
+        facesConverged = !p1 || p1->finish(trial, incoming, config_.couplingTolerance);
         // Backward Euler treats all accepted energy as an endpoint source.
         // Centered steps retain the actual arrival-time moment instead.
         if (!p1 && implicitness == 1.0) {
@@ -160,7 +160,7 @@ void Radiation::attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, doubl
                 {initial.radiation[cell], trial.radiation[cell], incoming[cell], emission[cell]});
             scale2 += scale * scale;
         }
-        bool frameConverged = true;
+        frameConverged = true;
         std::vector<VelocityVector> nextFrame;
         if (config_.hydro) {
             nextFrame = frameVelocity_;
@@ -236,7 +236,7 @@ void Radiation::attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, doubl
                 previousFrameCorrection[cell] = correction;
             }
         }
-        bool const momentConverged = !hasDiffusion ||
+        momentConverged = !hasDiffusion ||
             sqrt(change2) <= config_.couplingTolerance *
                     std::max(sqrt(scale2), units::make<EnergyDensity>(1e-99));
         if (facesConverged && momentConverged && frameConverged) {
@@ -403,7 +403,13 @@ void Radiation::attemptStep(Grid& grid, Time dt, Diagnostics& diagnostics, doubl
             frameVelocity_.swap(nextFrame);
         }
     }
-    throw RetryRadiationStep("MC-diffusion source iteration failed to converge");
+    std::ostringstream detail;
+    detail << "MC-diffusion source iteration failed to converge after " << config_.couplingIterations
+           << (config_.couplingIterations == 1 ? " pass" : " passes");
+    if (!facesConverged) detail << " [P1 face currents]";
+    if (!momentConverged) detail << " [diffusion cell moment]";
+    if (!frameConverged) detail << " [material frame velocity]";
+    throw RetryRadiationStep(detail.str());
 }
 
 void Radiation::step(Grid& grid, Time dt, Diagnostics& diagnostics) {
