@@ -682,10 +682,57 @@ coverage checks. The minimum lapse was already below 0.1. **The next
 failure was the same momentum/energy exception at step 1238, before
 frame 103.** The correction establishes a conservative local remedy
 for the identified step-1226 limiter gap, not a stable merger trajectory.
-Further diagnosis of the volume update, conditioning and constraints
-and matched-time replay (including an earlier checkpoint if necessary)
-is required before production resumption. The original failure and both
-replays remain preserved on the test host.
+The original failure and both replays remain preserved on the test host.
+
+### Limited fluid update in a common physical frame
+
+The step-1238 replay exposed a second problem. In flat space with
+stretched coordinates, the same moving gas has different densitized
+conserved components at adjacent nodes. Applying the internal HLL
+dissipation directly to their difference can change a stationary state
+enough to make recovery fail. This construction isolates a defect in
+the operator. It cannot establish the cause of the lapse and constraint
+growth in the binary.
+
+The correction applies to the limited 3D, three-node Lobatto volume
+update for hybrid Valencia hydrodynamics with dynamic geometry and
+frozen shift. At each end of a subcell interface, factor the spatial
+metric as $\gamma=C^T C$. In normal-first order the first row of $C$
+is $(n,0,0)$ with $n>0$. Use the symmetric positive square root of
+the tangential metric for the tangential block. With $V=\det C$,
+hold $D/V$, $\tau/V$, $C^{-T}S/V$ and the physical velocity $Cv$
+fixed while mapping each endpoint to one face. Interpolate $C$,
+lapse and shift linearly at fractions $1/3$ and $2/3$ along the two
+successive node pairs. Each endpoint has already passed recovery.
+Its physical pressure and sound speed carry over to the face without
+a second EOS inversion at a rounded table endpoint.
+
+One HLL flux enters the two adjacent updates with opposite signs.
+Integrate the spatial source separately on the two paths from the
+left node to the face and from the face to the right node. Holding
+the local primitive fixed makes the integrands polynomials of degree
+at most four because $VC^{-1}$ is the adjugate. Three-point Gauss
+quadrature suffices. The curvature work, spacetime update, predictor,
+external DG and mortar fluxes, recovery and rejection rules stay
+unchanged. The common-frame calculation draws on
+[Pons et al., equations 12–16](https://arxiv.org/pdf/astro-ph/9807215#page=5)
+and [White et al., pp. 6–7](https://arxiv.org/pdf/1511.00943#page=6).
+The subcell arrangement follows the Lobatto construction of
+[Hennemann et al.](https://arxiv.org/abs/2008.12044). These references
+do not establish a stability theorem for this combined update.
+
+The `ValenciaFramePath` tests cover stationary stretched and sheared
+coordinates, mean consistency, conservation on mixed faces, unchanged
+predictor and unlimited behavior, invalid real inputs and a causal
+table endpoint. Exact balance on the stationary examples does not
+extend to general curved coordinates. In a separate polar-coordinate
+test the central nodal mass rate retained a defect as the mesh was
+refined, while integrated mass error decreased at roughly first order
+on the finest pair. Forced limiting also retained the old first-order
+time behavior in homogeneous expansion and contraction. A short
+restart through frame 103 tests recovery at the old failure, whereas
+the binary evolution must be assessed independently from its initial
+data.
 
 ### Local CPU predictors
 

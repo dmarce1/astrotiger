@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <stddef.h>
+#include <stdexcept>
 #include <type_traits>
 
 #include "bsk24.hpp"
@@ -42,6 +43,18 @@ struct Point {
         double *correctedTau = nullptr);
     Conserved flux(fo_ccz4::State const &g, Conserved const &u, int axis) const;
     Eigenvalues<double, 5> eigenvalues(fo_ccz4::State const &g, int axis) const;
+    // Characteristics in a physical orthonormal Eulerian frame.
+    // Only the already recovered fluid's invariant acoustic/advective
+    // weights enter. The caller provides its physical normal velocity.
+    Eigenvalues<long double, 5> normalEigenvalues(long double normalVelocity) const {
+        auto const center = normalVelocity * advectiveWeight_;
+        auto const radicand = acousticWeight_ * (1.L - normalVelocity * center);
+        if (!(radicand >= 0)) {
+            throw std::domain_error("Nonphysical Valencia normal characteristic");
+        }
+        auto const width = std::sqrt(radicand);
+        return {center - width, normalVelocity, center + width};
+    }
     double maxSpeed(fo_ccz4::State const &g, int axis) const;
 
 private:
