@@ -37,7 +37,12 @@ def _check_coverage(leaves, root_width, ratio):
 def grid_moments(f, position=None):
     """Use physical box-centred coordinates. Return the containing cell if requested."""
     a = f.attrs
-    length = float(a['dwd_length_cm'])
+    # configureHydro stores a time unit. Use the same reconstructed length
+    # as seedLeaves, captureHydro and the native mass and angular scales.
+    speed = float(a['helmholtz_velocity_unit'])
+    if speed != 1.e8:
+        raise ValueError('Invalid Double_Det velocity unit')
+    length = speed * (float(a['dwd_length_cm']) / speed)
 
     def integer(name):
         value = a.get(name)
@@ -63,9 +68,16 @@ def grid_moments(f, position=None):
     if (not 0 < length < float('inf') or not 0 < count <= (int(widths_by_level[-1]) // block)**3
             or patches.shape != (count, 7) or patches.dtype.kind not in 'iu'
             or rho.shape != (10, total) or sx.shape != rho.shape or sy.shape != rho.shape
-            or a['order'] != 3 or a['helmholtz_density_unit'] != 1.e6
-            or a['helmholtz_velocity_unit'] != 1.e8):
+            or a['order'] != 3 or a['helmholtz_density_unit'] != 1.e6):
         raise ValueError('Expected cubic Double_Det RK3 leaves in native units')
+    if position is not None:
+        # captureHydro locates once at the configured finest level, even if
+        # unoccupied. ExchangePlanD::locate coarsens the resulting integer.
+        unit = np.asarray(position, dtype=float) / length + .5
+        if unit.shape != (3,) or not np.all((unit >= 0) & (unit < 1)):
+            raise ValueError('Invalid or escaped tracer position')
+        finest = widths_by_level[-1]
+        index_by_level = (unit * finest).astype(np.int64) // (finest // widths_by_level)[:, None]
     # Box::flatten varies z fastest. Graded Legendre powers are 1,z,y,x,...
     local = np.arange(block, dtype=float) + .5
     per_batch = max(1, 8192 // n)
@@ -101,11 +113,11 @@ def grid_moments(f, position=None):
         slopes = sy[3, sl] - sx[2, sl]
         bulk = (py * rho[3, sl] - px * rho[2, sl]) / mass
         if position is not None:
-            ijk = np.floor((np.asarray(position) / length + .5) * widths[:, None])
+            ijk = index_by_level[levels]
             for p in np.flatnonzero(np.all((lo <= ijk) & (ijk < hi), axis=1)):
                 if cell is not None:
                     raise ValueError('Overlapping leaves at tracer')
-                j = ijk[p].astype(int)
+                j = ijk[p]
                 index = (first + p) * n + np.ravel_multi_index(j - lo[p], (block,) * 3)
                 cell = (int(index), float(h[p]), (j + .5) * h[p] - .5 * length)
         weight = volume * h / 6
