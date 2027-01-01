@@ -55,12 +55,13 @@ int grayExchange(Parallel const &domain, std::span<Site> cells, std::span<double
 }
 
 template <int rank>
-void checkSpectrum(Transport const &tr, radiation::MultigroupExchange<rank> const &solver,
+radiation::MultigroupStage checkSpectrum(Transport const &tr,
+    radiation::MultigroupExchange<rank> const &solver,
     std::size_t scratch, double mu, double gamma) {
-    if (!solver.full() || tr.pn() || tr.degree() != rank || scratch != solver.groups().size() ||
-        !(mu > 0 && std::isfinite(mu) && gamma > 1 && gamma <= 2)) {
+    if (tr.pn() || tr.degree() != rank || scratch != solver.groups().size() || !(gamma <= 2)) {
         throw std::invalid_argument("Expected matching GR moments, full collision solver and scratch");
     }
+    return spectralStage(solver.full(), mu, gamma);
 }
 
 template <bool rate, int rank>
@@ -71,7 +72,7 @@ int spectralExchange(Parallel const &domain, Transport const &tr, std::span<Cell
     double mu, double gamma, double dt, std::span<double> bins) {
     Parallel::Vote vote{};
     auto const all = domain.checked([&] {
-        checkSpectrum(tr, solver, scratch.size(), mu, gamma);
+        auto const stage = checkSpectrum(tr, solver, scratch.size(), mu, gamma);
         auto const fields = tr.fields();
         checkBatch(domain, cells.size(), solver.groups().size() * fields, packed.size(), dt);
         if (bins.size() % cells.size() || (rate ? gasRate.size() : output.size()) != cells.size()) {
@@ -95,11 +96,11 @@ int spectralExchange(Parallel const &domain, Transport const &tr, std::span<Cell
             }
             auto const pairs = bins.subspan(i * n, n);
             if constexpr (rate) {
-                gasRate[i] = grrad::spectrumRate(frame, solver, scratch, cells[i].gas,
-                    mu, gamma, dt, pairs);
+                gasRate[i] = detail::spectrumRate(frame, solver, scratch, cells[i].gas,
+                    stage, dt, pairs);
             } else {
-                int const steps = grrad::exchangeSpectrum(frame, solver, scratch, output[i].gas,
-                    mu, gamma, dt, pairs);
+                int const steps = detail::exchangeSpectrum(frame, solver, scratch, output[i].gas,
+                    stage, dt, pairs);
                 vote[0] = std::max(vote[0], double(steps));
             }
             if (rate || dt != 0) {

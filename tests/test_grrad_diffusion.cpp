@@ -191,6 +191,22 @@ TEST(GrRadHybrid, ShiftedMovingInterfaceConservesFourMomentum) {
     check(before, {}, emit);
 }
 
+TEST(GrRadHybrid, CallbackUpdatesAffectOnlyTheNextStep) {
+    HybridLayer layer{};
+    layer.opacity = 4;
+    layer.stream.absorption = 2;
+    Packet const packet{{1, 0, 0}, {1, 0, 0}};
+    auto metric = [&](double, Vec const &) {
+        layer.stream.absorption = -1;
+        return flat();
+    };
+    std::mt19937_64 rng(42);
+    auto const step = advanceHybrid({&packet, 1}, 0, layer, metric, 0, .25, rng);
+    ASSERT_EQ(step.census.size(), 1u);
+    EXPECT_NEAR(step.census.front().momentum[0], std::exp(-.5), 1.e-14);
+    EXPECT_THROW(advanceHybrid({&packet, 1}, 0, layer, metric, 0, .25, rng), std::domain_error);
+}
+
 TEST(GrRadHybrid, AdvanceCensusAcrossInterface) {
     Frame const frame = flat();
     auto metric = [&](double, Vec const &) { return frame; };

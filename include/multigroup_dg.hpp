@@ -524,8 +524,9 @@ private:
                     }
                 }
                 for (int q = 0; q < points; ++q) {
-                    if (exchange.pairModel().leptonTransport &&
-                        !radiation::leptons::admissible(pairNode(q), exchange.pairModel(), dimensions == 1)) {
+                    auto const bins = pairNode(q);
+                    bool const transport = exchange.pairModel().leptonTransport;
+                    if (transport && !radiation::leptons::admissible(bins, exchange.pairModel(), dimensions == 1)) {
                         throw typename Grid::InvalidMean();
                     }
                     std::array<double, 4> material;
@@ -535,8 +536,16 @@ private:
                     if (s > 0) {
                         checkMaterial(gasNodes, q);
                     }
-                    exchange.stageRate(std::span(nodes).subspan(q * grids.size(), grids.size()),
-                        material, step, dimensions == 1, pairNode(q));
+                    auto const bands = std::span(nodes).subspan(q * grids.size(), grids.size());
+#ifdef NDEBUG
+                    // checkMaterial only reads the lepton predictor. Its size and
+                    // realizability were checked above for timestep rejection.
+                    if (transport) {
+                        exchange.exchangeValidatedPairs(bands, material, step, dimensions == 1, nullptr, bins);
+                        continue;
+                    }
+#endif
+                    exchange.stageRate(bands, material, step, dimensions == 1, bins);
                 }
                 for (std::size_t k = 0; k < pairs.size(); ++k) {
                     Nodes z;

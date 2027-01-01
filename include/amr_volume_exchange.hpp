@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <optional>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -39,17 +40,26 @@ inline Gas fluid(State const& s) {
 using radiation::detail::GrayStage;
 
 template <class U>
-void exchange(U& u, Gas& g, Setup const& p, Opacities opacity, GrayStage const& stage) {
+using ExchangeStep = std::conditional_t<std::is_same_v<U, M1>, radiation::detail::M1Step,
+    radiation::detail::MomentStep>;
+
+template <class U>
+void exchange(U& u, Gas& g, Setup const& p, ExchangeStep<U> const& step) {
     std::array<double, 4> gas{g[0], g[1], g[2], g[4]};
     if constexpr (std::is_same_v<U, M1>) {
         std::array<double, 4> v{u[1], u[2], u[3], u[0]};
-        radiation::detail::M1Step(g[3], opacity, stage).solve(v, gas, &g[5]);
+        step.solve(v, gas, &g[5]);
         u = {v[3], v[0], v[1], v[2]};
     } else {
-        radiation::detail::MomentStep(g[3], opacity, stage).solve(u, gas, &g[5], !p.radial);
+        step.solve(u, gas, &g[5], !p.radial);
     }
     std::copy_n(gas.begin(), 3, g.begin());
     g[4] = gas[3];
+}
+
+template <class U>
+void exchange(U& u, Gas& g, Setup const& p, Opacities opacity, GrayStage const& stage) {
+    exchange(u, g, p, ExchangeStep<U>(g[3], opacity, stage));
 }
 
 namespace adaptive_m1 {
@@ -194,7 +204,8 @@ public:
     // The native uniform update reuses equal transverse solves. Here a
     // cache hit requires the same level, x and exact inputs in this trial.
     // The first solved cell remains in the trial buffers until the vote.
-    void apply(int p, std::size_t i, int key, U& u, GrayStage const& stage) {
+    void apply(int p, std::size_t i, int key, U& u, GrayStage const& stage,
+        std::optional<ExchangeStep<U>> const& fixed) {
         auto& entry = columns_[key];
         auto& g = trial_[offset_[p] + i];
         if (setup.material != Material::hydro) g = at(p, i);
@@ -206,7 +217,8 @@ public:
         entry.input = u;
         if (!valid(g)) throw std::domain_error("Invalid transported gas");
         entry.inputGas = g;
-        exchange(u, g, setup, setup.opacity(g[3]), stage);
+        if (fixed) exchange(u, g, setup, *fixed);
+        else exchange(u, g, setup, setup.opacity(g[3]), stage);
         if (!valid(g)) throw std::domain_error("Invalid gas after Cartesian radiation exchange");
         entry.result = &g;
         entry.solved = &u;

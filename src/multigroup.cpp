@@ -401,14 +401,23 @@ void MultigroupExchange<rank>::updateTransport(
     }
 }
 
-MultigroupStep::MultigroupStep(double density, double weight, double index, double step, double lightRatio)
-  : rho(density), mu(weight), gamma(index), dt(step), ratio(lightRatio) {
-    if (!(rho > 0 && mu > 0 && gamma > 1 && dt >= 0 && ratio >= 1 && std::isfinite(rho) &&
-            std::isfinite(mu) && std::isfinite(gamma) && std::isfinite(dt) &&
+MultigroupStage::MultigroupStage(double weight, double index, double lightRatio)
+  : mu(weight), gamma(index), ratio(lightRatio) {
+    if (!(mu > 0 && gamma > 1 && ratio >= 1 && std::isfinite(mu) && std::isfinite(gamma) &&
             std::isfinite(ratio))) {
         throw std::invalid_argument("Invalid multigroup exchange parameters");
     }
 }
+
+MultigroupStep::MultigroupStep(double density, double step, MultigroupStage const& stage)
+  : rho(density), mu(stage.mu), gamma(stage.gamma), dt(step), ratio(stage.ratio) {
+    if (!(rho > 0 && dt >= 0 && std::isfinite(rho) && std::isfinite(dt))) {
+        throw std::invalid_argument("Invalid multigroup exchange parameters");
+    }
+}
+
+MultigroupStep::MultigroupStep(double density, double weight, double index, double step, double lightRatio)
+  : MultigroupStep(density, step, MultigroupStage(weight, index, lightRatio)) {}
 
 template <int rank>
 int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas,
@@ -419,6 +428,12 @@ int MultigroupExchange<rank>::exchange(std::span<Moments> state, Gas const& gas,
         (!pairs.empty() && !leptons::admissible(pairs, model_, slab))) {
         throw std::invalid_argument("Expected nonnegative pair abundances matching the pair model");
     }
+    return exchangeValidatedPairs(state, gas, step, slab, updated, pairs);
+}
+
+template <int rank>
+int MultigroupExchange<rank>::exchangeValidatedPairs(std::span<Moments> state, Gas const& gas,
+    MultigroupStep const& step, bool slab, Gas* updated, std::span<double> pairs) {
     auto const& [rho, mu, gamma, dt, ratio] = step;
 #ifndef NDEBUG
     MultigroupStep(rho, mu, gamma, dt, ratio);

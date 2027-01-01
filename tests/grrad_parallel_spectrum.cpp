@@ -228,6 +228,33 @@ void testSpectral(Parallel const &domain) {
 
     if (domain.device()) return;
 
+    // Only rank zero has a negative gray trial. The other ranks must also
+    // reject it and be ready for a shorter step using the same input.
+    {
+        auto g = fo_ccz4::minkowski();
+        if (domain.rank() == 0) g[fo_ccz4::K] = -6;
+        ThermalPairs const mix(.5, 9. / 8);
+        std::vector<Cell> const cells(size, {g, mix.fromPrimitive(g, {1, {}, .125}, 0)});
+        std::vector<double> gray(4 * size), trial(4 * size), zero(size), qNext(size);
+        for (std::size_t i = 0; i < size; ++i) gray[4 * i] = 1;
+        PairCurrent const model(mix, zero, qNext);
+        Vec const spacing{8, 8, 8};
+        rejected = false;
+        try {
+            domain.advanceCoupled(tr, spacing, 1, cells, gray, next, trial, model);
+        } catch (std::exception const &) {
+            rejected = true;
+        }
+        domain.checked([&] {
+            if (!rejected) throw std::runtime_error("Missing collective gray pair rejection");
+        });
+        domain.advanceCoupled(tr, spacing, .25, cells, gray, next, trial, model);
+        domain.checked([&] {
+            for (std::size_t i = 0; i < size; ++i)
+                compare(trial[4 * i], domain.rank() == 0 ? .5 : 1., 1.e-14);
+        });
+    }
+
     // One extra conserved field crosses each material face, including
     // the ragged partition seam. Reject a bad extent before exchanging traces.
     ThermalPairs const eos(mu, gamma);

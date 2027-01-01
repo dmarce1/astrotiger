@@ -80,7 +80,7 @@ struct Evaluation {
 
 void evaluateCPU(auto const &evaluate, Grid const &g, std::span<fo_ccz4::State const> geometry,
     std::span<Material const> matter, std::span<double const> u, Evaluation &e,
-    std::span<State> gain, std::span<Moments> stress) {
+    std::span<State> gain, std::span<Moments> stress, bool fixedOpacity) {
     std::ranges::fill(gain, State{});
     std::ranges::fill(stress, Moments{});
     detail::forEachPoint(g.points, geometry, matter, [&](std::size_t i, Frame const &f, Material const &mat) {
@@ -104,7 +104,7 @@ void evaluateCPU(auto const &evaluate, Grid const &g, std::span<fo_ccz4::State c
                 }
             }
         }
-    });
+    }, fixedOpacity);
 }
 
 } // namespace
@@ -113,7 +113,7 @@ double Parallel::stage(Transport &tr, Shape orders, Vec const &dx, double dt, bo
     std::span<fo_ccz4::State const> geometry, std::span<double const> u, std::span<double> out,
     std::span<Material const> matter, std::span<radiation::FrequencyGroup const> groups,
     std::span<State> gain, std::span<Moments> stress, fo_ccz4::Parameters const *gravity,
-    Vec &speed) const {
+    Vec &speed, bool fixedOpacity) const {
     Grid g{};
     Evaluation e;
 #ifdef GRRAD_CUDA
@@ -195,7 +195,7 @@ double Parallel::stage(Transport &tr, Shape orders, Vec const &dx, double dt, bo
         }
 #ifdef GRRAD_CUDA
         if (device()) {
-            gpu::evaluateStage(resident, tr, g.bands, geometry, u, matter, gain, stress);
+            gpu::evaluateStage(resident, tr, g.bands, geometry, u, matter, gain, stress, fixedOpacity);
             // Finish all fallible packing before the vote that precedes faces().
             if (g.split) {
                 halo = e.traces(g, u);
@@ -205,7 +205,7 @@ double Parallel::stage(Transport &tr, Shape orders, Vec const &dx, double dt, bo
         }
 #endif
         auto const evaluate = [&tr](auto &&...args) { return tr.evaluateValidated(args...); };
-        evaluateCPU(evaluate, g, geometry, matter, u, e, gain, stress);
+        evaluateCPU(evaluate, g, geometry, matter, u, e, gain, stress, fixedOpacity);
     }, v);
     double inv = 0;
     for (int d = 0; d < 3; ++d) {
@@ -268,7 +268,8 @@ void Parallel::coupled(Transport &tr, Vec const &dx, double dt, std::span<Cell c
     constexpr bool pairs = std::is_same_v<Model, PairCurrent>;
     constexpr std::size_t fields = 5 + pairs;
     auto const &opacity = detail::grayOpacity(model);
-    bool const implicit = !pairs && groups.empty() && !tr.pn() && tr.degree() == 1;
+    // Pair transport also needs the final gray M1 admissibility vote.
+    bool const grayM1 = groups.empty() && !tr.pn() && tr.degree() == 1;
     bool const exchangeActive = opacity.absorption || opacity.scattering;
     std::vector<fo_ccz4::State> geometry;
     std::vector<Material> matter;
@@ -289,11 +290,11 @@ void Parallel::coupled(Transport &tr, Vec const &dx, double dt, std::span<Cell c
             model.validate(count, u, updated);
         }
         if (!fixed) gravity.validate();
-        if (implicit && exchangeActive) {
+        if (exchangeActive) {
             detail::validateOpacity(opacity.absorption, opacity.scattering);
         }
         geometry.reserve(count);
-        if (exchangeActive && !implicit) matter.reserve(count);
+        if (exchangeActive && !grayM1) matter.reserve(count);
         g.fields = fields;
         g.bands = g.nodes = 1;
         g.points = count;
@@ -313,8 +314,8 @@ void Parallel::coupled(Transport &tr, Vec const &dx, double dt, std::span<Cell c
             auto const &cell = current[i];
             geometry.push_back(cell.geometry);
             auto const point = detail::gasPoint(model, cell.geometry, cell.gas, i);
-            if (exchangeActive && !implicit) {
-                // stage validates each material before evaluating the CPU or GPU source.
+            if (exchangeActive && !grayM1) {
+                // Stage checks the remaining thermal inputs on both CPU and GPU.
                 matter.push_back(detail::thermalMaterial(opacity, Frame(cell.geometry), point.primitive));
             }
             auto const source = valencia::sources(cell.geometry, point);
@@ -338,7 +339,7 @@ void Parallel::coupled(Transport &tr, Vec const &dx, double dt, std::span<Cell c
     });
     Vec speed{};
     stage(tr, {1, 1, 1}, dx, dt, false, geometry, u, updated, matter, groups, gain, stress,
-        fixed ? nullptr : &gravity, speed);
+        fixed ? nullptr : &gravity, speed, true);
     std::copy(speed.begin(), speed.end(), g.speed);
     for (std::size_t i = 0; i < gain.size(); ++i) {
         gas.source[fields * i + valencia::tau] += gain[i][0];
@@ -391,7 +392,7 @@ void Parallel::coupled(Transport &tr, Vec const &dx, double dt, std::span<Cell c
                 fo_ccz4::project(cell.geometry);
             }
         }
-        if (implicit && exchangeActive) {
+        if (grayM1 && exchangeActive) {
 #ifdef GRRAD_CUDA
             if (device()) {
                 gpu::exchange(next, updated, opacity, dt);
@@ -408,7 +409,7 @@ void Parallel::coupled(Transport &tr, Vec const &dx, double dt, std::span<Cell c
         }
         for (std::size_t i = 0; i < count; ++i) {
             auto const &cell = next[i];
-            if (implicit && !exchangeActive) {
+            if (grayM1 && !exchangeActive) {
                 State rad{};
                 std::copy_n(updated.data() + 4 * i, 4, rad.begin());
                 Frame(cell.geometry).m1(rad);

@@ -461,9 +461,11 @@ Force emitPacket(Packet &packet, Frame const &frame, Material const &matter,
     return {-photon.energy, scaled(photon.momentum, -1)};
 }
 
-HybridStep advanceHybrid(std::span<Packet const> census, double J, HybridLayer const &layer,
+HybridStep advanceHybrid(std::span<Packet const> census, double J, HybridLayer const &input,
     PacketMetric const &metric, double time, double dt, std::mt19937_64 &rng,
     PacketDeposit const &deposit) {
+    // A metric or deposit callback may update the caller's layer for the next step.
+    HybridLayer const layer = input;
     nonnegative(dt);
     nonnegative(J);
     nonnegative(layer.emittingWidth);

@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iomanip>
 #include <numbers>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -124,6 +125,8 @@ namespace {
             if (!(time + dt > time)) {
                 throw std::runtime_error("Radiation timestep stalled");
             }
+            std::optional<GrayStage> stage;
+            if (moving) stage.emplace(scale.mu, kGamma, dt, ratio);
             double const courant = dt / dx;
             double const radiationCourant = courant / ratio;
             // The origin has zero face area. The planar left wall reflects
@@ -176,7 +179,7 @@ namespace {
                         g[k] += weight * (a * left.gas[k] - b * right.gas[k]);
                     }
                     g[0] += weight * (b - a) * pressure;
-                    exchange<order>(cell, scale.mu, shockOpacities(cell.gas[1]), kGamma, dt, ratio);
+                    exchange<order>(cell, shockOpacities(cell.gas[1]), *stage);
                 } else {
                     stationary<order>(cell, scale, dt, ratio, absorption);
                 }

@@ -11,6 +11,7 @@
 #include <iomanip>
 #include <limits>
 #include <numbers>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -223,7 +224,7 @@ Flux interface(Cell const &a, Cell const &b, double ra, double rb, double dx, do
 // N=0 gas only, N=-1/-2 one/two temperature diffusion, N=1..3 moments.
 template <int N>
 void update(Cell &cell, Flux const &left, Flux const &right, double a, double b,
-    double ratio, double fourth, double dt, Scale const &scale) {
+    double ratio, double fourth, std::optional<slab::GrayStage> const &stage) {
     auto &g = cell.gas;
     auto &u = cell.u;
     double const pressure = g.getPressure();
@@ -241,7 +242,7 @@ void update(Cell &cell, Flux const &left, Flux const &right, double a, double b,
         }
         if constexpr (N >= 2)
             u.p = ratio * u.p + a * (fl.rad.p - angular) - b * (fr.rad.p - angular);
-        slab::exchange<N>(cell, scale.mu, shockOpacities(g[1]), gasGamma, dt, 1.);
+        slab::exchange<N>(cell, shockOpacities(g[1]), *stage);
     } else {
         if constexpr (N < 0) {
             // Radiation work -P div v and the corresponding matter work
@@ -303,6 +304,8 @@ void evolve(Run const &run) {
             dt = std::min(dt, .35 * width / speed);
         }
         if (!(time + dt > time)) throw std::runtime_error("Ensman shell timestep stalled");
+        std::optional<slab::GrayStage> stage;
+        if constexpr (N > 0) stage.emplace(units.mu, gasGamma, dt, 1.);
         double r = faces[0].at(time), rn = faces[0].at(time + dt);
         double a = faces[0].area(time, dt);
         double fourth = closure<N>(cells.front());
@@ -321,7 +324,7 @@ void evolve(Run const &run) {
             double const b = edge.area(time, dt);
             auto const right = interface<N>(cell, next, fourth, rr, x - r, edge.speed, last);
             double const v = volume(rn, xn);
-            update<N>(cell, left, right, dt * a / v, dt * b / v, volume(r, x) / v, fourth, dt, units);
+            update<N>(cell, left, right, dt * a / v, dt * b / v, volume(r, x) / v, fourth, stage);
             r = x;
             rn = xn;
             a = b;

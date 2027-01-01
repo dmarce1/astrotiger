@@ -16,11 +16,23 @@ inline void validateOpacity(double absorption, double scattering) {
     }
 }
 
-inline void validateThermal(Material const &m) {
-    lorentz(m.velocity);
+inline double validateThermal(Material const &m) {
+    double const w = lorentz(m.velocity);
     if (!(m.equilibrium >= 0 && std::isfinite(m.equilibrium))) {
         throw std::domain_error("Invalid radiation material");
     }
+    return w;
+}
+
+// Only the coupled stage supplies a single prevalidated opacity. Equilibrium
+// and velocity are recovered separately for each point, even in that case.
+inline double validateStageMaterial(Material const &m, bool fixedOpacity) {
+    double const w = validateThermal(m);
+#ifndef NDEBUG
+    fixedOpacity = false;
+#endif
+    if (!fixedOpacity) validateOpacity(m.absorption, m.scattering);
+    return w;
 }
 
 // The caller validates the resulting material before using it.
@@ -41,11 +53,11 @@ inline void forEachFrame(std::size_t count, std::span<fo_ccz4::State const> geom
 }
 
 inline void forEachPoint(std::size_t count, std::span<fo_ccz4::State const> geometry,
-    std::span<Material const> matter, auto const &visit) {
-    if (matter.size() == 1) matter.front().validate();
+    std::span<Material const> matter, auto const &visit, bool fixedOpacity = false) {
+    if (matter.size() == 1) validateStageMaterial(matter.front(), fixedOpacity);
     forEachFrame(count, geometry, [&](std::size_t i, Frame const &frame) {
         Material const mat = matter.empty() ? Material{} : matter[matter.size() == 1 ? 0 : i];
-        if (matter.size() > 1) mat.validate();
+        if (matter.size() > 1) validateStageMaterial(mat, fixedOpacity);
         visit(i, frame, mat);
     });
 }

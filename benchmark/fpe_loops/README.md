@@ -83,3 +83,103 @@ sites. The focused suites passed 251 tests at `-O3 -DNDEBUG` and 252 at
 the volume sweep callers were compile-checked. The four CUDA translation
 units for FLD and Euler were compiled in both modes for sm_61. No CUDA
 runtime or end-to-end performance result is inferred from those builds.
+
+## Targeted follow-up on MrCharlie
+
+Of the 45 sites marked for reuse, 19 still ran inside some loops with
+shared inputs. This pass extends those hoists to the remaining callers.
+The inventory still counts 45 distinct sites.
+
+| Original IDs | Reuse in Release | Checks kept local |
+| --- | --- | --- |
+| 682, 684–686, 932–935 | One gray stage per moving slab sweep in six drivers | Local density and opacities |
+| 683, 687–688, 936–938 | One M1 or moment step per fixed-density Cartesian trial | Gas admissibility and the variable-density hydro path |
+| 496 | One opacity pair per coupled GR stage on CPU and during CUDA host packing | Individual thermal states and arbitrary materials |
+| 865, 866, 868 | Common equation of state and light ratio per GR spectral sweep | Cell density and lapse-scaled trial duration, including retries |
+| 189 | Face normal checked before sampling outgoing packets | Arbitrary input normals and Debug checks |
+
+The higher-order DG lepton predictor still rejects inadmissible bins before
+the solve. The exchange reuses that decision until the bins change. Public
+calls still validate inputs, and projection can still reject the step. Gray GR pair
+transport now rejects inadmissible M1 trials even at zero pair abundance.
+Serial hybrid packet transport uses the layer as it stood on entry, so
+callbacks can safely prepare the next step.
+
+The slab cases vary density with elastic scattering. The fixed M1 case
+holds density and opacity fixed and varies radiation energy. Each emission
+iteration draws 16 outgoing packets. Each opacity iteration validates and
+visits 32 materials. The spectral case evaluates the two-band GR collision
+rate for one cell. The lepton case advances eight second-order DG cells
+through streaming and collisions with four radiation groups.
+
+Use the same harness from the updated tree for both source trees. Start
+with an empty output directory, set `HPX_ROOT` to the HPX 2 installation
+and set `BEFORE` to a checkout of `eec3e0ea`. Use a single fixed CPU for
+the comparison and leave its SMT sibling idle.
+
+```bash
+set -euo pipefail
+export TMPDIR=/var/tmp OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+export CXX=g++-13
+export CPLUS_INCLUDE_PATH="$HPX_ROOT/include" LIBRARY_PATH="$HPX_ROOT/lib"
+export LD_LIBRARY_PATH="$HPX_ROOT/lib" APEX_DISABLE=1 HWLOC_COMPONENTS=linux,stop
+export APEX_PIN_APEX_THREADS=0 OCTOII_CUDA=0 CUDA_VISIBLE_DEVICES=""
+export UCX_VFS_ENABLE=n UCX_VFS_THREAD_AFFINITY=y HFI_NO_CPUAFFINITY=1
+cd "$AFTER/benchmark/fpe_loops"
+for side in before after debug; do
+    tree=$AFTER
+    if [ "$side" = before ]; then tree=$BEFORE; fi
+    bash build.sh "$tree" "$OUT/$side" sweeps "$side"
+    for case in slab1 slab2 slab3 fixed emission opacity spectral lepton; do
+        "$OUT/$side/$case" 16 | cut -d' ' -f2 > "$OUT/$side/$case.sum"
+        cmp "$OUT/before/$case.sum" "$OUT/$side/$case.sum"
+    done
+done
+
+python3 pairs.py "$OUT" 12 slab1=180000 slab2=30000 slab3=18000 fixed=180000 emission=36000 opacity=14000
+python3 pairs.py "$OUT" 12 spectral=8 lepton=4
+```
+
+### Results on one Xeon Gold 5118 core
+
+[Raw timing pairs](sweep_pairs.tsv) use the same GCC 13.3 settings as above,
+with the after sources based on `e295c710`. The tested inputs for these
+workloads were unchanged between `eec3e0ea` and `e295c710`. The two
+executables used CPU 22. Its SMT sibling was reserved during measurement.
+Other cores remained available for concurrent work. Each new process
+times the kernel driver, excluding program startup. Times are median
+nanoseconds per iteration. Changes are paired percentages, with negative
+values indicating less time.
+
+| Workload | Before | After | Q1 | Median | Q3 | Faster pairs | Before first | After first |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Moving M1 | 444.095 | 444.419 | −0.06% | +0.08% | +0.09% | 5/12 | +0.02% | +0.08% |
+| Moving M2 | 2360.121 | 2351.627 | −0.54% | −0.40% | −0.23% | 12/12 | −0.41% | −0.37% |
+| Moving M3 | 6238.095 | 6273.901 | +0.33% | +0.55% | +0.76% | 2/12 | +0.63% | +0.53% |
+| Fixed-density M1 | 423.255 | 416.582 | −1.79% | −1.60% | −1.46% | 12/12 | −1.60% | −1.60% |
+| MCFLD emission, 16 packets | 3061.544 | 3033.191 | −1.42% | −1.05% | −0.67% | 10/12 | −1.06% | −0.95% |
+| GR opacity, 32 points | 4709.031 | 4669.894 | −2.01% | −1.07% | +0.76% | 8/12 | −0.24% | −2.23% |
+| GR spectral rate | 29129809.250 | 29152028.562 | −0.26% | +0.24% | +0.41% | 4/12 | +0.31% | +0.01% |
+| DG lepton step, eight cells | 18543818.625 | 18687715.375 | +0.24% | +0.36% | +1.15% | 2/12 | +0.59% | +0.36% |
+
+The first run reached the time limit after the six shorter workloads and
+four complete pairs at 512 GR spectral evaluations. Their separate median
+change was −0.88%. Those four pairs appear at the end of the data file.
+The table uses 12 fresh pairs of eight spectral evaluations and 12 pairs
+of four DG steps. The spectral timings were sensitive to batch size. The
+two batches use the same executables and are reported separately.
+
+All 100 completed pairs matched their respective warm-up checksums.
+Fixed-density M1 and moving M2 took less time in every pair. Moving M3
+and the DG lepton step took more time in ten of twelve pairs. The
+opacity result varied by run order. These are kernel-level measurements
+with concurrent work on other cores.
+
+All eight 16-iteration checksums matched across both Release builds and
+the updated Debug build. The focused suites passed 208 tests in Release
+and 209 in Debug, including nine MCFLD P1 tests in each. The single-domain
+GR parallel checks passed in both modes. These include rejecting a gray
+pair trial with negative energy and retrying with a shorter step. The
+serial tests also cover callbacks changing the caller's material layer.
+The driver and CUDA host packing code passed compile checks. This study
+does not measure GPU or multi-locality execution.
