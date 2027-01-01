@@ -98,6 +98,13 @@ def _deposit(total, mass, x):
         total[isotope] = total.get(isotope, 0.) + mass*fraction
 
 
+def _thermally_unbound(kinetic, thermal, binding):
+    # Test kinetic + thermal > binding without losing the smaller contribution.
+    # Near cancellation, subtracting the larger term is exact (Sterbenz).
+    # Neither ordering can turn a nonpositive balance into a positive one.
+    return (thermal > binding - kinetic) | (kinetic > binding - thermal)
+
+
 def remap(times, traces, edges, *, explosion_s=0., origin=(0., 0., 0.), bulk=(0., 0., 0.),
           tolerance=0.05, rtol=1.e-7, freeze_cold=False, dense=False):
     """Replay an ID-ordered stream. Positions relative to the explosion center
@@ -150,12 +157,13 @@ def remap(times, traces, edges, *, explosion_s=0., origin=(0., 0., 0.), bulk=(0.
         old = trace.rows[j]
         v0 = old[3:6] - bulk
         vv = float(v @ v)
-        energy = 0.5*vv + float(row[9])
-        if (energy > 0) != (0.5*(v0 @ v0) + old[9] > 0):
+        ke, binding = 0.5*vv, -float(row[9])
+        escaped = ke > binding
+        if escaped != (0.5*(v0 @ v0) + old[9] > 0):
             change += m
-        if energy <= 0:
+        if not escaped:
             remnant += m
-            if energy + float(row[8]) > 0:
+            if _thermally_unbound(ke, float(row[8]), binding):
                 uncertain += m
             _deposit(bound, m, x)
             continue

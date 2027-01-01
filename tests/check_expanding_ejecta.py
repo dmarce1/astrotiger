@@ -186,6 +186,33 @@ class Expansion(unittest.TestCase):
         self.rows[0, 0, 3] += 3.e8
         self.assertFalse(assess(self.history(), **self.options)["passed"])
 
+    def test_ambiguous_binding_roundoff(self):
+        # One bound tracer can become unbound when thermal energy is included.
+        # Cover either large term cancelling gravity, and exact zero energy.
+        self.seeds[:, 0] = 1.
+        speed = 2.**28
+        binding = 0.5*speed**2
+        for v, thermal, ambiguous in ((1., binding, True), (0., binding, False),
+                                      (1., np.nextafter(binding, 0.), False),
+                                      (speed, .5, True), (speed, 0., False),
+                                      (4., binding - 8., False)):
+            self.rows[:, 2, 3] = self.options["bulk"][0] + v
+            self.rows[:, 2, 8:] = thermal, -binding
+            h = self.history()
+            expected = 1./3 if ambiguous else 0.
+            with self.subTest(method="assess", v=v, thermal=thermal):
+                result = assess(h, **self.options)
+                self.assertEqual(result["passed"], not ambiguous)
+                for interval in result["intervals"]:
+                    self.assertEqual(interval["metrics"]["ambiguous_fraction"], expected)
+            with self.subTest(method="remap", v=v, thermal=thermal):
+                args = (h.times, h, [0., 2.e9])
+                model = remap(*args, **self.options, tolerance=.5, freeze_cold=True)
+                self.assertEqual(model.diagnostics["ambiguous_fraction"], expected)
+                if ambiguous:
+                    with self.assertRaisesRegex(ValueError, "free expansion"):
+                        remap(*args, **self.options, freeze_cold=True)
+
     def test_binding_and_energy(self):
         self.rows[0, 2, 3] += 1.e8
         self.rows[1, 2, 8] = 3.e14

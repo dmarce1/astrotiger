@@ -6,7 +6,7 @@ from math import isfinite, sqrt
 
 import numpy as np
 
-from .ejecta import History
+from .ejecta import History, _thermally_unbound
 
 
 def _dot(a, b):
@@ -32,12 +32,12 @@ def _interval(history, j, k, prior, age, origin, bulk):
         vv = _dot(v, v)
         # Keep the two specific energies strided as in a native double history.
         thermal, phi = np.asarray(new[:, 8:10], dtype=float).T
-        energy = 0.5*vv + phi
-        escaped = energy > 0
+        ke, binding = 0.5*vv, -phi
+        escaped = ke > binding
         if np.any(escaped & (_dot(v, r) <= 0)):
             raise ValueError("Mechanically unbound tracer is not outgoing")
         change += m[escaped != (0.5*_dot(v0, v0) + old[:, 9] > 0)].sum()
-        uncertain += m[~escaped & (energy + thermal > 0)].sum()
+        uncertain += m[~escaped & _thermally_unbound(ke, thermal, binding)].sum()
         bound += m[~escaped].sum()
         if not escaped.any():
             continue
