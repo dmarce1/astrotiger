@@ -206,6 +206,39 @@ class Budgets(unittest.TestCase):
             with self.subTest(change=change, field='energy'):
                 self.assertEqual(budget['net_added_e_erg_g'], last[8] - change * 2**53)
 
+    def test_fast_tracer_energy(self):
+        # Binary fractions keep the kinetic products exact with or without FMA.
+        rho = 2.**-30
+        f = self.f
+        f['rho'][0, 5] = rho
+        f['species'][:, 5] = [.25 * rho, .75 * rho]
+        rows = np.zeros((2, 1, 10))
+        rows[:, 0, :3] = [.5, -.5, .5]
+        rows[:, 0, 6:8] = [1.e6 * rho, 5.e4]
+        history = SimpleNamespace(names=['he4', 'c12'], rows=rows,
+                                  seeds=np.array([[1.e6 * rho, .75, .25]]))
+        _, cell = grid_moments(f, rows[-1, 0, :3])
+        # In the second case the y term only survives after subtracting x.
+        for velocity, total, thermal in (
+                ((8., 8., 12.), 136 + 17 / 32768, 17 / 32768),
+                ((16., 2.**-23, 0.), 128 + 2.**-12, 2.**-12 - 2.**-47)):
+            for axis, v in zip('xyz', velocity):
+                f['s_' + axis][0, 5] = rho * v
+            f['eg'][0, 5] = rho * total
+            rows[:, 0, 3:6] = np.array(velocity) * 1.e8
+            target = thermal * 1.e16
+            for offset in (0., -.125, .125):
+                with self.subTest(velocity=velocity, offset=offset):
+                    rows[-1, 0, 8] = target + offset
+                    result = surface(f, cell, history, 0)
+                    self.assertEqual(result['final_rho_T_e'][2], target + offset)
+            # Converting to CGS first incorrectly adds 94 erg/g in the first case.
+            for offset in (-94., 94.):
+                rows[-1, 0, 8] = target + offset
+                with self.subTest(velocity=velocity, offset=offset), self.assertRaisesRegex(
+                        ValueError, 'checkpoint mean'):
+                    surface(f, cell, history, 0)
+
     def test_cell_identity(self):
         rows = np.zeros((2, 4, 10))
         rows[0, :, 6] = [1.e6, 2.e6, 3.e6, 4.e6]
