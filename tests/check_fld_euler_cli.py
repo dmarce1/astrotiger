@@ -21,12 +21,15 @@ def main(root):
     parser.add_argument("--compare", type=Path)
     parser.add_argument("--launcher", type=shlex.split, default=[])
     parser.add_argument("--apex", action="store_true")
+    parser.add_argument("--cuda", action="store_true", help="require actual moving CUDA solves")
+    parser.add_argument("--single-launcher", type=shlex.split, default=[])
+    parser.add_argument("--skip-unavailable", action="store_true")
     args = parser.parse_args()
     driver = args.driver.resolve()
     compare = args.compare.resolve() if args.compare else driver.with_name("compare_fld_euler")
     env = dict(os.environ, OCTOII_CUDA="0", APEX_DISABLE="1", APEX_ENABLE_CUDA="0",
                OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
-    local = [driver, "--hpx:threads=1"]
+    local = [*args.single_launcher, driver, "--hpx:threads=1"]
     if any(Path(word).name == "hpxrun.py" for word in args.launcher):
         pair = [*args.launcher, "-l", "2", "-t", "1", "--", driver]
     else:
@@ -39,7 +42,7 @@ def main(root):
     common = ["--hpx:use-process-mask", "--hpx:bind=none", "--run.problem=fld_euler",
               "--grid.cellsPerAxis=8", f"--run.finalTime={stop}", "--checkpoint.interval=1"]
 
-    def run(label, options, two=False, resume=None, reject=None, profile=False):
+    def run(label, options, two=False, resume=None, reject=None, profile=False, cuda=False):
         directory = root / label
         directory.mkdir()
         flags = [*(pair if two else local), *common, *options]
@@ -47,14 +50,17 @@ def main(root):
             flags.append("--amr.distributed=true")
         if resume:
             flags.append("--checkpoint.restart=" + str(resume))
-        settings = env
+        settings = dict(env, OCTOII_CUDA="1" if cuda else "0")
         if profile:
-            settings = dict(env, APEX_DISABLE="0", APEX_SUSPEND="0", APEX_SCREEN_OUTPUT="1",
+            settings = dict(settings, APEX_DISABLE="0", APEX_SUSPEND="0", APEX_SCREEN_OUTPUT="1",
                             APEX_TRACK_CPU_MEMORY="0", APEX_CSV_OUTPUT="0")
         result = subprocess.run(flags, cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 env=settings, text=True, errors="replace", timeout=90)
         out = result.stdout
         rows = [line for line in out.splitlines() if line.startswith("fld_backend=euler_")]
+        if (cuda and args.skip_unavailable and label == "gray_device" and result.returncode and
+                "an accessible GPU on each CUDA locality" in out):
+            raise SystemExit(77)
         if reject:
             check(result.returncode == 1 and reject in out and not rows and not any(directory.glob("*.h5*")),
                   f"{label} invalid rejection\n{out[-2000:]}")
@@ -67,6 +73,13 @@ def main(root):
         backend = "euler_multigroup" if groups > 1 else "euler_gray"
         check(fields["fld_backend"] == backend and int(fields["groups"]) == groups,
               f"{label} incorrect spectrum {fields}")
+        check(fields["transport"] == ("cuda" if cuda else "cpu"), f"{label} backend mismatch")
+        if cuda:
+            devices = [dict(part.split("=", 1) for part in line.split()[1:])
+                       for line in out.splitlines() if line.startswith("fld_euler_cuda ")]
+            check(sorted(int(x["locality"]) for x in devices) == ([0, 1] if two else [0]) and
+                  all(int(x["groups"]) == groups and int(x["device"]) >= 0 and
+                      int(x["updates"]) > 0 for x in devices), f"{label} missing device work {devices}")
         steps = int(fields["steps"])
         start = int(fields["start_step"])
         check(start == int(bool(resume)) and steps > 1 and float(fields["time"]) == stop and
@@ -87,6 +100,50 @@ def main(root):
                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
         check(check_result.returncode == 0, f"field check failed for {result}\n{check_result.stdout}")
         return json.loads(check_result.stdout)
+
+    if args.cuda:
+        # A full CPU run supplies the independent reference for all owner cuts.
+        # Every restart starts before the scheduled mesh change.
+        for name, opacity in (("gray", ["--radiation.absorption=400"]),
+                              ("three", ["--radiation.groupEdges=2,4",
+                                         "--radiation.absorption=350,400,500",
+                                         "--radiation.scattering=50,30,20"])):
+            options = [*adaptive, *opacity]
+            reference, cpu = run(name + "_reference", options)
+            first = reference.parent / "fld_euler.0.h5"
+            check(int(cpu["regrids"]) > 0, f"{name} reference mesh did not change")
+            errors = []
+
+            def check_run(suffix, two=False, checkpoint=None, device=True):
+                final, report = run(name + "_" + suffix, options, two=two, resume=checkpoint,
+                                    cuda=device, profile=two and args.apex and not checkpoint)
+                check(int(report["regrids"]) > 0, f"{name} no regrid in {suffix}")
+                stats = compare_fields(first, reference, final, mixed=True)
+                errors.append(stats)
+                print(name, suffix, report, stats, flush=True)
+                return final.parent / "fld_euler.1.chk.h5"
+
+            single = check_run("device")
+            check_run("same", checkpoint=single)
+            check_run("to_cpu", checkpoint=single, device=False)
+            check_run("from_cpu", checkpoint=first.parent / "fld_euler.1.chk.h5")
+            if args.launcher:
+                dual = check_run("pair", two=True)
+                check_run("one_to_two", two=True, checkpoint=single)
+                check_run("two_to_one", checkpoint=dual)
+                check_run("two_to_two", two=True, checkpoint=dual)
+            # No absorption, no refinement. This also exercises the case
+            # where a single unpartitioned cube changes owner count.
+            tube = uniform + (opacity[:1] if name == "three" else [])
+            ref, _ = run(name + "_tube_ref", tube)
+            result, _ = run(name + "_tube", tube, cuda=True)
+            errors.append(compare_fields(ref.parent / "fld_euler.0.h5", ref, result))
+            if args.launcher:
+                result, _ = run(name + "_split", tube, two=True, cuda=True,
+                                resume=result.parent / "fld_euler.1.chk.h5")
+                errors.append(compare_fields(ref.parent / "fld_euler.0.h5", ref, result))
+            print(json.dumps({name: {k: max(e[k] for e in errors) for k in errors[0]}}))
+        return
 
     # The default pulse can retain its entire initial footprint. Strong
     # absorption also exercises conservative remapping after a restart.

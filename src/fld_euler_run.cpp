@@ -4,10 +4,12 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -17,6 +19,9 @@
 #include "amr_regrid.hpp"
 #include "amr_workers.hpp"
 #include "constants.hpp"
+#ifdef OCTOII_FLD_CUDA
+#include "cuda_backend.hpp"
+#endif
 #include "fld_euler_detail.hpp"
 #include "fld_euler_run.hpp"
 #include "options.hpp"
@@ -67,12 +72,34 @@ void validate(Run const &run) {
         throw std::invalid_argument("Multiple fld_euler localities require --amr.distributed=true");
 }
 
-std::unique_ptr<fld::Euler> initialize(int width) {
+// Select collectively before constructing any hierarchy. A forced device
+// failure on a remote owner must not leave peers waiting for a halo.
+bool useCuda(int width) {
+    auto const *setting = std::getenv("OCTOII_CUDA");
+    std::string_view const mode = setting ? setting : "";
+    double selected = 0.;
+    if (mode == "1" || mode == "auto") {
+#ifdef OCTOII_FLD_CUDA
+        if (fld::cudaAvailable() && astro_cuda::enabled(std::size_t(width) * width * width))
+            selected = 1.;
+        else if (mode == "1") selected = -1.;
+#else
+        (void)width;
+        if (mode == "1") selected = -1.;
+#endif
+    } else if (!mode.empty() && mode != "0") selected = -1.;
+    auto const vote = dist::maximum({selected, -selected, 0., 0.});
+    if (vote[0] < 0 || vote[0] != -vote[1])
+        throw std::runtime_error("fld_euler requires a consistent OCTOII_CUDA mode and an accessible GPU on each CUDA locality");
+    return selected > 0;
+}
+
+std::unique_ptr<fld::Euler> initialize(int width, bool cuda) {
     auto const &o = getOptions();
     std::vector<double> weights;
     auto const m = medium(weights);
     if (!o.checkpoint.restart.empty()) {
-        auto state = fld::Euler::restore(o.checkpoint.restart);
+        auto state = fld::Euler::restore(o.checkpoint.restart, cuda);
         auto const saved = state->medium();
         if (state->gas().baseWidth() != width || saved.fixedMaterial ||
             saved.absorption != m.absorption || saved.scattering != m.scattering ||
@@ -118,6 +145,7 @@ std::unique_ptr<fld::Euler> initialize(int width) {
         // Limit the error passed into the next nonlinear gas limiter.
         fld::Options opts;
         opts.tolerance = 1.e-14;
+        opts.cuda = cuda;
         auto state = std::make_unique<fld::Euler>(layout, width, m, gas, spectrum, opts);
         if (level == o.amr.levels) return state;
         layout = state->taggedLayout();
@@ -130,13 +158,15 @@ std::unique_ptr<fld::Euler> initialize(int width) {
 struct Report {
     std::size_t groups = 1, start = 0, steps = 0, cycles = 0, regrids = 0;
     double time = 0., residual = 0.;
+    bool cuda = false;
 };
 
 std::size_t evolve(int width, double stop, Report &report) {
     auto const &o = getOptions();
     auto const &a = o.amr;
     auto const stepping = a.subcycle ? amr::TimeStepping::subcycle : amr::TimeStepping::synchronized;
-    auto state = initialize(width);
+    report.cuda = useCuda(width);
+    auto state = initialize(width, report.cuda);
     if (state->time() >= stop)
         throw std::invalid_argument("fld_euler requires a final time after the checkpoint");
     report.groups = state->groups();
@@ -171,6 +201,11 @@ std::size_t evolve(int width, double stop, Report &report) {
     }
     report.steps = state->steps();
     report.time = state->time();
+#ifdef OCTOII_FLD_CUDA
+    if (report.cuda && updates)
+        std::printf("fld_euler_cuda locality=%zu device=%d groups=%zu updates=%zu\n",
+            std::size_t(dist::rank()), astro_cuda::deviceIndex(), report.groups, updates);
+#endif
     return updates;
 }
 
@@ -206,9 +241,9 @@ void runFldEuler(Run const &run) {
     }
     if (failure) std::rethrow_exception(failure);
     std::printf("fld_backend=euler_%s groups=%zu localities=%zu start_step=%zu steps=%zu time=%.17g "
-                "regrids=%zu local_updates=%zu remote_updates=%zu mg_cycles=%zu residual=%.12g fu_shu_threshold=%.17g\n",
+                "regrids=%zu local_updates=%zu remote_updates=%zu mg_cycles=%zu residual=%.12g fu_shu_threshold=%.17g transport=%s\n",
         r.groups == 1 ? "gray" : "multigroup", r.groups, targets.size(), r.start, r.steps, r.time,
         r.regrids, local, remote, r.cycles, r.residual,
-        getOptions().hydro.fuShuThreshold);
+        getOptions().hydro.fuShuThreshold, r.cuda ? "cuda" : "cpu");
 }
 }    // namespace problems

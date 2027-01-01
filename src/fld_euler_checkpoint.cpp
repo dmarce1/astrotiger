@@ -213,7 +213,7 @@ void Euler::save(std::string const &path) const {
     });
 }
 
-std::unique_ptr<Euler> Euler::restore(std::string const &path) {
+std::unique_ptr<Euler> Euler::restore(std::string const &path, bool cuda) {
     File file;
     console([&] { file.emplace(path, H5F_ACC_RDONLY); });
     Buffer h(headerSize);
@@ -242,7 +242,7 @@ std::unique_ptr<Euler> Euler::restore(std::string const &path) {
         for (std::size_t k = 0; k < bands.size(); k += 3)
             medium.bands.push_back({bands[k], bands[k + 1], bands[k + 2]});
     }
-    Options const opts{Boundary::periodic, h[12], integer(h[13]), h[14], false};
+    Options const opts{Boundary::periodic, h[12], integer(h[13]), h[14], cuda};
     Buffer boxes;
     console([&] {
         auto const data = file->openDataSet("layout");
@@ -260,7 +260,7 @@ std::unique_ptr<Euler> Euler::restore(std::string const &path) {
         }
         mesh.push_back({integer(boxes[k], getOptions().amr.levels), amr::Region<3>(lo, hi)});
     }
-    auto s = std::make_unique<Impl>(mesh, width, std::move(medium), opts);
+    auto s = Impl::create(mesh, width, std::move(medium), opts);
     transfer<false>(file, *s);
     euler_detail::checked([&] { s->gas.checkOwnedRestart(true); });
     s->time = h[6];

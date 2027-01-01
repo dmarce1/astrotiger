@@ -725,12 +725,10 @@ void run(Options const& options) {
             throw std::invalid_argument("AMR gravity requires nonrotating 3D Newtonian hydro");
     } else if (boundaryFV || fixedHydro) {
         detail::checkBoundaryFV(name, options);
-    } else if (periodicDG) {
+    } else if (periodicDG || movingFld) {
         if (!options.amr.distributed && amr::distributed::sites() > 1) {
             throw std::invalid_argument(name + " requires amr.distributed on multiple localities");
         }
-    } else if (movingFld) {
-        detail::requireCpu(name);
     } else if (coupled) {
         if (options.grid.boxLength != 1 || options.hydro.eos != "ideal" ||
             !options.run.mode.empty() || options.reacting() || options.radiation.grouped()) {

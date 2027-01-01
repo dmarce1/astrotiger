@@ -49,6 +49,11 @@ public:
     Stats step(double const *extinction, double travel);
     void store(double *values);
     Stats transport(double *values, double const *extinction, double travel);
+    // Moving Euler pack. The first two arrays are inverse density and
+    // heat. The remaining rows hold velocity and the band energies.
+    // Replace only on collective success with [bands, heat] then [dv, work].
+    Stats moving(double *pack, std::vector<MaterialBand> const &bands, double const *extinction,
+        MaterialUnits units, double dt, double travel, bool fixed, bool absorbs);
     std::size_t bytes() const;
     std::size_t packets() const;
 

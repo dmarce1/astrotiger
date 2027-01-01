@@ -4,11 +4,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <memory>
 #include <stdexcept>
 #include <vector>
 
 #include "amr_collectives.hpp"
 #include "fld_euler.hpp"
+#include "fld_material.hpp"
 
 namespace fld {
 
@@ -57,6 +59,7 @@ struct Euler::Impl {
     std::vector<Shift> shift;
     struct Thermal { double emit, retain, blackbody; };
     std::vector<Thermal> thermal;
+    std::vector<gpu::MaterialBand> deviceBands;
     std::vector<double> extinction;
     // G energies per cell followed by ghost rows for multigroup. The
     // trial holds G energies plus internal energy for owned cells only.
@@ -67,6 +70,7 @@ struct Euler::Impl {
     std::vector<Gas::Fields> backup;
 
     Impl(Layout const &, int, EulerMedium, Options);
+    static std::unique_ptr<Impl> create(Layout const &, int, EulerMedium, Options);
     void plan();
     void mechanics(double dt);
     void groupedMechanics(double dt);

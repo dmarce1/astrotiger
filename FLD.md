@@ -329,7 +329,7 @@ from two localities with the same band and gas checks.
 ## Moving gas with gray or multigroup FLD
 
 Use `--run.problem=fld_euler` for periodic 3D gamma-law gas and gray or multigroup FLD
-on the unit cube. The executable uses the CPU [coupled stepper](include/fld_euler.hpp)
+on the unit cube. The executable uses the [coupled stepper](include/fld_euler.hpp)
 even when built with testing disabled. Use `--run.problem=fld` for the
 stationary gray and multigroup solvers.
 
@@ -380,7 +380,7 @@ band energies. The callback receives all bands of one cell at a time.
   entering the next gas stage. Restarts use the saved tolerance.
 * Use third-order modal RK gas with $\gamma=5/3$, full light speed and a
   power-of-two base width of at least four. The run excludes gravity,
-  reactions, Compton redistribution and CUDA. Leave `amr.levels=0` for uniform
+  reactions and Compton redistribution. Leave `amr.levels=0` for uniform
   evolution. Both patch and octree layouts support subcycled or synchronous
   gas steps. Each accepted coarse step gets one composite radiation solve.
 * The driver initially samples the profile on refined leaves. Later it
@@ -485,7 +485,40 @@ energy integrated over the fixed band and $w_g=q_g/(1+q_g)$, solve
 $h'+\sum_g w_g B_g(T(h'))=h+\sum_g w_g E_{*,g}$ by bracketed Newton
 iteration. A scattering-only band contributes no thermal term.
 
+### CUDA for moving gas
+
+Configure with `-DOCTOII_CUDA=ON`. For a single GPU, set `OCTOII_CUDA=1`
+before the first example above. For multiple HPX localities, set it on
+every rank and assign a distinct GPU to each process with your launcher.
+Keep `--amr.distributed=true`. A forced CUDA request fails if any owner
+lacks a usable device. The default is CPU. In a CUDA build, `auto` selects
+FLD on the GPU from 4096 base cells when a GPU is available. All owners
+must agree on the FLD backend. Gas advances use the existing AMR hydro
+backend selection.
+
+The device computes radiation advection, pressure recoil, midpoint work
+and frequency shifts on the composite face graph. The same CUDA FLD
+hierarchy solves diffusion for each band. The material kernel uses the
+local gas density to solve for a single final temperature. HPX exchanges
+velocity and all band energies together for the moving face update.
+The host applies the accepted increments to the gas modes, manages the
+mesh and writes checkpoints. Device scratch is rebuilt on a regrid or
+restart. A checkpoint can move between CPU and GPU and between different
+numbers of HPX localities. Keep the physical inputs and limiter unchanged.
+
+The driver reports `transport=cuda` and a `fld_euler_cuda` row for each
+active locality. Device indices are local to the process. Two ranks with
+separate visibility masks can both report device zero.
+
+### Moving gas checks
+
 For the executable tests, build `octoII` and `compare_fld_euler`.
+`Problems.FldEulerCuda` compares gray and three-band CUDA checkpoints
+against CPU fields on both a uniform tube and an evolving octree.
+Set `OCTOII_FLD_EULER_CUDA_LAUNCHER` to a two-locality launcher prefix
+that assigns a separate GPU per process to enable
+`AmrDistributed.FldEulerCuda`. The test includes restarts across owner
+counts and device backends.
 `Problems.FldEuler` checks the full driver and an interior restart.
 `AmrDistributed.FldEulerCli` also compares one and two HPX localities,
 including restarts in both directions, when `OCTOII_AMR_LAUNCHER` is set.
