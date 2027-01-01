@@ -1112,6 +1112,7 @@ if(BUILD_TESTING)
   set_tests_properties(Problems.Tov_InvalidGamma Problems.Tov_InvalidBox PROPERTIES WILL_FAIL TRUE)
   add_executable(fo_ccz4_tests tests/test_fo_ccz4.cpp tests/test_fo_ccz4_wave.cpp
     tests/test_valencia.cpp tests/test_valencia_coupled.cpp
+    tests/test_valencia_frame_path.cpp
     tests/test_valencia_shock.cpp tests/test_valencia_atmosphere.cpp
     tests/test_kerr_schild.cpp tests/test_kerr_schild_run.cpp
     tests/test_schwarzschild_puncture.cpp

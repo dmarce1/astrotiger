@@ -293,6 +293,15 @@ public:
     template <class Model>
     static void subcells(auto const &u, auto &rate, auto &flux, auto const &params,
         double inverseWidth, auto &&derivative) {
+        // A system may specialize its limited internal volume while
+        // preserving the shared strong-form DG exterior face operator.
+        if constexpr (D == 3 && N == 3 && requires {
+            Model::limitedVolume(u, rate, flux, params, inverseWidth, derivative);
+        }) {
+            if (Model::limitedVolume(u, rate, flux, params, inverseWidth, derivative)) {
+                return;
+            }
+        }
         std::array<std::array<Bounds, D>, points> speeds;
         for (int p = 0; p < points; ++p) {
             rate[p] = Model::template rhs<D>(u[p], derivative(p), params, flux[p], speeds[p].data());
