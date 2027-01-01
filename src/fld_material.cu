@@ -85,7 +85,7 @@ struct Sweep {
 // In the CPU normalization H + sum E_g is conserved. Eliminate each E'_g
 // to obtain a monotone scalar equation for the common gas heat H'.
 __device__ bool exchange(double *cell, MaterialBand const *bands, std::size_t groups,
-    MaterialUnits units, double lightTravel) {
+    MaterialUnits units, double lightTravel, bool moving) {
     double const initial = cell[groups] / units.gasUnit;
     if (
 #ifndef NDEBUG
@@ -175,7 +175,9 @@ __device__ bool exchange(double *cell, MaterialBand const *bands, std::size_t gr
             // Update the material with exactly the radiation change. Check
             // even the small difference against the independently solved heat.
             if (!(fabs(initial - change - heat) <= 1.e-10 * heat)) return false;
-            cell[groups] -= units.gasUnit * change;
+            // Moving gas uses the converged heat, including when almost
+            // the entire initial reservoir was transferred to radiation.
+            cell[groups] = moving ? heat : cell[groups] - units.gasUnit * change;
             return cell[groups] > 0 && isfinite(cell[groups]);
         }
         if (residual > 0) hi = heat;
@@ -187,21 +189,25 @@ __device__ bool exchange(double *cell, MaterialBand const *bands, std::size_t gr
 }
 
 __global__ void exchangeCells(double *values, std::size_t cells, MaterialBand const *bands,
-    std::size_t groups, MaterialUnits units, double lightTravel, int *status) {
+    std::size_t groups, MaterialUnits units, double lightTravel, int *status,
+    double const *specificVolume) {
     std::size_t const i = std::size_t(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (i < cells && !exchange(values + i * (groups + 1), bands, groups, units, lightTravel))
+    if (i >= cells) return;
+    if (specificVolume) units.tempFactor *= specificVolume[i];
+    if (!exchange(values + i * (groups + 1), bands, groups, units, lightTravel, specificVolume != nullptr))
         atomicOr(status, 1);
 }
 
 }    // namespace
 
 void couple(double *values, std::size_t cells, MaterialBand const *bands, std::size_t groups,
-    MaterialUnits units, double lightTravel, int *status, cudaStream_t stream) {
+    MaterialUnits units, double lightTravel, int *status, cudaStream_t stream,
+    double const *specificVolume) {
     if (!cells) return;
     constexpr unsigned threads = 128;
     auto const blocks = static_cast<unsigned>(1 + (cells - 1) / threads);
     exchangeCells<<<blocks, threads, 0, stream>>>(
-        values, cells, bands, groups, units, lightTravel, status);
+        values, cells, bands, groups, units, lightTravel, status, specificVolume);
     astro_cuda::check(cudaGetLastError(), "FLD material exchange launch");
 }
 

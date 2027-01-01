@@ -89,7 +89,7 @@ std::size_t Euler::Impl::project(Impl &next) {
 }
 
 std::size_t Euler::regrid(Layout const &layout, bool accept) {
-    auto next = std::make_unique<Impl>(layout, gas().baseWidth(), impl_->medium, impl_->options);
+    auto next = Impl::create(layout, gas().baseWidth(), impl_->medium, impl_->options);
     auto const bytes = impl_->project(*next);
     if (ed::dist::maximum({double(!accept), 0., 0., 0.})[0])
         throw std::runtime_error("FLD owner rejected the new layout");

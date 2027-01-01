@@ -15,6 +15,7 @@
 
 #include "amr_collectives.hpp"
 #include "cuda_common.cuh"
+#include "fld_euler_gpu.cuh"
 #include "fld_gpu.hpp"
 #include "fld_gpu_reduce.cuh"
 
@@ -236,7 +237,7 @@ struct Engine::Impl {
     Buffer<double> values, spatial;
     Buffer<MaterialBand> bands;
     double maxAbsorption = 0.;
-    bool varying = false, material = false, interleaved = false;
+    bool varying = false, material = false, interleaved = false, moving = false;
     MaterialUnits units{};
     std::size_t groups = 0, size = 0;
 
@@ -530,6 +531,7 @@ void Engine::load(double const *values, std::size_t groups, bool interleaved, do
     d.groups = groups;
     d.interleaved = interleaved;
     d.varying = spatial != nullptr;
+    d.moving = false;
     d.material = bands != nullptr;
     d.units = units;
     d.size = 0;
@@ -583,7 +585,7 @@ Stats Engine::step(double const *extinction, double travel) {
                 throw std::runtime_error("CUDA FLD material solve failed");
             check(cudaMemsetAsync(d.status.data(), 0, sizeof(int), d.stream), "FLD source flag");
             couple(d.values.data(), d.n, d.bands.data(), d.groups, d.units, travel, d.status.data(),
-                d.stream);
+                d.stream, d.moving ? d.spatial.data() : nullptr);
             int failed;
             d.read(&failed, d.status.data(), 1);
             if (failed)
@@ -600,6 +602,58 @@ void Engine::store(double *values) {
     auto &d = *impl_;
     d.local([&] { d.read(values, d.values.data(), d.size); });
     d.vote();
+}
+
+Stats Engine::moving(double *pack, std::vector<MaterialBand> const &bands, double const *extinction,
+    MaterialUnits units, double dt, double travel, bool fixed, bool absorbs) {
+    auto &d = *impl_;
+    auto const groups = bands.size();
+    auto const fields = groups + 3;
+    d.interleaved = true;
+    d.varying = false;
+    d.material = absorbs;
+    d.units = units;
+    d.groups = groups;
+    d.failure = {};
+    d.local([&] {
+        auto const limit = std::numeric_limits<std::size_t>::max() / sizeof(double);
+        if (!groups || fields > std::numeric_limits<int>::max() ||
+            groups + 5 > limit / (std::size_t(d.n) + d.receive.count()))
+            throw std::length_error("Moving FLD CUDA buffer size");
+        d.size = (groups + 5) * d.n;
+        d.values.reserve(d.size);
+        d.spatial.reserve(d.size + fields * d.receive.count());
+        d.spatial.upload(pack, d.size);
+        if (!d.moving) {
+            // The moving solver has immutable frequency edges and opacities
+            // for the lifetime of this hierarchy.
+            d.bands.upload(bands.data(), groups);
+            d.maxAbsorption = 0.;
+            for (auto const &b : bands)
+                d.maxAbsorption = std::max(d.maxAbsorption, b.absorption);
+            if (!fixed) {
+                d.staging.resize(fields * std::max(d.send.count(), d.receive.count()));
+                d.wire.reserve(d.staging.size());
+            }
+        }
+        check(cudaStreamSynchronize(nullptr), "Moving FLD upload");
+        d.moving = true;
+    });
+    d.vote();
+    if (!fixed) d.halos(d.n ? d.spatial.data() + 2ull * d.n : nullptr, int(fields));
+    d.local([&] {
+        check(cudaMemsetAsync(d.status.data(), 0, sizeof(int), d.stream), "Moving FLD status");
+        movingFaces<<<blocks(d.n), threads, 0, d.stream>>>(d.levels.front().a, d.faces,
+            d.spatial.data(), d.values.data(), d.bands.data(), groups, dt / d.opts.dx, fixed,
+            d.status.data());
+        int failed;
+        d.read(&failed, d.status.data(), 1);
+        if (failed) throw std::runtime_error("Invalid moving FLD trial");
+    });
+    d.vote();
+    auto const result = step(extinction, travel);
+    store(pack);
+    return result;
 }
 
 Stats Engine::transport(double *values, double const *extinction, double travel) {

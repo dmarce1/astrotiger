@@ -10,6 +10,9 @@
 
 #include "constants.hpp"
 #include "fld_euler_detail.hpp"
+#ifdef OCTOII_FLD_CUDA
+#include "fld_gpu.hpp"
+#endif
 #include "planck.hpp"
 #include "thermal_root.hpp"
 
@@ -26,7 +29,7 @@ Euler::Euler(Layout const &layout, int width, EulerMedium m, Gas::Initial const 
 
 Euler::Euler(Layout const &layout, int width, EulerMedium m, Gas::Initial const &initial,
     GroupInitial const &radiation, Options opts)
-  : Euler(std::make_unique<Impl>(layout, width, std::move(m), opts)) {
+  : Euler(Impl::create(layout, width, std::move(m), opts)) {
     impl_->gas.initialize(initial);
     ed::checked([&] {
         for (std::size_t p = 0; p < layout.size(); ++p) {
@@ -113,6 +116,35 @@ EulerStep Euler::couple(double start, double dt, bool accept) {
     if (!vote[0] || vote[0] != -vote[1] || vote[2] != -vote[3])
         throw std::invalid_argument("Inconsistent accepted FLD gas interval");
 
+#ifdef OCTOII_FLD_CUDA
+    if (s.options.cuda) {
+        // Pack two local fields (specific volume and internal energy)
+        // and the G+3 fields needed by the common face exchange.
+        auto const n = ownedCells();
+        s.cells([&](auto p, auto j, auto i) {
+            auto const &u = gas().state(p);
+            double const inv = 1. / u[3][0][j];
+            s.trial[i] = inv;
+            s.trial[n + i] = heat(u, j);
+            auto *row = s.trial.data() + 2 * n + i * (s.groups + 3);
+            for (int d = 0; d < 3; ++d) row[d] = u[d][0][j] * inv;
+            std::copy_n(s.light.data() + i * s.groups, s.groups, row + 3);
+        });
+        auto const c = getCodeConstants();
+        double const temp = (Gas::State::kGamma - 1.) * m.molecularWeight * c.amu / c.kB;
+        auto &engine = gpu::Access::get(s.diffusion);
+        auto const before = engine.bytes();
+        auto const r = engine.moving(s.trial.data(), s.deviceBands, s.extinction.data(),
+            {1., 1., temp, c.aR}, dt, c.c * dt, m.fixedMaterial, s.absorbs);
+        ed::checked([&] {
+            if (!accept) throw std::runtime_error("FLD gas interval rejected");
+        });
+        s.publish();
+        ++s.steps;
+        s.time = end;
+        return {dt, {r.cycles, r.relativeResidual}, s.faceBytes, engine.bytes() - before - s.faceBytes};
+    }
+#endif
     if (!m.fixedMaterial) {
         if (s.groups == 1) s.mechanics(dt);
         else s.groupedMechanics(dt);
@@ -253,7 +285,8 @@ void Euler::Impl::publish() {
         double const ratio = absorbs ? next / old : 1.;
         double const cool = std::min(1., ratio);
         ed::Trace const zero{};
-        auto const &dv = medium.fixedMaterial ? zero : change[i];
+        double const *dv = medium.fixedMaterial ? zero.data() :
+            options.cuda ? trial.data() + (groups + 1) * offsets.back() + 4 * i : change[i].data();
         std::array<double, 3> v{};
         double kinetic = 0.;
         if (cool < 1.) for (int d = 0; d < 3; ++d) {

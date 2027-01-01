@@ -17,6 +17,16 @@
 namespace fld {
 namespace ed = euler_detail;
 
+std::unique_ptr<Euler::Impl> Euler::Impl::create(Layout const &layout, int width,
+    EulerMedium medium, Options opts) {
+    if (!opts.cuda) return std::make_unique<Impl>(layout, width, std::move(medium), opts);
+    // Do not enter the next halo or checkpoint operation if a peer could
+    // not allocate its device hierarchy. Includes owners without leaves.
+    std::unique_ptr<Impl> state;
+    ed::checked([&] { state = std::make_unique<Impl>(layout, width, std::move(medium), opts); });
+    return state;
+}
+
 Euler::Impl::Impl(Layout const &layout, int width, EulerMedium m, Options opts)
   : gas(width, getOptions().amr.levels, layout,
         ed::dist::partition<3>(layout, getOptions().amr.levels, ed::dist::sites(), false),
@@ -30,7 +40,7 @@ Euler::Impl::Impl(Layout const &layout, int width, EulerMedium m, Options opts)
         absorbs |= absorption > 0;
         extinction.push_back(chi);
     };
-    if (opts.boundary != Boundary::periodic || opts.cuda ||
+    if (opts.boundary != Boundary::periodic ||
         !(medium.molecularWeight > 0 && std::isfinite(medium.molecularWeight)) ||
         gas.reacting() || getOptions().hydro.weno())
         throw std::invalid_argument("Expected a periodic FLD DG gas");
@@ -55,16 +65,24 @@ Euler::Impl::Impl(Layout const &layout, int width, EulerMedium m, Options opts)
             lower = upper;
         }
     }
-    if (groups > 1 && absorbs) thermal.resize(groups);
+    if (opts.cuda) {
+        deviceBands.reserve(groups);
+        if (groups == 1)
+            deviceBands.push_back({std::numeric_limits<double>::infinity(), medium.absorption});
+        for (auto const &band : bands) deviceBands.push_back({band.upper, band.absorption});
+    } else if (groups > 1 && absorbs) thermal.resize(groups);
     offsets.reserve(gas.size() + 1);
     offsets.push_back(0);
     for (std::size_t p = 0; p < gas.size(); ++p) {
         auto const n = gas.owns(p) ? gas.region(p).box.volume() : 0;
         offsets.push_back(offsets.back() + n);
     }
-    if (offsets.back() > trial.max_size() / (groups + 1))
+    // CUDA reuses the input for both the returned radiation/heat rows
+    // and the four velocity/work increments. No second host change array.
+    auto const fields = groups + (opts.cuda ? 5 : 1);
+    if (offsets.back() > trial.max_size() / fields)
         throw std::length_error("Too many FLD group values");
-    trial.resize((groups + 1) * offsets.back());
+    trial.resize(fields * offsets.back());
     if (medium.fixedMaterial) light.resize(groups * offsets.back());
     if (!medium.fixedMaterial) plan();
 }
@@ -107,7 +125,7 @@ void Euler::Impl::plan() {
             l ? scale(a) : 0., r ? scale(b) : 0.});
     }
     trace.resize(offsets.back() + ghosts.size());
-    change.resize(offsets.back());
+    if (!options.cuda) change.resize(offsets.back());
     if (trace.size() > light.max_size() / groups)
         throw std::length_error("Too many FLD halo values");
     light.resize((groups == 1 ? offsets.back() : trace.size()) * groups);

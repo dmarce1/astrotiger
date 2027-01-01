@@ -74,7 +74,7 @@ public:
 
     // Synchronized state only. One file, independent of the HPX owner cut.
     void save(std::string const &path) const;
-    static std::unique_ptr<Euler> restore(std::string const &path);
+    static std::unique_ptr<Euler> restore(std::string const &path, bool cuda = false);
 
 private:
     struct Impl;

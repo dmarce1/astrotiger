@@ -24,7 +24,8 @@ struct MaterialUnits {
 // The caller clears status before the launch and checks it before accepting
 // the batch. Bit zero means at least one material solve failed.
 void couple(double *values, std::size_t cells, MaterialBand const *bands, std::size_t groups,
-    MaterialUnits units, double lightTravel, int *status, cudaStream_t stream);
+    MaterialUnits units, double lightTravel, int *status, cudaStream_t stream,
+    double const *specificVolume = nullptr);
 #endif
 
 }    // namespace fld::gpu
