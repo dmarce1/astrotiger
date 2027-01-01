@@ -25,16 +25,19 @@ def _interval(history, j, k, prior, age, origin, bulk):
             if (not np.isfinite(data).all() or np.any(data[:, 6:8] <= 0)
                     or np.any(data[:, 8] < 0) or np.any(data[:, 9] > 0)):
                 raise ValueError("Invalid tracer thermodynamics, position or velocity")
-        m = history.seeds[block, 0]
+        # In-memory float32 masses fit individually but can overflow in energy products.
+        m = np.asarray(history.seeds[block, 0], dtype=float)
         v, v0 = new[:, 3:6] - bulk, old[:, 3:6] - bulk
         r = new[:, :3] - origin - age*bulk
         vv = _dot(v, v)
-        energy = 0.5*vv + new[:, 9]
+        # Keep the two specific energies strided as in a native double history.
+        thermal, phi = np.asarray(new[:, 8:10], dtype=float).T
+        energy = 0.5*vv + phi
         escaped = energy > 0
         if np.any(escaped & (_dot(v, r) <= 0)):
             raise ValueError("Mechanically unbound tracer is not outgoing")
         change += m[escaped != (0.5*_dot(v0, v0) + old[:, 9] > 0)].sum()
-        uncertain += m[~escaped & (energy + new[:, 8] > 0)].sum()
+        uncertain += m[~escaped & (energy + thermal > 0)].sum()
         bound += m[~escaped].sum()
         if not escaped.any():
             continue
@@ -44,13 +47,17 @@ def _interval(history, j, k, prior, age, origin, bulk):
         mass = m*escaped
         unbound += mass.sum()
         kinetic += 0.5*(mass @ vv)
-        internal += mass @ new[:, 8]
-        potential -= mass @ new[:, 9]
+        internal += mass @ thermal
+        potential -= mass @ phi
         dv = v - r/age
         error += mass @ _dot(dv, dv)
         dv = v - v0
         drift += mass @ _dot(dv, dv)
-        dilution += mass @ np.abs((new[:, 6]/old[:, 6])*(age/prior)**3 - 1)
+        # A narrow density ratio can round a failed homology check to zero.
+        ratio = np.divide(new[:, 6], old[:, 6], dtype=float)
+        ratio *= (age/prior)**3
+        ratio -= 1
+        dilution += mass @ np.abs(ratio, out=ratio)
     if not kinetic or not unbound:
         raise ValueError("No freely expanding ejecta")
     checks = dict(rms_velocity_residual=sqrt(error/(2*kinetic)),
@@ -82,7 +89,7 @@ def assess(history, *, explosion_s, origin, bulk, intervals=2, tolerance=0.05):
         seeds = history.seeds[start:start+8192]
         x = seeds[:, 1:]
         if (not np.isfinite(seeds).all() or np.any(seeds[:, 0] <= 0)
-                or np.any(x < 0) or np.any(np.abs(x.sum(axis=1) - 1.) > 1.e-12)):
+                or np.any(x < 0) or np.any(np.abs(x.sum(axis=1, dtype=float) - 1.) > 1.e-12)):
             raise ValueError("Invalid seed mass or composition")
     times = history.times
     k = len(times) - 1
@@ -96,9 +103,9 @@ def assess(history, *, explosion_s, origin, bulk, intervals=2, tolerance=0.05):
             j = int(np.searchsorted(times[:k], last - gap, side="right")) - 1
             if j >= 0 and last - float(times[j]) < gap:
                 j -= 1
-            if j < 0 or times[j] <= explosion_s or not isfinite(age):
+            prior = float(times[j]) - explosion_s if j >= 0 else 0.
+            if prior <= 0 or not isfinite(age):
                 raise ValueError("Insufficient positive expansion ages separated by 10%")
-            prior = float(times[j]) - explosion_s
             results.append(_interval(history, j, k, prior, age, origin, bulk))
             k = j
     worst = float(max(max(item["metrics"].values()) for item in results))

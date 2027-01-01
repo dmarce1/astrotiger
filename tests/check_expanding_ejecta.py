@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 import numpy as np
@@ -127,6 +128,54 @@ class Expansion(unittest.TestCase):
                     else:
                         with self.assertRaisesRegex(ValueError, "free expansion"):
                             remap(*args, tolerance=dtype(limit), freeze_cold=True)
+
+    def test_single_precision_budget(self):
+        # Each mass and specific energy fits in float32, but their product does not.
+        seeds = self.seeds.astype(np.float32)
+        seeds[:, 1:] = .5
+        rows = self.rows.astype(np.float32)
+        reference = assess(SimpleNamespace(times=self.times, seeds=seeds.astype(float),
+                                           rows=rows.astype(float)), **self.options)
+        for data in (rows, rows.astype(float)):
+            with self.subTest(row_dtype=data.dtype):
+                actual = assess(SimpleNamespace(times=self.times, seeds=seeds, rows=data),
+                                **self.options)
+                self.assertEqual(json.dumps(actual, allow_nan=False), json.dumps(reference))
+
+    def test_single_precision_seeds(self):
+        seeds = self.seeds.astype(np.float32)
+        seeds[:, 1:] = .5
+        seeds[0, 1:] = 1., 2.**-26  # Sums to one only if rounded in float32.
+        h = SimpleNamespace(times=self.times, seeds=seeds, rows=self.rows)
+        with self.assertRaisesRegex(ValueError, "seed mass or composition"):
+            assess(h, **self.options)
+
+    def test_single_precision_dilution(self):
+        times = np.array([1., 2., 6.])
+        rows = np.zeros((3, 1, 10), dtype=np.float32)
+        rows[:, 0, 0], rows[:, 0, 3] = times * 2.**26, 2.**26
+        rows[:, 0, 6], rows[:, 0, 7] = [21.6, 2.7, .1], 1.e6
+        h = SimpleNamespace(times=times, seeds=np.array([[1., 1.]]), rows=rows)
+        options = dict(explosion_s=0., origin=[0.]*3, bulk=[0.]*3, tolerance=1.e-10)
+        # The represented densities do not obey the exact factor of 27.
+        result = assess(h, **options)
+        h.rows = rows.astype(float)
+        reference = assess(h, **options)
+        self.assertFalse(reference["passed"])
+        self.assertEqual(result, reference)
+
+    def test_single_precision_time(self):
+        # Rounding the explosion time to the sample dtype erases the first age.
+        epoch = 1. - 2.**-26
+        times = np.array([1., 2., 4.], dtype=np.float32)
+        ages = times.astype(float) - epoch
+        rows = np.zeros((3, 1, 10))
+        rows[:, 0, 0], rows[:, 0, 3] = ages * 2.**26, 2.**26
+        rows[:, 0, 6], rows[:, 0, 7] = ages**-3, 1.e6
+        h = SimpleNamespace(times=times, seeds=np.array([[1., 1.]]), rows=rows)
+        result = assess(h, explosion_s=epoch, origin=[0.]*3, bulk=[0.]*3)
+        self.assertTrue(result["passed_tighter"])
+        self.assertEqual(result["intervals"][0]["prior_age_s"], ages[0])
 
     def test_first_interval_can_fail(self):
         self.rows[0, :2, 6] /= 1.04
