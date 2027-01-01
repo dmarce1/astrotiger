@@ -971,6 +971,20 @@ if(BUILD_TESTING)
       add_test(NAME AbelHydro.Live2LPT COMMAND ${Python3_EXECUTABLE} -B
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_abel_lpt.py $<TARGET_FILE:octoII>
         --compare $<TARGET_FILE:compare_patch_fields> --launcher "${OCTOII_AMR_LAUNCHER}")
+      if(OCTOII_DISTRIBUTED_2LPT AND OCTOII_AMR_LAUNCHER)
+        add_executable(amr_live_lpt_dump tests/amr_live_lpt_dump.cpp)
+        target_link_libraries(amr_live_lpt_dump PRIVATE HDF5::HDF5)
+        function(add_live_lpt_test name)
+          add_test(NAME AmrDistributed.Live2LPT.${name} COMMAND ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_amr_live_lpt.py $<TARGET_FILE:octoII>
+            --reader $<TARGET_FILE:amr_live_lpt_dump> ${ARGN}
+            --launcher "${OCTOII_AMR_LAUNCHER}")
+          set_tests_properties(AmrDistributed.Live2LPT.${name} PROPERTIES PROCESSORS 2 TIMEOUT 1000
+            ENVIRONMENT "APEX_DISABLE=1;OPENBLAS_NUM_THREADS=1;OMP_NUM_THREADS=1")
+        endfunction()
+        add_live_lpt_test(none --chemistry none)
+        add_live_lpt_test(modern_early --chemistry modern --early-abel)
+      endif()
     endif()
     problem_test(AbelCosmology --run.problem=cosmology_3d --lpt.sigma8=0 --grid.cellsPerAxis=4
       --initial.particleCount=128 --lpt.closePack=true --abel.hydro=true --run.finalTime=1e-5)

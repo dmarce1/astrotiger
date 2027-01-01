@@ -278,7 +278,7 @@ d::WorkerReply run(d::OwnerSlot<Mesh> &slot, Command job) {
                         return formation && stellar::form(mesh, job.length, dt, *formation, step, field);
                     });
                 if (change)
-                    settle(mesh, job.length, mean, work, refreshed.phi, routing, job.time);
+                    settle(mesh, job.length, mean, work, refreshed.phi, routing, endpoint.frameScale);
                 return result;
             }
         }
