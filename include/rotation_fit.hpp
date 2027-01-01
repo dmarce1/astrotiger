@@ -42,12 +42,14 @@ struct RotationFit {
     }
     // Symmetric pivoting leaves unconstrained rotations at zero.
     // Check the original equations, including any dependent rows.
-    static Impulse solve(Tensor const &inertia, Impulse rhs, long double scale, long double raw) {
+    static Impulse solve(Tensor const &inertia, Impulse rhs, long double scale, long double raw,
+        long double rounding) {
         auto j = inertia;
         auto const target = rhs;
         std::array<int, 3> order{0, 1, 2};
         long double const largest = std::max({j[0][0], j[1][1], j[2][2]});
-        constexpr long double tol = 2048 * std::numeric_limits<long double>::epsilon();
+        // Input rounding limits both the numerical rank and the attainable residual.
+        long double const tol = std::max(2048 * std::numeric_limits<long double>::epsilon(), rounding);
         long double const pivotFloor = tol * std::max(raw, largest);
         int rank = 0;
         for (int k = 0; k < 3; ++k) {
@@ -82,7 +84,8 @@ struct RotationFit {
             throw std::domain_error("infeasible angular impulse");
         return z;
     }
-    Impulse fit(long double capacity, Impulse const &force, Impulse torque, Vector &center) const {
+    Impulse fit(long double capacity, Impulse const &force, Impulse torque, Vector &center,
+        long double rounding = 0) const {
         Impulse c{};
         Tensor j{};
         for (int i = 0; i < 3; ++i) {
@@ -110,7 +113,7 @@ struct RotationFit {
         long double const scale = magnitude(terms) + magnitude(torque);
         for (int i = 0; i < 3; ++i)
             torque[i] = shift[i] - torque[i];
-        return solve(j, torque, scale, second[0][0] + second[1][1] + second[2][2]);
+        return solve(j, torque, scale, second[0][0] + second[1][1] + second[2][2], rounding);
     }
 };
 

@@ -73,7 +73,7 @@ def check_thermal(records, invoke, check):
                 fixed = ["--run.problem=" + alias.replace("_", "-"), f"--grid.cellsPerAxis={width}",
                          "--run.finalTime=1", "--amr.levels=1", "--amr.threshold=0.98",
                          "--amr.regridInterval=0", "--radiation.clightRsla=1"]
-                log = invoke(*fixed, "--amr.subcycle=false", *layout)
+                log = invoke(*fixed, "--amr.subcycle=false", *layout, timeout=180 if degree == 3 else 45)
                 fields = _fields(log)
                 # The center cells share one physical luminosity, including after refinement.
                 power = 1.e38 if prefix == "ensman_heating" else 0.

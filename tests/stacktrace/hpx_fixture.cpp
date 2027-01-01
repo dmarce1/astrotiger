@@ -26,7 +26,15 @@
 HPX_PLAIN_ACTION(crash_marker_stacktrace_worker, inspect_stacktrace_worker_action);
 
 [[gnu::noinline]] void crash_marker_stacktrace_fpe() {
-    std::feraiseexcept(FE_DIVBYZERO);
+    // Traps are optional on AArch64. Still exercise the HPX signal handler
+    // there, but require main to have enabled the trap wherever supported.
+    int const previous = feenableexcept(FE_DIVBYZERO);
+    if (previous == -1) {
+        std::fprintf(stderr, "FE_DIVBYZERO traps unavailable, raising SIGFPE directly\n");
+        raise(SIGFPE);
+    } else if (previous & FE_DIVBYZERO) {
+        std::feraiseexcept(FE_DIVBYZERO);
+    }
 }
 
 bool processOptions(int, char*[]) {
