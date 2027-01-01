@@ -93,9 +93,9 @@ void ThermalSystem::heat(double dt) {
     }
     for (std::size_t i = 0; i < n; ++i) u[i] = dust[i].thermal;
 
-    // Reuse Planck integrals across overlaps and linear iterations if
-    // the table fits within linear workspace. Stream wider tables.
-    bool const cache = groups <= 2 * (n + r) / n;
+    // Allow the 4-bin, 8-group table for up to eight fine dust cells.
+    // Keep the linear workspace allowance for larger overlap systems.
+    bool const cache = groups <= std::max(std::size_t{256}, 2 * (n + r)) / n;
     if (cache) bands_.resize(n * groups);
     bool refresh = true;
     bool const variable = m_.varyingOpacity();
