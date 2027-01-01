@@ -287,14 +287,18 @@ def _replay(history, initial, rtol=1.e-7, max_step=math.inf, freeze_cold=False,
             if temp <= cutoff:
                 frozen += dt
                 continue
-            fraction = (cutoff - temp0) / (temp - temp0)
+            span = temp - temp0
+            fraction = (cutoff - temp0) / span
             frozen += fraction*dt
-            dt *= 1-fraction
+            # As in fixed-Ye replay, the cold fraction can round to one.
+            dt *= (temp - cutoff) / span
             rho0 += fraction*(rho - rho0)
             if rho0 < 25.:
                 raise ValueError("Cold crossing below active density range")
             if "he4" in fuel and rho0 > 1.e7:
                 raise ValueError("Cold helium freeze requires rho <= 1e7")
+            if dt <= 0.:
+                raise ValueError("Unrepresentable hot duration at cold crossing")
             temp0 = cutoff
         pristine = False
         state = _advance(model, state, rho0, temp0, rho, temp, dt, rtol, max_step,
