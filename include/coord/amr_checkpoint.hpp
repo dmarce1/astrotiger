@@ -52,6 +52,9 @@ class DiskCheckpoint {
             hsize_t const dims[]{rows, width};
             H5::DataSpace const space(2, dims);
             if constexpr (Write) return file.createDataSet(name, type, space);
+            // A dataset's raw storage properties do not describe links to
+            // another file. Check each root-level name before following it.
+            require(file.getLinkInfo(name).type == H5L_TYPE_HARD, "indirect dataset link");
             auto data = file.openDataSet(name);
             ::checkpoint::requireDataset(data, space, type, name, file.getFileName());
             auto const properties = data.getCreatePlist();
