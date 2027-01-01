@@ -233,7 +233,8 @@ void runAdaptive(Options const &options, std::string const &label, int width, do
         throw std::invalid_argument("Invalid static gravity AMR hierarchy");
     if (g.dimensions != 3 || g.solver != gravity::Method::multigrid ||
         (options.grid.order && options.grid.order != 2) ||
-        (!options.run.mode.empty() && options.run.mode != "multipole" && options.run.mode != "composite"))
+        (!options.run.mode.empty() && options.run.mode != "multipole" && options.run.mode != "composite" &&
+            !(options.run.mode == "smooth" && label.ends_with("_smooth"))))
         throw std::invalid_argument("Adaptive static gravity requires 3D order-two multipole multigrid");
     auto const count = amr::distributed::sites();
     if (a.distributed != (count > 1))

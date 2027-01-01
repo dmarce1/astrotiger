@@ -53,6 +53,48 @@ references. All use G = 1 and Φ → 0 at infinity.
   faces. The continuum cube center has Φ/(Gρa²) ≈ −9.52017. The grid
   samples are displaced from the center.
 
+## Smooth companions for G1 and G2
+
+Use `--run.mode=smooth` with `binary_potential` or `maclaurin_spheroid`.
+This selects isolated multipole boundaries and appends `_smooth` to the
+output case and CSV names. The uniform-grid defaults and the original
+sharp profiles are unchanged. On AMR the log reports the boundary algorithm
+as `mode=multipole`. The case label identifies the density.
+
+Both profiles sample the compact Ferrers law
+ρ = ρ₀ max(1 − m², 0)⁶ at cell centers. The density has five continuous
+derivatives across the surface. This matches the radial taper of the
+existing centered `gravity` benchmark.
+
+* G1 uses m = r/R for each body, preserving radii, centers and mass ratio.
+  Normalize each sampled component to its prescribed mass on the actual
+  leaves. Sum the exact spherical potentials and accelerations obtained
+  from the enclosed-mass polynomial. The exterior of each body is Keplerian.
+* G2 uses m² = (x²+y²)/a² + z²/c² with the original axes. The central
+  density 15015/1024 gives the same continuum mass as the unit-density
+  spheroid. The reported mesh mass is the midpoint integral. This is a
+  stratified static density test with its own exterior field. See
+  [Lanzoni & Ciotti (2003), Eqs. 4–6 and Appendix A](https://arxiv.org/pdf/astro-ph/0303553)
+  for the Ferrers model and [Terzić & Sprague (2007), §2.2](https://academic.oup.com/mnras/article-pdf/377/2/855/3503308/mnras0377-0855.pdf)
+  for the confocal integral. The reference uses 32-point Gauss–Legendre
+  quadrature in t = 1/√(c²+u), stopping at the surface for exterior points.
+  The sharp-only fractional-occupancy subdivisions do not apply here.
+
+To repeat the comparison with a CPU build configured with
+`-DOCTOII_DISTRIBUTED_GRAVITY=ON`, run
+
+```sh
+python3 -B benchmark/smooth_gravity.py ./build/octoII --output gravity_profiles
+```
+
+The script runs one HPX locality at base widths 16, 32, 64 and 128.
+The central half along each axis is refined once by two. The second-order
+multigrid solve uses an auxiliary mesh of width 2N and a degree-8 boundary
+expansion. Use `--degree 16` and a new output directory to check for a
+boundary error floor. The raw logs, `measurements.csv` and `orders.csv`
+contain volume-weighted relative L2 errors over all leaves and successive
+orders log₂(E(N)/E(2N)). The acceleration norm includes all three components.
+
 ## Time-dependent comparisons
 
 The gas uses OctoII's γ = 5/3 HLLC Euler state on a uniform Cartesian

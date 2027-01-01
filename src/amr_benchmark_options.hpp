@@ -31,9 +31,12 @@ inline constexpr bool parcelEnabled = false;
 
 inline constexpr std::string_view particleModes[]{"sphere", "wave", "2lpt", "boosted_wave"};
 
+inline bool supportsSmoothGravity(std::string_view name) {
+    return name == "binary_potential" || name == "maclaurin_spheroid";
+}
+
 inline bool staticGravityCase(std::string_view name) {
-    return name == "gravity" || name == "binary_potential" ||
-        name == "gravity_prism" || name == "maclaurin_spheroid";
+    return name == "gravity" || name == "gravity_prism" || supportsSmoothGravity(name);
 }
 
 inline void checkBenchmarkBuild(std::string const &name) {
@@ -125,7 +128,8 @@ inline void checkBenchmark(std::string const &name, Options const &options) {
             !(options.initial.totalMass > 0 && std::isfinite(options.initial.totalMass)))
             throw std::invalid_argument("dark_matter AMR requires positive bounded particleCount and totalMass");
     } else if (isolated) {
-        if ((!mode.empty() && mode != "multipole" && mode != "composite") || options.run.finalTime != 0)
+        bool const smooth = mode == "smooth" && supportsSmoothGravity(name);
+        if ((!mode.empty() && !smooth && mode != "multipole" && mode != "composite") || options.run.finalTime != 0)
             throw std::invalid_argument(name + " AMR requires multipole mode (or composite) and no final time");
         if (!std::has_single_bit(unsigned(width)) || width < 16 || width > 128)
             throw std::invalid_argument(name + " AMR requires a power-of-two width in [16,128]");

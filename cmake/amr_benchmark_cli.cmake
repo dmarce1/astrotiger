@@ -1,5 +1,11 @@
 if(BUILD_TESTING AND Python3_Interpreter_FOUND)
   octoii_catalog_check(Benchmarks benchmarks)
+  add_test(NAME Gravity.SmoothProfiles COMMAND ${Python3_EXECUTABLE} -B
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_smooth_gravity.py $<TARGET_FILE:octoII>)
+  if(OCTOII_DISTRIBUTED_GRAVITY)
+    add_test(NAME Gravity.SmoothProfilesAMR COMMAND ${Python3_EXECUTABLE} -B
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_smooth_gravity.py $<TARGET_FILE:octoII> --adaptive)
+  endif()
   function(octoii_benchmark_check name script)
     add_test(NAME AmrDistributed.Benchmark.${name} COMMAND ${Python3_EXECUTABLE} -B
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_amr_${script}.py $<TARGET_FILE:octoII>
