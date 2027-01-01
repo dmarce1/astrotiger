@@ -32,9 +32,15 @@ class Stream:
         mass = seeds[mask, 0] * seeds[mask, self.he]
         self.radial[frame] += np.bincount(bins, weights=mass, minlength=len(self.edges) + 1)
 
+    @staticmethod
+    def _clock_value(t):
+        # Compare represented times without narrowing to float32 or losing integer ticks.
+        return t.item() if isinstance(t, np.generic) else t
+
     def observe(self, cycle, row, switch):
         h = self.history
-        if cycle >= len(h.times) or h.times[cycle] != row['time_s']:
+        if (cycle >= len(h.times)
+                or self._clock_value(h.times[cycle]) != self._clock_value(row['time_s'])):
             raise ValueError('Tracer clock differs from accepted binary history')
         if not cycle and not row['L1_valid']:
             raise ValueError('Need initial L1 for donor tags')
@@ -46,12 +52,13 @@ class Stream:
             sl = slice(start, start + 8192)
             state, seeds, sample = self.state[sl], h.seeds[sl], h.rows[cycle, sl]
             if (not np.isfinite(sample).all() or np.any(sample[:, 6:8] <= 0)
+                    or np.any(sample[:, 8] < 0) or np.any(sample[:, 9] > 0)
                     or np.any(np.abs(sample[:, :3]) >= .5 * h.units[1] * h.units[2])):
                 raise ValueError('Invalid or escaped tracer')
             if not cycle:
                 if (not np.isfinite(seeds).all() or np.any(seeds[:, 0] <= 0)
                         or np.any(seeds[:, 1:] < 0)
-                        or np.any(abs(seeds[:, 1:].sum(axis=1) - 1.) > 1.e-12)):
+                        or np.any(abs(seeds[:, 1:].sum(axis=1, dtype=float) - 1.) > 1.e-12)):
                     raise ValueError('Invalid tracer seeds')
                 state[:] = (sample[:, :3] - saddle) @ axis > 0
                 he = seeds[:, 0] * seeds[:, self.he]
