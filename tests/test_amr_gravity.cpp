@@ -276,14 +276,272 @@ TEST(AmrGravity, RedistributionProtectsColdCellsAndLeavesOtherFieldsAlone) {
             }
         }
     }
-    // The box has ample heat, but the six face neighbors do not. Even
-    // a simultaneous credit far away must remain unapplied on failure.
-    auto const saved = u[4][0];
+    // The six faces alone cannot pay. Use the second shell and leave
+    // the much more distant simultaneous credit intact.
+    auto const prior = totalEnergy(mesh, 0.);
     work[0].assign(mesh.cells(), 0.);
     work[0][0] = -10.;
-    work[0][box.flatten({2, 2, 2})] = 10.;
+    auto const far = box.flatten({2, 2, 2});
+    work[0][far] = 10.;
+    ASSERT_NO_THROW(amr::gravity_work::apply(mesh, work));
+    EXPECT_NEAR(totalEnergy(mesh, 0.), prior, kKickTolerance);
+    EXPECT_EQ(work[0][far], 10.);
+    EXPECT_GT(u[4][0][0] - 50., 0.);
+    bool usedSecond = false;
+    forEach(box, [&](auto const &x) {
+        int hops = 0;
+        for (int d : x) hops += std::min(d, 4 - d);
+        auto const i = box.flatten(x);
+        if (hops == 2 && work[0][i] < 0.) usedSecond = true;
+        if (hops > 2 && i != far) EXPECT_EQ(work[0][i], 0.);
+    });
+    EXPECT_TRUE(usedSecond);
+    // A truly unaffordable withdrawal must still roll back the credit.
+    auto const saved = u[4][0];
+    work[0].assign(mesh.cells(), 0.);
+    work[0][0] = -1000.;
+    work[0][far] = 10.;
     EXPECT_THROW(amr::gravity_work::apply(mesh, work), std::domain_error);
     EXPECT_TRUE((saved == u[4][0]).min());
+}
+
+TEST(AmrGravity, DistantHeatCrossesExhaustedSlabsWithoutDrift) {
+    amr::Hydro3D mesh(4, 0);
+    mesh.initialize([](auto) { return stationary(1.); });
+    auto &u = mesh.state(0);
+    u[4][0] = 1.;
+    auto const initial = u;
+    auto const &box = mesh.region(0).box;
+    std::vector<std::vector<double>> work(1, std::vector<double>(mesh.cells()));
+    double const r = amr::gravity_work::reserve(u, 0);
+    constexpr double gap = .125;
+    // Periodic in x. Slabs 1 and 3 cannot donate. Slab 2 is reachable
+    // by two shortest paths but must only be charged once.
+    std::array const input{-r - gap, -r, 3 * r + gap, -r};
+    std::array const settled{-r, -r, 3 * r, -r};
+    for (int n = 0; n < 32; ++n) {
+        forEach(box, [&](auto const &x) { work[0][box.flatten(x)] = input[x[0]]; });
+        ASSERT_NO_THROW(amr::gravity_work::apply(mesh, work));
+        EXPECT_EQ(totalEnergy(mesh, 0.), 1.L);
+        forEach(box, [&](auto const &x) {
+            auto const i = box.flatten(x);
+            EXPECT_EQ(work[0][i], settled[x[0]]);
+            EXPECT_GT(u[4][0][i], 0.);
+            work[0][i] = -settled[x[0]];
+        });
+        ASSERT_NO_THROW(amr::gravity_work::apply(mesh, work));
+    }
+    // This time the immediate and distant payments together cover
+    // only half the gap. Even the first payment must not reach the gas.
+    std::array const shortfall{-r - gap, -r + gap / 4, -r + gap / 4, -r};
+    forEach(box, [&](auto const &x) { work[0][box.flatten(x)] = shortfall[x[0]]; });
+    EXPECT_THROW(amr::gravity_work::apply(mesh, work), std::domain_error);
+    for (std::size_t f = 0; f < u.size(); ++f)
+        for (std::size_t m = 0; m < u[f].size(); ++m)
+            EXPECT_TRUE((initial[f][m] == u[f][m]).min());
+}
+
+TEST(AmrGravity, DistantHeatUsesBothLeafVolumes) {
+    for (bool coarseSink : {false, true}) {
+        SCOPED_TRACE(coarseSink);
+        amr::Hydro3D mesh(4, 1);
+        split(mesh);
+        mesh.initialize([](auto) { return stationary(1.); });
+        std::vector<std::vector<double>> work(mesh.size());
+        for (std::size_t p = 0; p < mesh.size(); ++p) {
+            auto &u = mesh.state(p);
+            u[4][0] = 1.;
+            work[p].assign(u[4][0].size(), -amr::gravity_work::reserve(u, 0));
+        }
+        auto const coarse = mesh.region(0).box.flatten({1, 1, 1});
+        auto const fine = mesh.region(1).box.flatten({5, 2, 2});
+        auto const before = work;
+        work[0][coarse] += coarseSink ? -.125 : .25;
+        work[1][fine] += coarseSink ? 2. : -1.;
+        ASSERT_NO_THROW(amr::gravity_work::apply(mesh, work));
+        long double delta = 0;
+        for (std::size_t p = 0; p < mesh.size(); ++p) {
+            for (std::size_t i = 0; i < work[p].size(); ++i) {
+                double const extra = coarseSink && p == 1 && i == fine ? 1. :
+                    !coarseSink && p == 0 && i == coarse ? .125 : 0.;
+                EXPECT_EQ(work[p][i], before[p][i] + extra);
+                EXPECT_GT(mesh.state(p)[4][0][i], 0.);
+                delta += (p == 0 ? 1.L : .125L) * (work[p][i] - before[p][i]);
+            }
+        }
+        EXPECT_EQ(delta, .125L);
+    }
+}
+
+TEST(AmrGravity, SharedPathsChargeOnlyAcceptedHeat) {
+    amr::Hydro3D mesh(8, 0);
+    auto &u = mesh.state(0);
+    for (std::size_t f = 0; f < u.size(); ++f)
+        for (std::size_t m = 0; m < u[f].size(); ++m) u[f][m] = 0.;
+    u[3][0] = 1.;
+    u[4][0] = 1.;
+    auto const &box = mesh.region(0).box;
+    double const r = amr::gravity_work::reserve(u, 0);
+    std::vector<std::vector<double>> work(1, std::vector<double>(mesh.cells(), -r));
+    auto &w = work[0];
+    // A and B share one relay. Of D's four units, three are offered
+    // to A and one to B. Only B takes all of its share and all of F.
+    auto const a = box.flatten({0, 0, 0});
+    auto const b = box.flatten({1, 7, 0});
+    auto const d = box.flatten({1, 1, 0});
+    auto const f = box.flatten({3, 7, 0});
+    w[a] -= 1.5;
+    w[b] -= 4.;
+    w[d] += 4.;
+    w[f] += 3.;
+    ASSERT_NO_THROW(amr::gravity_work::apply(mesh, work));
+    for (std::size_t i = 0; i < w.size(); ++i)
+        EXPECT_EQ(w[i], i == d ? 1.5 - r : -r);
+    EXPECT_EQ(totalEnergy(mesh, 0.), (1.L - r) + 1.5L / mesh.cells());
+}
+
+TEST(AmrGravity, SkipDonorThatCannotRecordEvenTheFullPayment) {
+    amr::Hydro3D mesh(8, 0);
+    auto &u = mesh.state(0);
+    for (std::size_t f = 0; f < u.size(); ++f)
+        for (std::size_t m = 0; m < u[f].size(); ++m) u[f][m] = 0.;
+    u[3][0] = 1.;
+    u[4][0] = 1.;
+    auto const &box = mesh.region(0).box;
+    double const r = amr::gravity_work::reserve(u, 0);
+    std::vector<std::vector<double>> work(1, std::vector<double>(mesh.cells(), -r));
+    auto &w = work[0];
+    auto const near = box.flatten({2, 0, 0});
+    auto const far = box.flatten({3, 0, 0});
+    w[0] = std::nextafter(-r, -1.);
+    w[near] = 8.;
+    w[far] = 0.;
+    double const gap = -r - w[0];
+    ASSERT_GT(gap, 0.);
+    ASSERT_EQ(w[near] - gap, w[near]);
+    ASSERT_NO_THROW(amr::gravity_work::apply(mesh, work));
+    EXPECT_EQ(w[0], -r);
+    EXPECT_EQ(w[near], 8.);
+    EXPECT_EQ(w[far], -gap);
+    EXPECT_EQ(u[4][0][far], 1. - gap);
+}
+
+TEST(AmrGravity, LastBitReceiptsSurviveColdBindingRemap) {
+    // Reproduce the four failing binary64 budgets at the first regrid of
+    // the live sigma8=.78, threshold=.58 2LPT case. Each has a 1 or 2 ULP
+    // work deficit, yet every individual face contributes less than 1/2 ULP.
+    struct Budget {
+        double energy, work, reserve;
+        int donors;
+        bool halfOffer;
+    };
+    constexpr Budget budgets[] = {
+        {0x1.c5328e26399b3p-72, -0x1.7dfcd95610350p-74, 0x1.7dfcd9561034ep-74, 5, true},
+        {0x1.6d4713a831700p-73, -0x1.5f6cb67ae7deap-74, 0x1.5f6cb67ae7de9p-74, 5, false},
+        {0x1.6d7c3ef59d682p-73, -0x1.5f932ff7b775ep-74, 0x1.5f932ff7b775dp-74, 5, false},
+        {0x1.37d6cdaeb1990p-73, -0x1.a0a6482cebed8p-74, 0x1.a0a6482cebed6p-74, 6, false},
+    };
+    constexpr double ulp = 0x1p-126;
+    constexpr double margin = 32 * std::numeric_limits<double>::epsilon();
+    for (auto const &b : budgets) {
+        SCOPED_TRACE(b.work);
+        amr::Hydro3D mesh(4, 0);
+        auto &u = mesh.state(0);
+        for (std::size_t f = 0; f < u.size(); ++f)
+            for (std::size_t m = 0; m < u[f].size(); ++m) u[f][m] = 0.;
+        u[3][0] = 1.;
+        u[4][0] = 8 * ulp;
+        // Set a momentum and a linear energy mode so the existing modal
+        // bound gives the measured reserve at precisely the measured E.
+        u[4][0][0] = b.energy;
+        double const v = std::sqrt(2 * (b.energy - 1.25 * b.reserve));
+        u[0][0][0] = v;
+        u[4][1][0] = (b.energy - .5 * v * v) - (b.reserve + margin * b.energy);
+        if (b.donors == 5) u[4][1][1] = (1 - margin) * u[4][0][1];
+        if (b.halfOffer) u[4][0][3] = ulp / (1 - margin);
+        ASSERT_EQ(amr::gravity_work::reserve(u, 0), b.reserve);
+        ASSERT_LT(b.energy + b.work, b.energy - b.reserve);
+        auto const saved = u[4][0];
+        std::vector<std::vector<double>> work(1, std::vector<double>(mesh.cells()));
+        work[0][0] = b.work;
+        ASSERT_NO_THROW(amr::gravity_work::apply(mesh, work));
+        EXPECT_EQ(work[0][0], -b.reserve);
+        EXPECT_EQ(u[4][0][0], b.energy - b.reserve);
+        long double paid = 0;
+        int count = 0;
+        for (std::size_t i = 1; i < mesh.cells(); ++i) {
+            if (work[0][i] < 0.) ++count;
+            EXPECT_LE(work[0][i], 0.);
+            EXPECT_GT(u[4][0][i], 0.);
+            EXPECT_EQ(b.work - work[0][i], b.work);
+            paid += static_cast<long double>(saved[i]) - u[4][0][i];
+        }
+        EXPECT_EQ(count, b.donors);
+        EXPECT_NEAR(paid, -b.reserve - b.work, 8 * std::numeric_limits<double>::epsilon() * saved[2]);
+    }
+}
+
+TEST(AmrGravity, OneUlpWorkIsSharedConservativelyAcrossLevels) {
+    for (bool refined : {false, true}) {
+        SCOPED_TRACE(refined);
+        amr::Hydro3D mesh(4, refined ? 1 : 0);
+        if (refined) split(mesh);
+        auto &u = mesh.state(0);
+        auto const sink = mesh.region(0).box.flatten({1, 1, 1});
+        std::vector<std::vector<double>> work(mesh.size());
+        for (std::size_t p = 0; p < mesh.size(); ++p) {
+            auto &fields = mesh.state(p);
+            for (std::size_t f = 0; f < fields.size(); ++f)
+                for (std::size_t m = 0; m < fields[f].size(); ++m) fields[f][m] = 0.;
+            fields[3][0] = 1.;
+            fields[4][0] = 0x1p-7;
+            work[p].resize(fields[4][0].size());
+        }
+        if (refined) {
+            // Only the four fine cells sharing the +x face can donate.
+            u[0][0] = 10.;
+            u[4][0] = 50. + 1.e-13;
+            u[0][0][sink] = 0.;
+        }
+        u[4][0][sink] = 1.;
+        double const limit = -amr::gravity_work::reserve(u, sink);
+        double const debit = std::nextafter(limit, -1.);
+        double const shortfall = limit - debit;
+        ASSERT_EQ(shortfall, 0x1p-53);
+        constexpr int repeats = 32;
+        for (int n = 0; n < repeats; ++n) {
+            u[4][0][sink] = 1.;
+            for (auto &row : work) std::fill(row.begin(), row.end(), 0.);
+            work[0][sink] = debit;
+            ASSERT_NO_THROW(amr::gravity_work::apply(mesh, work));
+            EXPECT_EQ(work[0][sink], limit);
+            EXPECT_EQ(u[4][0][sink], 1. + limit);
+            EXPECT_GT(u[4][0][sink], 0.);
+            int donors = 0;
+            long double paid = 0;
+            for (std::size_t p = 0; p < mesh.size(); ++p) {
+                for (std::size_t i = 0; i < work[p].size(); ++i) {
+                    if ((p == 0 && i == sink) || work[p][i] == 0.) continue;
+                    ++donors;
+                    EXPECT_EQ(p, refined ? 1u : 0u);
+                    EXPECT_EQ(work[p][i], refined ? -2 * shortfall : -shortfall / 6);
+                    paid -= work[p][i] * (refined ? .125L : 1.L);
+                }
+            }
+            EXPECT_EQ(donors, refined ? 4 : 6);
+            EXPECT_EQ(double(paid), shortfall);
+        }
+        auto const &donor = mesh.state(refined ? 1 : 0)[4][0];
+        long double loss = 0;
+        for (std::size_t i = 0; i < donor.size(); ++i) {
+            if (!refined && i == sink) continue;
+            EXPECT_GT(donor[i], 0.);
+            loss += (0x1p-7L - donor[i]) * (refined ? .125L : 1.L);
+        }
+        // Four fine donors pay exactly. Six equal offers round individually
+        // when applied to the stored donor energy, by at most half an ULP.
+        EXPECT_LE(std::abs(loss - repeats * shortfall), refined ? 0.L : repeats * 6 * 0x1p-61L);
+    }
 }
 
 TEST(AmrGravity, TinyHeatRequestDoesNotOverflowDonorRatio) {
