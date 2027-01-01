@@ -268,6 +268,43 @@ class Controls(unittest.TestCase):
             with self.subTest(clock=dtype), self.assertRaisesRegex(ValueError, 'clock'):
                 check()
 
+    def test_stream_faces(self):
+        history = SimpleNamespace(seeds=np.array([[2., 1.]]), names=['he4'], times=np.arange(4),
+                                  units=(1.e6, 1.e8, 80.), rows=np.zeros((4, 1, 10)))
+        history.rows[:, 0, 6:8] = [1.e4, 1.e7]
+        half = 4.e9
+        # The first float below the upper face still normalizes to 1.
+        near = math.nextafter(half, 0.)
+        inside = (-half, -near, math.nextafter(near, 0.))
+        outside = (math.nextafter(-half, -math.inf), near, half, math.nextafter(half, math.inf))
+        for cycle, axis in ((0, 0), (1, 1), (3, 2)):
+            for x in inside + outside:
+                history.rows[cycle, 0, axis] = x
+                with self.subTest(cycle=cycle, x=x):
+                    stream = Stream(history, 4.e8, 5.e8)
+                    if x in inside:
+                        audit(switched(), tracers=stream)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'tracer'):
+                            audit(switched(), tracers=stream)
+            history.rows[cycle, 0, axis] = 0.
+        for seconds in (0., -1., math.nan, 1.e308):
+            history.units = (1.e6, 1.e8, seconds)
+            with self.subTest(seconds=seconds), self.assertRaisesRegex(ValueError, 'tracer'):
+                audit(switched(), tracers=Stream(history, 4.e8, 5.e8))
+
+    def test_stream_batch_boundary(self):
+        n = 8193
+        history = SimpleNamespace(seeds=np.ones((n, 2)), names=['he4'], times=[0.],
+                                  units=(1.e6, 1.e8, 80.), rows=np.zeros((1, n, 10)))
+        history.rows[0, :, 6:8] = [1.e4, 1.e7]
+        row = next(switched())
+        for index in (8191, 8192):
+            history.rows[0, index, 1] = math.nextafter(4.e9, 0.)
+            with self.subTest(index=index), self.assertRaisesRegex(ValueError, 'tracer'):
+                Stream(history, 4.e8, 5.e8).observe(0, row, None)
+            history.rows[0, index, 1] = 0.
+
     def test_stream(self):
         history = SimpleNamespace(seeds=np.array([[2., 1.]]), names=['he4'], times=np.arange(4),
                                   units=(1.e6, 1.e8, 80.), rows=np.zeros((4, 1, 10)))

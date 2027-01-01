@@ -48,12 +48,19 @@ class Stream:
             np.array([row[k + d] for d in 'xyz'])
             for k in ('primary_', 'secondary_', 'L1_', 'primary_v'))
         axis = secondary - primary
+        length = float(h.units[1]) * float(h.units[2])
+        if not isfinite(length) or length <= 0:
+            raise ValueError('Invalid tracer box length')
         for start in range(0, len(self.state), 8192):
             sl = slice(start, start + 8192)
             state, seeds, sample = self.state[sl], h.seeds[sl], h.rows[cycle, sl]
+            # Match captureHydro's half-open normalized box. The transform
+            # is monotone, so only the two extrema need to be normalized.
+            position = sample[:, :3]
             if (not np.isfinite(sample).all() or np.any(sample[:, 6:8] <= 0)
                     or np.any(sample[:, 8] < 0) or np.any(sample[:, 9] > 0)
-                    or np.any(np.abs(sample[:, :3]) >= .5 * h.units[1] * h.units[2])):
+                    or float(position.min()) / length + .5 < 0
+                    or float(position.max()) / length + .5 >= 1):
                 raise ValueError('Invalid or escaped tracer')
             if not cycle:
                 if (not np.isfinite(seeds).all() or np.any(seeds[:, 0] <= 0)
