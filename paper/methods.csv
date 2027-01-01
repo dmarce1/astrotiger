@@ -777,3 +777,37 @@ White dwarfs,Direct shifted and prolonged helium inventories,21.33,107,https://g
 White dwarfs,Carbon and oxygen core boundary near a radial face,21.33,107,https://github.com/dmarce1/octoII/blob/80d8963422cc3997932e068e42cf90632a1160d2/tests/check_merger_stability.py#L197-L237
 White dwarfs,Binary checkpoint version and drive controls,21.33,107,https://github.com/dmarce1/octoII/blob/80d8963422cc3997932e068e42cf90632a1160d2/tools/supernova/merger_stability_history.py#L123-L149
 White dwarfs,Control flags and checkpoint scalar tests,21.33,107,https://github.com/dmarce1/octoII/blob/80d8963422cc3997932e068e42cf90632a1160d2/tests/check_merger_stability.py#L300-L358
+Gravity,Smooth compact density and spherical normalization,21.34,108,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/include/smooth_gravity.hpp#L13-L33
+Gravity,Confocal field integral and exterior endpoint,21.34,108,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/include/smooth_gravity.hpp#L35-L60
+Gravity,Smooth binary and spheroid source sampling,21.34,108,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/include/amr_static_sources.hpp#L69-L100
+Gravity,Spherical limit and oblate axis checks,21.34,108,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/tests/test_literature_gravity.cpp#L17-L53
+Gravity,Sharp and smooth isolated octree comparisons,21.34,108,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/benchmark/smooth_gravity.py#L19-L84
+Cosmology,Accepted scale in the remap energy difference,21.35,109,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/src/amr_gas.cpp#L265-L286
+Cosmology,Gas and particle binding work on remapping,21.35,109,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/src/amr_gas_remap.ipp#L198-L235
+Cosmology,Full migration and early Abel restart controls,21.35,109,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/tests/check_amr_live_lpt.py#L444-L500
+Gravity,Binary64 precision inherited from packed moments,21.35,109,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/include/gravity_kick.hpp#L59-L93
+Gravity,Pivot and residual thresholds in the rotation fit,21.35,109,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/include/rotation_fit.hpp#L44-L85
+Gravity,Packed kick and unresolved torque controls,21.35,109,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/tests/test_dark_matter.cpp#L533-L556
+Diffusion,Moving gray and multigroup CUDA owner agreement,21.36,109,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/src/fld_euler_run.cpp#L76-L107
+Diffusion,Device pressure work and frequency sweeps,21.36,109,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/src/fld_euler_gpu.cuh#L14-L96
+Diffusion,Temperature solve for moving gas,21.36,109,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/src/fld_material.cu#L88-L181
+Diffusion,CPU and GPU checkpoint exchanges,21.36,109,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/tests/check_fld_euler_cli.py#L104-L142
+Photon packets,One volume sampler per cut region batch,21.36,109,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/src/mcfld/census.cpp#L63-L87
+Photon packets,Tetrahedral selection and barycentric sampling,21.36,109,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/src/mcfld/cut_cell.cpp#L534-L575
+Type Ia supernovae,Temperature crossing from the nearer density knot,21.31,106,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/tools/supernova/network.py#L219-L264
+Type Ia supernovae,Exact comparison with the active density limits,21.31,106,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/tools/supernova/dense.py#L285-L311
+Type Ia supernovae,Residual binding test in the remnant inventory,21.37,109,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/tools/supernova/ejecta.py#L156-L169
+Type Ia supernovae,Ambiguous thermal escape mass in expanding ejecta,21.37,109,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/tools/supernova/expansion.py#L34-L43
+Type Ia supernovae,Small mass contribution at the escape threshold,21.37,109,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/tests/check_expanding_ejecta.py#L189-L211
+Type Ia supernovae,Early iron daughter from two sequential decays,21.37,109,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/tools/supernova/transport.py#L45-L66
+Type Ia supernovae,High precision decay chain controls,21.37,109,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/tests/check_supernova_transport.py#L44-L68
+Hydrodynamics,Stationary mesh Euler DG3 species flux reuse,21.38,110,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/include/hyper_subgrid/flux.ipp#L462-L495
+Hydrodynamics,Three dimensional partial density regression,21.38,110,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/tests/test_species.cpp#L333-L383
+Verification,Shared Lobatto forcing planes on finite volume patches,21.38,110,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/include/amr_mms_physics.hpp#L70-L139
+Dust,Planck bands across overlapping grain cells,21.38,110,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/src/dust_thermal.cpp#L76-L137
+Dust,Cache and streaming transitions with changing temperatures,21.38,110,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/tests/test_dust_thermal.cpp#L427-L477
+Radiation,Opacity and thermodynamic validation within a GR stage,21.38,110,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/src/grrad_validated.hpp#L13-L35
+Radiation,Final gray moment acceptance with pair transport,21.38,110,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/src/grrad_parallel.cpp#L395-L419
+Execution,Eight paired radiation and lepton workloads,21.38,110,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/benchmark/fpe_loops/sweep_pairs.tsv#L1-L101
+Execution,HPX worker exception masks and temporary parsing environment,21.38,110,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/include/hpx_worker_traps.hpp#L14-L42
+Execution,Worker trap availability control,21.38,110,https://github.com/dmarce1/octoII/blob/ad87ed0e2bd7dd2dec92eee80f68016a386d1824/tests/stacktrace/CMakeLists.txt#L29-L33

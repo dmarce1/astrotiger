@@ -96,12 +96,19 @@ The seed mass fractions must be nonnegative and sum to unity within $10^{-12}$ u
 The \bandcode{tools/supernova/double_det.py}{double detonation search} checks the energy signs and the initial composition even for tracers too cold to enter its $3\times10^8$ K candidate sample.
 
 In \bandcode{tools/supernova/dense.py}{dense replay}, the optional cold interval for unprocessed fuel ends at $T_c=10^8$ K for fuel containing helium and $2\times10^8$ K otherwise.
-For the first segment with $T_0\leq T_c<T_1$ the code interpolates the crossing density and computes the active duration directly,
+For the first segment with $T_0\leq T_c<T_1$, define two fractions independently, $f=(T_c-T_0)/(T_1-T_0)$ and $g=(T_1-T_c)/(T_1-T_0)$. Then
 \begin{equation}\label{eq:hotduration}
- \rho_c=\rho_0+(\rho_1-\rho_0)\frac{T_c-T_0}{T_1-T_0},\qquad
- \Delta t_{\rm hot}=\Delta t\,\frac{T_1-T_c}{T_1-T_0}.
+ \rho_c=\begin{cases}
+ \rho_0+f(\rho_1-\rho_0), & f\leq g,\\
+ \rho_1+g(\rho_0-\rho_1), & f>g,
+ \end{cases}
+ \qquad \Delta t_{\rm hot}=g\,\Delta t .
 \end{equation}
-The cold fraction can round to unity while the hot interval remains representable. A nonpositive active duration after this calculation invalidates the replay.
+Computing from the nearer endpoint preserves the smaller contribution when $f$ rounds to unity.
+The \testcode{tools/supernova/network.py}{fixed electron fraction replay} also treats a cooling crossing, for which the hot duration is $f\Delta t$.
+In \testcode{tools/supernova/dense.py}{dense replay}, an initial density below 25 or a final density above $10^7$ for helium fuel can place the crossing outside the active domain, with densities in $\mathrm{g\,cm^{-3}}$.
+In these cases the code compares the exact rational interpolant of the supplied values with the limits before rounding the density.
+The lower limit applies to all fuels. A nonpositive active duration invalidates the step.
 
 \subsection{Diagnostics from Spatial Cuts and Volume Integrals}\label{sec:fieldcuts}
 The \bandcode{benchmark/movie_review/FIELDS.md}{comparison runs} illustrate how the observable affects the test.

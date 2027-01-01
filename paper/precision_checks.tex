@@ -1,0 +1,186 @@
+\input{precision_rows}
+\subsection{Surface Regularity in Isolated Gravity Tests}\label{sec:ferrers}
+A sharp density jump affects the convergence of the acceleration more strongly than that of the potential.
+We compare the uniform bodies in the isolated Poisson tests with compact sources whose first five density derivatives vanish at the surface.
+Following the Ferrers family of \citet[Equations (4)--(6) and Appendix A]{lanzoniferrers}, we use
+\begin{equation}\label{eq:ferrers}
+ m^2=\frac{x^2+y^2}{a^2}+\frac{z^2}{c^2},\qquad
+ \rho=\rho_0\max(1-m^2,0)^6,\qquad
+ M=\frac{4\pi a^2c}{3}\frac{1024}{15015}\rho_0 .
+\end{equation}
+Here $a$ and $c$ are the equatorial and polar radii, and coordinates are relative to the center of each body.
+For a sphere $c=a$. The \testcode{include/amr_static_sources.hpp}{binary test} normalizes each sphere separately on the actual leaves.
+Its reference field sums the two spherical solutions obtained by integrating the enclosed mass.
+The oblate test instead sets $\rho_0=15015/1024$ in code units to match the continuum mass of the uniform spheroid.
+It retains the quadrature error in the sampled mass. Stratification also changes the exterior field of the spheroid.
+
+For the \testcode{include/smooth_gravity.hpp}{oblate reference}, let $R^2=x^2+y^2$, $t=(c^2+u)^{-1/2}$ for confocal coordinate $u$, $D=1+(a^2-c^2)t^2$, and $q=1-t^2(R^2/D+z^2)$.
+With $\Phi$ zero at infinity, the potential and acceleration are
+\begin{equation}\label{eq:ferrersforce}
+\begin{aligned}
+ \Phi &=-\frac{2\pi G a^2c\rho_0}{7}\int_0^{t_*}\frac{q^7}{D}\,\dif t,\\
+ \vect g &=-4\pi G a^2c\rho_0\int_0^{t_*}
+ \frac{t^2q^6}{D}\left(\frac{x}{D},\frac{y}{D},z\right)\dif t .
+\end{aligned}
+\end{equation}
+Interior points have $t_*=1/c$. At exterior points the integral stops at the first positive root of $q$.
+The vanishing integrand there removes the endpoint term when differentiating the potential.
+Both integrals use the same 32 Gauss--Legendre nodes. The \testcode{tests/test_literature_gravity.cpp}{reference checks} include the spherical limit and values on the symmetry axis.
+
+\begin{table}[htb]
+\centering
+\caption{Convergence of Isolated Fields from $N=64$ to 128}\label{tab:taperorders}
+\small
+\begin{tabular}{lrrrrrr}
+\toprule
+ & \multicolumn{2}{c}{$p_\Phi$} & \multicolumn{2}{c}{$p_g$} & \multicolumn{2}{c}{$10^3 E_g(128)$}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}
+Geometry & Sharp & Smooth & Sharp & Smooth & Sharp & Smooth\\
+\midrule
+\gravityrows
+\bottomrule
+\end{tabular}
+\par\raggedright\tablecomments{For each field, $E$ is the relative $L^2$ error over all leaves with volume weights. The acceleration norm includes all three components. Each order is $p=\log_2[E(64)/E(128)]$. Each profile uses its own reference. The boundary expansion ends at degree 8.}
+\end{table}
+
+The \testcode{benchmark/smooth_gravity.py}{comparison} used second-order multigrid on a $(2N)^3$ auxiliary grid with one HPX worker on MrCharlie.
+A base octree of width $N$ refined the central half of each axis by a factor of two.
+The driver combined \texttt{e295c710} with the profile changes in \texttt{af6f4f33}.
+The sequence began at $N=16$. At this resolution the midpoint mass of the smooth spheroid fell short of its continuum value by 0.134\%.
+The deficit fell to 0.00233\% at $N=128$.
+
+Table~\ref{tab:taperorders} shows acceleration orders near $3/2$ for sharp surfaces and near 2 for smooth surfaces.
+An $O(h)$ acceleration error confined to a layer of volume $O(h)$ would contribute $O(h^{3/2})$ to the global norm.
+The observed orders are consistent with this scaling, although smoothing also redistributes matter throughout each body.
+The smooth spheres and binaries have larger relative potential errors at $N=128$ than their uniform counterparts.
+Raising the boundary degree to 16 for the smooth sources gave acceleration orders of 1.994--2.001.
+Only the degree 8 runs at $N=16$ and 32 were repeated with the driver for the final merge at \texttt{ac74561a}.
+
+\subsection{Gravity Corrections on Distributed Meshes}\label{sec:remapscale}
+The binding energy before and after a regrid in Section~\ref{sec:livedm} must refer to the same expansion factor.
+The \testcode{src/amr_gas.cpp}{gas owner} carries the accepted $a$ into the remap.
+Evaluating $a$ again from the accumulated time can change its last bits, perturbing the inferred change in binding energy even with identical mass transfers.
+
+The \testcode{tests/check_amr_live_lpt.py}{live 2LPT test} compares uninterrupted one- and two-locality histories with restarts in both directions across a mixed mesh.
+With chemistry disabled, the run reached $t=18$ in simulation units and included particle migration between owners.
+With the modern Abel network, the separate short test ended at $t=2.1968$ after an advancing restart but before any drift across an owner boundary.
+The full chemistry run at $\sigma_8=0.78$ encountered a quadrature temperature below the 1~K network limit on cycle 4.
+The short comparison therefore does not establish late-time chemical evolution.
+
+\runin{Torque correction}
+A second precision issue arises when \testcode{include/gravity_kick.hpp}{integrated moments} cross a locality boundary in binary64.
+The \testcode{include/rotation_fit.hpp}{rotation fit} uses a relative tolerance of $2048\epsilon_{\rm L}$ for direct accumulation, with $\epsilon_{\rm L}$ the machine epsilon of \code{long double}.
+For packed inputs it raises this tolerance to at least $4\epsilon_{64}$.
+The tolerance sets both the pivot threshold and the residual bound against the original torque equations, including dependent rows.
+This prevents a loss of precision in the transported moments from creating a spurious rotation axis. The direct fit in the nodal stellar calculation retains its original tolerance.
+
+\subsection{Moving Diffusion on GPUs and Packet Sampling}\label{sec:devicebands}
+The \testcode{FLD.md}{moving FLD driver} can now execute the gray and multigroup steps of Sections~\ref{sec:gasdiffusion} and \ref{sec:bandgas} on CUDA devices.
+Every owner must select the same radiation backend. The gas solver makes its own backend choice.
+HPX exchanges velocity and all group energies together.
+Each \testcode{src/fld_euler_gpu.cuh}{device thread} gathers face contributions for its cell in physical face order.
+It first forms the total pressure impulse and the midpoint velocity. A second traversal for each band computes advection and that band's work in Equation~\eqref{eq:bandwork}.
+The frequency sweep follows the sign of the drift, so the outgoing flux of one band supplies the incoming flux of the next.
+
+After diffusion in each band, the \testcode{src/fld_material.cu}{material solve} finds one final gas temperature per cell using the local density.
+The host updates the gas modes, manages adaptation and writes checkpoints. Regridding or restoring a checkpoint rebuilds device work arrays.
+The \testcode{tests/check_fld_euler_cli.py}{driver tests} compare gray and three-band solutions with CPU references on uniform and changing meshes.
+They include CPU to GPU and GPU to CPU restarts and, with a suitable launcher, changes between one and two GPU owners.
+These tests address agreement of the fields. They do not measure parallel efficiency.
+
+\runin{Packet positions in cut cells}
+The CPU \testcode{src/mcfld/census.cpp}{MCFLD sampler} connects the region centroid to triangles on each face.
+For each packet batch it forms the cumulative absolute tetrahedral volumes once in face order.
+One uniform variate selects a tetrahedron in proportion to its volume.
+Let $\vect c$ be the centroid, $\vect v_1,\vect v_2,\vect v_3$ the selected triangle vertices, and $s_1\le s_2\le s_3$ three sorted independent uniform variates on $[0,1]$.
+The \testcode{src/mcfld/cut_cell.cpp}{sampled position} is
+\begin{equation}\label{eq:packetpoint}
+ \vect x=s_1\vect c+(s_2-s_1)\vect v_1+
+ (s_3-s_2)\vect v_2+(1-s_3)\vect v_3 .
+\end{equation}
+The four spacings are nonnegative and sum to unity. Their joint density is constant on the simplex, giving uniform volume sampling.
+The sampler retains references to the face vertices for the duration of the batch.
+
+\subsection{Marginal Escape and Radioactive Daughters}\label{sec:earlyiron}
+The \testcode{tools/supernova/ejecta.py}{ejecta analysis} uses kinetic energy per unit mass $K=|\vect v-\vect v_{\rm bulk}|^2/2$ and binding $B=-\Phi$.
+Only $K>B$ counts as mechanical escape.
+For a tracer that fails this test, the analysis flags its mass as uncertain if its specific thermal energy $u$ could reverse the decision.
+The \testcode{tools/supernova/expansion.py}{expansion diagnostic} uses the same test,
+\begin{equation}\label{eq:uncertain}
+ K\le B \quad\hbox{and}\quad
+ \bigl[u>B-K\quad\hbox{or}\quad K>B-u\bigr].
+\end{equation}
+When $K=B$ and $u$ is positive but smaller than half a spacing at $B$, adding $u$ to $K$ can round back to $B$.
+Comparing $u$ with the residual binding preserves the contribution. The other ordering handles the case in which $u$ nearly balances $B$.
+Equality of the total energy with zero does not qualify.
+
+\runin{Early iron production}
+In the \testcode{tools/supernova/transport.py}{light curve calculation}, the stable daughter of the $^{56}$Ni decay chain first grows quadratically in time.
+Put $x=t/\tau_{\rm Ni}$ and $y=t/\tau_{\rm Co}$, using mean lifetimes.
+For $t>0$, the fraction of the initial nickel present as cobalt is $C=x(e^{-y}-e^{-x})/(x-y)$.
+The daughter fraction $1-e^{-x}-C$ subtracts two quantities of order $x$.
+The code instead evaluates the small-time branch directly,
+\begin{equation}\label{eq:earlyiron}
+\begin{aligned}
+ H_j(x,y)&=\sum_{k=0}^j x^{j-k}y^k,\\
+ F_{\rm Fe}(t)&=
+ \begin{cases}
+ xy\displaystyle\sum_{j=0}^{5}\frac{(-1)^j H_j(x,y)}{(j+2)!}, & x\le0.01,\\
+ \max\{0,-\operatorname{expm1}(-x)-C\},&x>0.01 .
+ \end{cases}
+\end{aligned}
+\end{equation}
+For initial nickel, cobalt and iron masses $M_{\rm Ni}$, $M_{\rm Co}$ and $M_{\rm Fe}$, the final iron inventory is
+$M_{\rm Fe}-M_{\rm Co}\operatorname{expm1}(-y)+M_{\rm Ni}F_{\rm Fe}$.
+The \testcode{tests/check_supernova_transport.py}{decay tests} use 80-digit arithmetic for independent exponential solutions with pure and mixed seeds, including times on both sides of the switch.
+
+\subsection{Reuse within a Stage and Numerical Checks}\label{sec:sweepchecks}
+Several kernels reuse data within one sweep. The lifetime of the data depends on the physical variable.
+For three-dimensional total-degree DG3 on a stationary mesh, the \testcode{include/hyper_subgrid/flux.ipp}{Euler HLLC species update} reuses the gas flux rows after projecting the gas.
+The host synthesizes each partial density once, then uses the same nodal velocities for all three derivatives.
+The finite-volume \testcode{include/amr_mms_physics.hpp}{manufactured solution} instead shares forcing values at adjacent cell corners within a patch.
+At a given stage time, two planes normal to $x$ suffice.
+A patch of $n_x n_y n_z$ cells requires $(n_x+1)(n_y+1)(n_z+1)$ evaluations in place of $8n_xn_yn_z$.
+The two periodic endpoints retain their separate samples.
+
+In the \testcode{src/dust_thermal.cpp}{dust heat solve}, let $n$ count dust states including size bins, $r$ count radiation states including frequency groups, and $G$ denote the number of groups.
+The solver retains Planck integrals for reuse across overlaps when $nG\le\max[256,2(n+r)]$.
+Otherwise it evaluates the bands as needed. Temperature changes require fresh values.
+The allowance of 256 entries accommodates four size bins and eight bands on eight dust cells.
+
+\runin{Validation and acceptance}
+Moving slabs share the duration, light speed ratio and gas constants across a sweep, while densities and opacities remain local.
+A fixed-density Cartesian trial can also reuse the density check.
+In the \testcode{src/grrad_parallel.cpp}{coupled relativistic transport step}, a gray $\M{1}$ trial must remain admissible even when the pair abundance vanishes.
+With no active opacity exchange the code checks the final moments in the updated frame.
+The serial hybrid packet step uses the material layer as it stood on entry, so a callback can prepare the next layer without changing the active step.
+The DG lepton predictor likewise checks the bins before exchange. Projection can still reject the update.
+
+\begin{table}[htb]
+\centering
+\caption{Paired CPU Times for Radiation and Lepton Kernels}\label{tab:sweepchecks}
+\small
+\begin{tabular}{lrrrr}
+\toprule
+Workload & Before (ns) & After (ns) & Change (\%) & Faster pairs\\
+\midrule
+\sweeprows
+\bottomrule
+\end{tabular}
+\par\raggedright\tablecomments{Times are medians per driver iteration, including setup for the sweep.
+The percentage is the median of $100(t_{\rm after}/t_{\rm before}-1)$ over 12 alternating pairs per row.
+An emission iteration samples 16 packets. The opacity case uses 32 points. The lepton step advances eight DG cells with four groups.}
+\end{table}
+
+Table~\ref{tab:sweepchecks} uses the \testcode{benchmark/fpe_loops/README.md}{paired study} with GCC 13.3 on one Xeon Gold 5118 core on MrCharlie.
+The comparison used \texttt{eec3e0ea} and the sweep changes based on \texttt{e295c710}.
+The sibling thread remained idle. Other cores could run concurrent work.
+Fixed-density $\M{1}$ and moving $\M{2}$ took less time in all pairs, whereas moving $\M{3}$ and the lepton step took more time in ten pairs each.
+For the relativistic spectral rate the median changed from $-0.88\%$ in four pairs of 512 evaluations to $+0.24\%$ in the 12 pairs of eight evaluations shown here.
+The short and long batches are separate samples. These kernel measurements do not predict the time of a complete simulation.
+
+\runin{Floating-point exceptions}
+On platforms with hardware support, both executable drivers request traps for invalid operations, division by zero and overflow.
+The \testcode{include/hpx_worker_traps.hpp}{HPX startup hook} calls the previous hook and sets the mask on each worker thread of each locality.
+A single initialization on a locality would leave the masks on other workers unchanged.
+Option parsing temporarily masks traps during numeric conversion and restores the calling environment before a distributed wait, since the task may resume on another worker.
