@@ -30,7 +30,7 @@ def inventory(name="octoII"):
 def index():
     audit = (HERE / "equation_audit.md").read_text()
     rows = re.findall(r"^\| \[(\d+)\]\((.+?)\) \| (.+)$", audit, re.M)
-    assert len(rows) == 221
+    assert len(rows) == 225
     assert [(int(n), link) for n, link, _ in rows] == list(enumerate(inventory(), 1))
     assert all(re.search(r"/blob/[a-f0-9]{40}/.+#L\d+-L\d+", text) for _, _, text in rows)
 
@@ -935,6 +935,57 @@ def precision_checks():
             assert abs(series-exact) < Decimal("6e-17")*exact
 
 
+def orbital_diagnostics():
+    # Eq. 222. Round in the same order as the native code. Coarsen only integers.
+    nominal, speed = 8000000001., 1.e8
+    length = speed*(nominal/speed)
+    assert length == math.nextafter(nominal, 0.)
+    assert math.floor(16*((-nominal/4)/length + .5))//2 == 1
+    a = (2./3)/2 + .5
+    assert int(18*a) == 14 and int(18*a)//3 == 4 and int(6*a) == 5
+    # The missing corner in a twelve-level refinement of a width-eight cube.
+    covered = sum(F(7, 8**j) for j in range(1, 13))
+    missing = (1-covered)/8**3
+    assert missing == F(1, 32768**3) < F(1, 10**13)
+
+    # Eq. 223. Integrate the two linear modes in a unit cube.
+    # The test stores momentum in units of 10^14 in cgs.
+    sx, sy = 2, 3
+    mean = (sx + sy)*F(1, 2)
+    linear = (F(3, 4) + F(3, 20))/6
+    translating = (sy*F(1, 5) - sx*F(3, 20))/6
+    assert (mean, linear, translating, linear-translating) == (
+        F(5, 2), F(3, 20), F(1, 20), F(1, 10))
+
+    # Eq. 224. One binary64 spacing in density can make the first
+    # signed isotope ratio negative even though the two ratios sum to one.
+    tiny = F(1, 2**52)
+
+    def gained(before, after):
+        value = ((1+tiny)*after - before)/tiny
+        assert value == after + (after-before)/tiny
+        return value
+
+    first = gained(F(3, 4), F(3, 4)-tiny)
+    second = gained(F(1, 4), F(1, 4)+tiny)
+    assert first == -F(1, 4)-tiny and first+second == 1
+    start = F(3*2**52)
+    assert gained(start, start) == start
+    assert gained(start, start-2) == start-2-2**53
+
+    # Eq. 225. Obtain the mixed state from total energy and momentum,
+    # independently of the reduced mass expression for dissipation.
+    for rho, gain, v0, vd in ((1, 1, 0, 2), (2, 5, -3, 7)):
+        total = rho+gain
+        v = F(rho*v0+gain*vd, total)
+        energy = rho*(1+F(v0*v0, 2)) + gain*(4+F(vd*vd, 2))
+        heat = F(rho*gain, 2*total)*(vd-v0)**2
+        final = energy/total - v*v/2
+        assert total*(final-1) - gain*(4-1) == heat
+        if rho == 1:
+            assert (final, heat) == (3, 1)
+
+
 if __name__ == "__main__":
     mapped_and_stellar()
     surface_exchange()
@@ -965,4 +1016,5 @@ if __name__ == "__main__":
     grouped_and_tracer_checks()
     binary_audit_checks()
     precision_checks()
-    print("221 indexed equations and selected independent algebra checks passed.")
+    orbital_diagnostics()
+    print("225 indexed equations and selected independent algebra checks passed.")
