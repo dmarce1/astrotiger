@@ -279,6 +279,7 @@ struct Line {
             if (rank + 1 < active) next = trace(rank + 1);
         }
         if (data.empty()) return;
+        slab::GrayStage const stage(p.tube ? p.tubeData.mu : p.scale.mu, p.gamma, dt, p.ratio);
         auto a = cell(data.data());
         double r = slab::close<N>(a);
         bool const wall = !rank && !p.tube && !p.blast;
@@ -327,8 +328,7 @@ struct Line {
                     for (int f = 0; f < Gas::kFields; ++f)
                         a.gas[f] += step * (left.gas[f] - right.gas[f]);
                 }
-                slab::exchange<N>(a, p.tube ? p.tubeData.mu : p.scale.mu, p.opacity(a.gas[1]),
-                    p.gamma, dt, p.ratio);
+                slab::exchange<N>(a, p.opacity(a.gas[1]), stage);
                 store(data.data() + i * fields, a);
                 left = right;
                 a = b;

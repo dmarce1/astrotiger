@@ -1,6 +1,7 @@
 // Uniform Cartesian gray benchmarks using all three spatial fluxes.
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -272,7 +273,12 @@ void materialRun(Run const& run, Setup const& p) {
             std::equal(u.begin() + n, u.end(), u.begin());
         double const duration = std::clamp(p.sourceEnd - t, 0., dt);
         std::optional<GrayStage> stage;
-        if (moving) stage.emplace(p.mu, p.gamma, dt, ratio);
+        std::optional<ExchangeStep<U>> fixed;
+        if (hydro) stage.emplace(p.mu, p.gamma, dt, ratio);
+        // Only hydro transports density. The exchange setup retains its
+        // initial unit density and opacity, including the cached chi.
+        if (p.material == Material::exchange)
+            fixed.emplace(1., p.mu, p.opacity(1.), p.gamma, dt, ratio);
         for (int i = 0; i < box.size(); ++i) {
             if (repeat && i >= n) {
                 u[i] = u[i - n];
@@ -296,9 +302,14 @@ void materialRun(Run const& run, Setup const& p) {
                     g[5] = Gas::entropyTracer(p.heatFloor);
                 }
             }
+            if (fixed) {
+                assert(g[3] == 1.);
+                exchange(u[i], g, p, *fixed);
+                continue;
+            }
             auto const opacity = p.opacity(g[3]);
             chi[i] = opacity.chi;
-            if (moving) {
+            if (hydro) {
                 exchange(u[i], g, p, opacity, *stage);
             } else {
                 net += stationary(u[i], g, p, opacity, dt, ratio);

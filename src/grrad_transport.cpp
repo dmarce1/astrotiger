@@ -539,7 +539,8 @@ void Transport::coupled(Shape shape, Vec const &dx, double dt, std::span<Cell co
     if (!fixedMetric) {
         gravity.validate();
     }
-    bool const implicit = !pairs && groups.empty() && !pn() && degree() == 1;
+    // Pair transport has zero gray opacity, but its M1 trial still has to lie in the cone.
+    bool const grayM1 = groups.empty() && !pn() && degree() == 1;
     bool const exchangeActive = opacity.absorption != 0 || opacity.scattering != 0;
     if (exchangeActive && !groups.empty()) {
         throw std::invalid_argument("Gray opacity cannot be applied to frequency groups");
@@ -578,7 +579,7 @@ void Transport::coupled(Shape shape, Vec const &dx, double dt, std::span<Cell co
         mesh.neighbors(i, left, right);
         State gain{};
         Material medium{};
-        if (!implicit && exchangeActive) {
+        if (!grayM1 && exchangeActive) {
             medium = detail::thermalMaterial(opacity, frame, gas.primitive);
             detail::validateThermal(medium);
         }
@@ -635,7 +636,7 @@ void Transport::coupled(Shape shape, Vec const &dx, double dt, std::span<Cell co
         if (!fixedMetric) {
             fo_ccz4::project(cell.geometry);
         }
-        if (implicit) {
+        if (grayM1) {
             State rad;
             std::copy_n(updated.begin() + i * width, rad.size(), rad.begin());
             if (exchangeActive) {

@@ -143,7 +143,11 @@ struct P1Emission {
         uint64_t& state) const {
         double const azimuth = radiation_detail::uniform(state);
         double const u = radiation_detail::uniform(state);
-        return moving_interface::direction(velocity, c, normal, radial(u), azimuth);
+        // Both emitters checked the face once, via coefficients or axisNormal.
+#ifndef NDEBUG
+        moving_interface::validateNormal(normal);
+#endif
+        return moving_interface::detail::direction(velocity, c, normal, radial(u), azimuth);
     }
 };
 

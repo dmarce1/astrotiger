@@ -8,12 +8,25 @@
 #include <span>
 #include <vector>
 
+namespace problems {
+template <int order, int dimensions, int rank>
+struct MultigroupDG;
+}
+
 namespace radiation {
+
+// A GR sweep shares the equation of state and light ratio. Density and
+// proper duration still vary with each cell, its metric and any local retry.
+struct MultigroupStage {
+    double const mu, gamma, ratio;
+    MultigroupStage(double weight, double index, double lightRatio);
+};
 
 // Shared by a cell sweep or one diagonal stage. Composition, pair bins and
 // the radiation and gas predictors remain local to a quadrature point.
 struct MultigroupStep {
     double const rho, mu, gamma, dt, ratio;
+    MultigroupStep(double density, double step, MultigroupStage const& stage);
     MultigroupStep(double density, double weight, double index, double step, double lightRatio);
 };
 
@@ -188,6 +201,10 @@ public:
     }
 
 private:
+    template <int order, int dimensions, int momentRank>
+    friend struct problems::MultigroupDG;
+    int exchangeValidatedPairs(std::span<Moments>, Gas const&, MultigroupStep const&, bool slab,
+        Gas* updated, std::span<double> pairs);
     int exchangeSeparate(std::span<Moments>, Gas const &, MultigroupStep const &, bool, Gas *,
         std::span<double>, std::span<double>);
     PairModel model_;

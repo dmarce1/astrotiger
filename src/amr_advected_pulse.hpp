@@ -240,6 +240,7 @@ struct Line {
             prev = cell(data.data() + data.size() - stride);
             next = cell(data.data());
         }
+        slab::GrayStage const stage(p.mu, radtest::gammaGas, dt, p.ratio);
         auto a = cell(data.data());
         double r = slab::close<N>(a);
         auto const rl = slab::close<N>(prev);
@@ -268,7 +269,7 @@ struct Line {
                 for (int f = 0; f < Gas::kFields; ++f)
                     a.gas[f] += step * (left.gas[f] - right.gas[f]);
                 double const chi = extinction(a);
-                slab::exchange<N>(a, p.mu, {chi, chi, 0}, radtest::gammaGas, dt, p.ratio);
+                slab::exchange<N>(a, {chi, chi, 0}, stage);
                 // Compact the first step in place behind the read cursor.
                 store(data.data() + i * fields, a);
                 left = right;

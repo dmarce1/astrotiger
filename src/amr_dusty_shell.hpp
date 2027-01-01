@@ -212,9 +212,10 @@ struct Shell {
         }
     }
 
-    void couple(Cell &a, int i, double h, double dt, double rate, double *budget) const {
+    void couple(Cell &a, int i, double h, slab::GrayStage const &stage, double rate,
+        double *budget) const {
         double const volume = radial_blast::volume(i, h);
-        double const amount = rate * dt;
+        double const amount = rate * stage.dt;
         budget[injection] += volume * (amount / p.energy);
         a.u.e += amount / p.ratio;
         if constexpr (N > 1) a.u.p += amount / (3 * p.ratio);
@@ -231,7 +232,7 @@ struct Shell {
             g[3] = Gas::entropyTracer(heat);
         }
         double const chi = p.opacity * g[1] / p.density;
-        slab::exchange<N>(a, p.mu, {chi, chi, 0}, gammaGas, dt, p.ratio);
+        slab::exchange<N>(a, {chi, chi, 0}, stage);
     }
 
     void step(Job const &job, Layout const &owned, double dt, bool first, Reply &out) {
@@ -270,6 +271,7 @@ struct Shell {
         // Both sides of a cut use the same left-to-right Riemann solve
         // at the common spherical surface, with true centre spacing.
         auto *v = data.data();
+        slab::GrayStage const stage(p.mu, gammaGas, dt, p.ratio);
         auto a = read(v);
         double r = slab::close<N>(a);
         Face left{};
@@ -306,7 +308,7 @@ struct Shell {
                 }
                 radial_blast::advance<N>(a, left, right, r, i, courant, p.ratio);
                 if (first) v[fields] = source(p, i, h);
-                couple(a, i, h, dt, v[fields], budget);
+                couple(a, i, h, stage, v[fields], budget);
                 store(v, a);
                 left = right;
                 a = b;

@@ -1348,6 +1348,19 @@ TYPED_TEST(Multigroup, SweepChecksEachCellAndMatchesScalarExchange) {
     }
 }
 
+TEST(MultigroupStage, RejectInvalidSharedInputsAndLocalSteps) {
+    using radiation::MultigroupStage;
+    using radiation::MultigroupStep;
+    EXPECT_THROW(MultigroupStage(infinity, gammaGas, 1.), std::invalid_argument);
+    EXPECT_THROW(MultigroupStage(1., infinity, 1.), std::invalid_argument);
+    EXPECT_THROW(MultigroupStage(1., gammaGas, infinity), std::invalid_argument);
+    MultigroupStage const stage(1., gammaGas, 1.);
+    EXPECT_THROW(MultigroupStep(infinity, 0., stage), std::invalid_argument);
+    EXPECT_THROW(MultigroupStep(rho, infinity, stage), std::invalid_argument);
+    EXPECT_THROW(MultigroupStep(rho, -1., stage), std::invalid_argument);
+    EXPECT_NO_THROW(MultigroupStep(rho, 0., stage));
+}
+
 TEST(FrequencyGroup, RejectInvalidPartitions) {
     for (auto const& groups : {std::array<FrequencyGroup, 2>{{{1, 1, 1}, {2, 1, 1}}},
              std::array<FrequencyGroup, 2>{{{0, 1, 1}, {infinity, 1, 1}}},

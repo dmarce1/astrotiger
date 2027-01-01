@@ -79,6 +79,28 @@ TEST_F(GrRadPair, RestMassInertiaAndStressInMovingCoordinates) {
     EXPECT_THROW(eos.recover(g, u, 1000 * d), std::domain_error);
 }
 
+TEST(GrRadPairTransport, GrayM1RejectsNegativeTrialEnergyWithZeroPairs) {
+    auto g = fo_ccz4::minkowski();
+    g[fo_ccz4::K] = -6;
+    ThermalPairs const eos(.5, 9. / 8);
+    std::array<Cell, 1> const cells{Cell{g, eos.fromPrimitive(g, {1, {}, .125}, 0)}};
+    std::array<Cell, 1> next{};
+    std::array<double, 1> q{}, out{};
+    State const u{1, 0, 0, 0};
+    State updated{};
+    Transport tr(1, false, 8);
+    auto advance = [&](double dt, auto const &model) {
+        advanceCoupled(tr, {1, 1, 1}, {}, dt, cells, u, next, updated, model);
+    };
+    PairCurrent const pairs{eos, q, out};
+    // Isotropic pressure gives dE/dt = K E/3 = -2, while gas tau remains positive.
+    EXPECT_THROW(advance(1, Opacity{0, 0, 1, eos.gamma}), std::domain_error);
+    EXPECT_THROW(advance(1, pairs), std::domain_error);
+    advance(.25, pairs);
+    EXPECT_NEAR(updated[0], .5, 1.e-14);
+    EXPECT_EQ(out[0], 0);
+}
+
 TEST_F(GrRadPair, CurvedTransportMatchesFrozenMixtureAndAdvectsCurrent) {
     // At frozen chemistry, D_eff=D+2bQ and tau_eff=tau-2bQ must solve
     // ordinary Valencia, including all geometric sources and backreaction.

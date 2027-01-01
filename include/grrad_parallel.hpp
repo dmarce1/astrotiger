@@ -114,7 +114,7 @@ private:
         std::span<fo_ccz4::State const> geometry, std::span<double const> u, std::span<double> out,
         std::span<Material const> matter, std::span<radiation::FrequencyGroup const> groups,
         std::span<State> gasGain, std::span<Moments> stress,
-        fo_ccz4::Parameters const *gravity, Vec &speed) const;
+        fo_ccz4::Parameters const *gravity, Vec &speed, bool fixedOpacity = false) const;
 };
 
 } // namespace grrad

@@ -39,7 +39,8 @@ public:
 #ifndef __CUDACC__
 void evaluateStage(ResidentStage &stage, Transport const &transport, std::size_t bands,
     std::span<fo_ccz4::State const> geometry, std::span<double const> input,
-    std::span<Material const> matter, std::span<State> gasGain, std::span<Moments> stress);
+    std::span<Material const> matter, std::span<State> gasGain, std::span<Moments> stress,
+    bool fixedOpacity);
 #endif
 
 } // namespace grrad::gpu

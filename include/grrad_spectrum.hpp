@@ -32,17 +32,18 @@ namespace detail {
 void redshiftValidated(std::span<radiation::FrequencyGroup const> groups,
     std::span<double const> positive, std::span<double const> negative, std::span<double> rate);
 
-inline std::array<double, 4> spectralGas(Frame const &frame, valencia::Conserved const &gas,
-    bool full) {
+inline radiation::MultigroupStage spectralStage(bool full, double mu, double gamma) {
     if (!full) {
         throw std::invalid_argument("GR spectral collisions require Compton::full");
     }
+    return {mu, gamma, 1};
+}
+
+inline std::array<double, 4> spectralGas(Frame const &frame, valencia::Conserved const &gas) {
     Vec const local = frame.fromCov({gas[0], gas[1], gas[2]});
     double const scale = 1 / frame.volume;
     return {local[0] * scale, local[1] * scale, local[2] * scale, gas[valencia::tau] * scale};
 }
-
-} // namespace detail
 
 // Local Eulerian moments, undensitized and band-integrated. The gas stores
 // sqrt(gamma) (S_i, D, E-D), including pair energy in E. Bins count pairs
@@ -51,11 +52,13 @@ inline std::array<double, 4> spectralGas(Frame const &frame, valencia::Conserved
 template <int rank>
 int exchangeSpectrum(Frame const &frame, radiation::MultigroupExchange<rank> &solver,
     std::span<typename radiation::MultigroupExchange<rank>::Moments> moments,
-    valencia::Conserved &gas, double mu, double gamma, double dt, std::span<double> bins = {}) {
-    auto local = detail::spectralGas(frame, gas, solver.full());
+    valencia::Conserved &gas, radiation::MultigroupStage const &stage, double dt,
+    std::span<double> bins = {}) {
+    auto local = spectralGas(frame, gas);
     auto const before = local;
-    int const iterations = solver.solve(moments, local, gas[valencia::mass] / frame.volume, mu,
-        gamma, dt * frame.adm.lapse, 1, false, bins);
+    radiation::MultigroupStep const step(gas[valencia::mass] / frame.volume,
+        dt * frame.adm.lapse, stage);
+    int const iterations = solver.solve(moments, local, step, false, bins);
     // Transform just the increment, preserving S_i exactly on a null step.
     Vec const delta = frame.lower(
         {local[0] - before[0], local[1] - before[1], local[2] - before[2]});
@@ -72,12 +75,12 @@ int exchangeSpectrum(Frame const &frame, radiation::MultigroupExchange<rank> &so
 template <int rank>
 valencia::Conserved spectrumRate(Frame const &frame, radiation::MultigroupExchange<rank> &solver,
     std::span<typename radiation::MultigroupExchange<rank>::Moments> moments,
-    valencia::Conserved const &gas, double mu, double gamma, double diagonalDt,
+    valencia::Conserved const &gas, radiation::MultigroupStage const &stage, double diagonalDt,
     std::span<double> bins = {}) {
-    auto const local = detail::spectralGas(frame, gas, solver.full());
+    auto const local = spectralGas(frame, gas);
     double const alpha = frame.adm.lapse;
-    solver.stageRate(moments, local, gas[valencia::mass] / frame.volume, mu, gamma,
-        diagonalDt * alpha, 1, false, bins);
+    radiation::MultigroupStep const step(gas[valencia::mass] / frame.volume, diagonalDt * alpha, stage);
+    solver.stageRate(moments, local, step, false, bins);
     Force gain{};
     for (auto &band : moments) {
         for (double &rate : band) {
@@ -94,8 +97,6 @@ valencia::Conserved spectrumRate(Frame const &frame, radiation::MultigroupExchan
     auto const packed = frame.pack(gain.energy, gain.momentum);
     return {packed[1], packed[2], packed[3], 0, packed[0]};
 }
-
-namespace detail {
 
 template <int rank>
 void checkPairSpectrum(Transport const &transport, radiation::MultigroupExchange<rank> const &solver,
@@ -118,6 +119,7 @@ void collideSpectrum(Transport const &transport, double dt, std::span<Cell> next
     if (dt == 0) {
         return;
     }
+    auto const stage = spectralStage(solver.full(), mu, gamma);
     std::size_t const fields = transport.fields();
     for (Cell &cell : next) {
         Frame const frame(cell.geometry);
@@ -134,7 +136,7 @@ void collideSpectrum(Transport const &transport, double dt, std::span<Cell> next
             int cuts = 0;
             for (int left = 1; left != 0;) {
                 try {
-                    exchangeSpectrum(frame, solver, scratch, cell.gas, mu, gamma, step, {&z, 1});
+                    exchangeSpectrum(frame, solver, scratch, cell.gas, stage, step, {&z, 1});
                     --left;
                 } catch (std::runtime_error const &) {
                     step *= .5;
@@ -145,7 +147,7 @@ void collideSpectrum(Transport const &transport, double dt, std::span<Cell> next
             current.front() = d * z;
             current = current.subspan(1);
         } else {
-            exchangeSpectrum(frame, solver, scratch, cell.gas, mu, gamma, dt);
+            exchangeSpectrum(frame, solver, scratch, cell.gas, stage, dt);
         }
         for (std::size_t b = 0; b < groups.size(); ++b) {
             transport.pack(frame, scratch[b], updated.subspan(b * fields, fields));
@@ -155,6 +157,24 @@ void collideSpectrum(Transport const &transport, double dt, std::span<Cell> next
 }
 
 } // namespace detail
+
+// Scalar callers validate their own solver and thermodynamics at entry.
+template <int rank>
+int exchangeSpectrum(Frame const &frame, radiation::MultigroupExchange<rank> &solver,
+    std::span<typename radiation::MultigroupExchange<rank>::Moments> moments,
+    valencia::Conserved &gas, double mu, double gamma, double dt, std::span<double> bins = {}) {
+    return detail::exchangeSpectrum(frame, solver, moments, gas,
+        detail::spectralStage(solver.full(), mu, gamma), dt, bins);
+}
+
+template <int rank>
+valencia::Conserved spectrumRate(Frame const &frame, radiation::MultigroupExchange<rank> &solver,
+    std::span<typename radiation::MultigroupExchange<rank>::Moments> moments,
+    valencia::Conserved const &gas, double mu, double gamma, double diagonalDt,
+    std::span<double> bins = {}) {
+    return detail::spectrumRate(frame, solver, moments, gas,
+        detail::spectralStage(solver.full(), mu, gamma), diagonalDt, bins);
+}
 
 // One operator-split multi-band step for a gamma-law Valencia fluid. The
 // source and the transport use exactly the same frequency grid. Supply one

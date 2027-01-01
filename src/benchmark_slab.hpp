@@ -5,12 +5,14 @@
 #include <cmath>
 
 #include "euler_state.hpp"
+#include "gray_exchange_step.hpp"
 #include "m2_transport.hpp"
 #include "m3_transport.hpp"
 #include "radiation_problems.hpp"
 #include "radiation_state.hpp"
 
 namespace problems::slab {
+using radiation::detail::GrayStage;
 using Gas = EulerState<double, 1, RiemannSolver::hllc>;
 using M1 = RadiationState<double, 1>;
 
@@ -46,22 +48,22 @@ struct Face {
 };
 
 template <int order>
-void exchange(Cell& cell, double mu, Opacities opacity, double gamma, double dt, double ratio) {
+void exchange(Cell& cell, Opacities opacity, GrayStage const& stage) {
     auto& g = cell.gas;
     auto& u = cell.u;
     cell.chi = opacity.chi;
     std::array<double, 4> gas{g[0], 0, 0, g[2]};
     if constexpr (order == 3) {
         auto rad = u.cubic();
-        radiation::solveImplicitM3(rad, gas, g[1], mu, opacity, gamma, dt, &g[3], ratio, true);
+        radiation::detail::MomentStep(g[1], opacity, stage).solve(rad, gas, &g[3], true);
         u = {rad[0], rad[1], rad[4], rad[9]};
     } else if constexpr (order == 2) {
         auto rad = u.tensor();
-        radiation::solveImplicitM2(rad, gas, g[1], mu, opacity, gamma, dt, &g[3], ratio, true);
+        radiation::detail::MomentStep(g[1], opacity, stage).solve(rad, gas, &g[3], true);
         u = {rad[0], rad[1], rad[4]};
     } else {
         std::array<double, 4> rad{u.h, 0, 0, u.e};
-        solveImplicitRadiation(rad, gas, g[1], mu, opacity, gamma, dt, &g[3], ratio);
+        radiation::detail::M1Step(g[1], opacity, stage).solve(rad, gas, &g[3]);
         u = {rad[3], rad[0], 0};
     }
     g[0] = gas[0];

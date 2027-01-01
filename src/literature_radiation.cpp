@@ -9,6 +9,7 @@
 #include <iomanip>
 #include <limits>
 #include <numbers>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -81,6 +82,8 @@ namespace {
             if (!(time + dt > time)) {
                 throw std::runtime_error("Radiation benchmark timestep stalled");
             }
+            std::optional<GrayStage> stage;
+            if (p.moving) stage.emplace(p.mu, gammaGas, dt, p.ratio);
             double const step = dt / dx;
             auto interior = [&](Cell const& a, Cell const& b, double r, double rr) {
                 return face<order>(a, b, r, rr, dx, p.moving, !p.radial);
@@ -172,7 +175,7 @@ namespace {
                     }
                     double const chi =
                         p.test == Test::wave ? p.wave.extinction : p.opacity * g[1] / p.density;
-                    exchange<order>(cell, p.mu, {chi, chi, 0}, gammaGas, dt, p.ratio);
+                    exchange<order>(cell, {chi, chi, 0}, *stage);
                 } else {
                     double const depth = radial_sphere::opticalDepth(cell.chi, dt, p.ratio);
                     double const quadrupole = u.p - u.e / 3;

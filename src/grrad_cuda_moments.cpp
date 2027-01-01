@@ -9,6 +9,7 @@
 #include "grrad_cuda_moment_data.hpp"
 #include "grrad_cuda_moments.hpp"
 #include "grrad_cuda_stage.hpp"
+#include "grrad_validated.hpp"
 
 namespace grrad::gpu {
 
@@ -46,9 +47,9 @@ namespace {
         return out;
     }
 
-    moments::Medium medium(Material const& m) {
-        m.validate();
-        return {vector(m.velocity), lorentz(m.velocity), m.absorption, m.scattering, m.equilibrium};
+    moments::Medium medium(Material const& m, bool fixedOpacity) {
+        double const w = detail::validateStageMaterial(m, fixedOpacity);
+        return {vector(m.velocity), w, m.absorption, m.scattering, m.equilibrium};
     }
 
     void validateLow(std::span<double const> x) {
@@ -84,7 +85,8 @@ namespace {
 static void evaluateBatch(ResidentStage *stage, Transport const& transport, std::size_t bands,
     std::span<fo_ccz4::State const> geometry, std::span<double const> input, std::span<double> rhs,
     std::span<double> flux, std::span<Material const> matter, std::span<State> gasGain,
-    std::span<Moments> stress, std::span<double> positive, std::span<double> negative) {
+    std::span<Moments> stress, std::span<double> positive, std::span<double> negative,
+    bool fixedOpacity) {
     auto const& angles = MomentAccess::angles(transport);
     if (transport.degree() > 8) {
         throw std::invalid_argument("CUDA P_N supports degrees zero through eight");
@@ -137,7 +139,7 @@ static void evaluateBatch(ResidentStage *stage, Transport const& transport, std:
     if (fixed)
         metrics[0] = metric(first);
     if (uniform)
-        materials[0] = medium(matter.empty() ? Material{} : matter.front());
+        materials[0] = medium(matter.empty() ? Material{} : matter.front(), fixedOpacity);
     for (std::size_t start = 0; start < cells; start += capacity) {
         auto const count = std::min(capacity, cells - start);
         for (std::size_t c = 0; c < count; ++c) {
@@ -145,7 +147,7 @@ static void evaluateBatch(ResidentStage *stage, Transport const& transport, std:
             if (!fixed)
                 metrics[c] = metric(frame);
             if (!uniform)
-                materials[c] = medium(matter[start + c]);
+                materials[c] = medium(matter[start + c], fixedOpacity);
             for (std::size_t b = 0; b < bands; ++b) {
                 auto const index = c * bands + b;
                 auto x = std::span(local).subspan(index * nf, nf);
@@ -196,13 +198,15 @@ void evaluate(Transport const& transport, std::size_t bands,
     std::span<double> flux, std::span<Material const> matter, std::span<State> gasGain,
     std::span<Moments> stress, std::span<double> positive, std::span<double> negative) {
     evaluateBatch(nullptr, transport, bands, geometry, input, rhs, flux, matter, gasGain, stress,
-        positive, negative);
+        positive, negative, false);
 }
 
 void evaluateStage(ResidentStage &stage, Transport const &transport, std::size_t bands,
     std::span<fo_ccz4::State const> geometry, std::span<double const> input,
-    std::span<Material const> matter, std::span<State> gasGain, std::span<Moments> stress) {
-    evaluateBatch(&stage, transport, bands, geometry, input, {}, {}, matter, gasGain, stress, {}, {});
+    std::span<Material const> matter, std::span<State> gasGain, std::span<Moments> stress,
+    bool fixedOpacity) {
+    evaluateBatch(&stage, transport, bands, geometry, input, {}, {}, matter, gasGain, stress, {}, {},
+        fixedOpacity);
 }
 
 }    // namespace grrad::gpu
