@@ -1,5 +1,7 @@
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cstdint>
 #include <cmath>
 #include <exception>
 #include <limits>
@@ -61,23 +63,72 @@ void checkGray(Parallel const &domain) {
             std::copy(rad.begin(), rad.end(), packed.data() + 4 * i);
         }
     });
+    auto const initialCells = cells;
+    auto const initialPacked = packed;
     int const iterations = exchange(domain, cells, packed, opacity, dt);
-    domain.checked([&] {
+    Parallel::Vote scalar{};
+    auto const expected = domain.checked([&] {
+        auto const exact = [](double a, double b) {
+            if (std::bit_cast<std::uint64_t>(a) != std::bit_cast<std::uint64_t>(b)) {
+                throw std::runtime_error("CPU gray batch and scalar exchange differ");
+            }
+        };
         for (std::size_t i = 0; i < cells.size(); ++i) {
             auto ref = initial(i);
             auto u = rad;
-            exchange(g, u, ref.gas, opacity, dt);
+            scalar[0] = std::max(scalar[0], double(exchange(g, u, ref.gas, opacity, dt)));
             if (iterations < 1 || cells[i].geometry != ref.geometry) {
                 throw std::runtime_error("Parallel GR gray exchange failed");
             }
             for (std::size_t j = 0; j < u.size(); ++j) {
-                compare(packed[4 * i + j], u[j], 2.e-11);
+                if (domain.device()) compare(packed[4 * i + j], u[j], 2.e-11);
+                else exact(packed[4 * i + j], u[j]);
             }
             for (std::size_t j = 0; j < ref.gas.size(); ++j) {
-                compare(cells[i].gas[j], ref.gas[j], 2.e-11);
+                if (domain.device()) compare(cells[i].gas[j], ref.gas[j], 2.e-11);
+                else exact(cells[i].gas[j], ref.gas[j]);
             }
         }
+    }, scalar);
+    if (domain.device()) return;
+    domain.checked([&] {
+        if (iterations != expected[0]) throw std::runtime_error("CPU gray iteration mismatch");
     });
+
+    auto const reject = [&](bool empty, double step, Opacity const &medium) {
+        auto input = initialCells;
+        auto radiation = initialPacked;
+        bool rejected = false;
+        try {
+            if (empty) {
+                exchange(domain, std::span<Site>{}, std::span<double>{}, medium, step);
+            } else {
+                exchange(domain, input, radiation, medium, step);
+            }
+        } catch (std::invalid_argument const &) {
+            rejected = true;
+        } catch (std::domain_error const &) {
+            rejected = true;
+        }
+        domain.checked([&] {
+            if (!rejected || radiation != initialPacked) {
+                throw std::runtime_error("CPU gray batch accepted invalid input or modified radiation");
+            }
+            for (std::size_t i = 0; i < input.size(); ++i) {
+                if (input[i].gas != initialCells[i].gas || input[i].geometry != initialCells[i].geometry) {
+                    throw std::runtime_error("Rejected CPU gray batch modified gas or geometry");
+                }
+            }
+        });
+    };
+
+    // Infinity is ordered and must still fail the finite input checks.
+    auto const infinity = std::numeric_limits<double>::infinity();
+    auto invalid = opacity;
+    invalid.absorption = infinity;
+    reject(false, infinity, opacity);
+    reject(false, dt, invalid);
+    reject(true, dt, opacity);
 }
 
 } // namespace

@@ -30,6 +30,13 @@ inline void checkBatch(Parallel const &domain, std::size_t points, std::size_t f
 #endif
 }
 
+// The batch owns validation of the common timestep and opacities.
+void validateGrayOpacity(Opacity const &opacity);
+int exchangeValidated(fo_ccz4::State const &geometry, State &radiation,
+    valencia::Conserved &gas, Opacity const &opacity, double dt);
+int exchangeValidated(fo_ccz4::State const &geometry, State &radiation,
+    grmhd::Conserved &gas, Opacity const &opacity, double dt);
+
 template <class Site>
 int grayExchange(Parallel const &domain, std::span<Site> cells, std::span<double> packed,
     Opacity const &opacity, double dt) {
@@ -42,10 +49,15 @@ int grayExchange(Parallel const &domain, std::span<Site> cells, std::span<double
             return;
         }
 #endif
+        validateGrayOpacity(opacity);
         for (Site &cell : cells) {
             State u;
             std::copy_n(packed.begin(), 4, u.begin());
+#ifndef NDEBUG
             int const steps = grrad::exchange(cell.geometry, u, cell.gas, opacity, dt);
+#else
+            int const steps = exchangeValidated(cell.geometry, u, cell.gas, opacity, dt);
+#endif
             vote[0] = std::max(vote[0], double(steps));
             std::copy(u.begin(), u.end(), packed.begin());
             packed = packed.subspan(4);

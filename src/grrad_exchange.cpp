@@ -222,10 +222,23 @@ int detail::exchangeValidated(fo_ccz4::State const &g, State &u, valencia::Conse
     return exchangeStep<valencia::Point>(g, u, gas, opacity, dt);
 }
 
+namespace detail {
+
+void validateGrayOpacity(Opacity const &opacity) {
+    validateOpacity(opacity.absorption, opacity.scattering);
+}
+
+int exchangeValidated(fo_ccz4::State const &g, State &u, grmhd::Conserved &gas,
+    Opacity const &opacity, double dt) {
+    return exchangeStep<grmhd::Point>(g, u, gas, opacity, dt);
+}
+
+} // namespace detail
+
 int exchange(fo_ccz4::State const &g, State &u, grmhd::Conserved &gas,
     Opacity const &opacity, double dt) {
     validateExchange(opacity, dt);
-    return exchangeStep<grmhd::Point>(g, u, gas, opacity, dt);
+    return detail::exchangeValidated(g, u, gas, opacity, dt);
 }
 
 } // namespace grrad
