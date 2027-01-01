@@ -1,0 +1,124 @@
+\newcommand{\bandcode}[2]{\href{https://github.com/dmarce1/octoII/blob/1ee3000adfa81875ff8d40a97d8006ecb241ff8a/#1}{#2}}
+\subsection{Multigroup Diffusion with Moving Gas}\label{sec:bandgas}
+A velocity gradient can shift photons between bands even if the radiation energy summed over frequency is uniform.
+The \bandcode{FLD.md}{multigroup extension} of Section~\ref{sec:gasdiffusion} evolves $G\geq2$ radiation energy densities on the same periodic mesh as the gas.
+The frequency edges stay fixed as the material temperature changes. The bands cover zero to infinity.
+The gray velocity and optical depth assumptions still apply.
+
+For each band $g$, use the outward face convention of Equation~\eqref{eq:grayface}.
+The face speed $u_f$ is common to all bands.
+Use $P_{gf}=(E_{ig}+E_{jg})/6$ and $F_{gf}=u_f(E_{{\rm up},g}+P_{gf})$.
+The \bandcode{src/fld_euler_mesh.cpp}{mechanical step} computes one gas impulse from the total energy density $\sum_g E_{ig}$.
+Its decomposition and the resulting band energies are
+\begin{equation}\label{eq:bandwork}
+\begin{aligned}
+ \Delta\vect m_{ig}&=-\frac{\Delta t}{V_i}\sum_f A_f(P_{gf}-E_{ig}/3)\vect n_f,\qquad
+ \overline{\vect v}_i=\vect v_i+\frac{\sum_g\Delta\vect m_{ig}}{2\rho_i},\\
+ E^{\rm m}_{ig}&=E_{ig}-\frac{\Delta t}{V_i}\sum_f A_f F_{gf}
+ -\overline{\vect v}_i\cdot\Delta\vect m_{ig}.
+\end{aligned}
+\end{equation}
+The gas gains the work that the bands lose. The common midpoint velocity gives the full kinetic energy change, including the cross terms between bands.
+The radiation contribution to the wave speed also uses the sum over bands.
+Each boundary cell sends three velocity components and $G$ energies per neighboring owner.
+
+In the isotropic limit of Equations~(43) and (44) of \citet{castrogroup}, the drift speed in $\ln\nu$ is $a=-\nabla\cdot\vect v/3$.
+The code estimates the divergence from face velocities before the kick.
+Compression sweeps from low to high frequency and expansion reverses this order.
+Suppressing the cell index, let $I_g$ be the energy density received from the previous band, initially zero.
+For a finite band of width $\Delta\nu_g$, constant spectral energy density gives the ratio $r_g=\nu_{\rm out}/\Delta\nu_g$ at the outgoing edge.
+The last band uses $E_\nu\propto\nu^{-2}$, giving $r_g=1$ downward and zero upward.
+The implicit donor update is
+\begin{equation}\label{eq:bandsweep}
+ q_g=|a|\Delta t\,r_g,\qquad
+ \widetilde E_g=\frac{E_g^{\rm m}+I_g}{1+q_g},\qquad
+ I_{\rm next}=q_g\widetilde E_g .
+\end{equation}
+Both outer boundaries have zero flux. Each interior transfer cancels from the sum, so this sweep preserves $\sum_g E_g^{\rm m}$.
+
+Composite diffusion with each band's total extinction gives $E_{*,g}$.
+Let $B_g(T)$ be the blackbody energy density integrated over band $g$, and $b_g=c\chi_{a,g}\Delta t$ the absorption depth over the step.
+With $w_g=b_g/(1+b_g)$, the \bandcode{src/fld_euler.cpp}{thermal solve} uses one gas energy density $h'$ for all bands,
+\begin{equation}\label{eq:bandheat}
+\begin{aligned}
+ h'+\sum_g w_g B_g[T(h')] &= h+\sum_g w_g E_{*,g},\\
+ E'_g &= \frac{E_{*,g}}{1+b_g}+w_g B_g[T(h')].
+\end{aligned}
+\end{equation}
+A bracketed Newton iteration solves the first line with the temperature law in Section~\ref{sec:gasdiffusion}.
+A band that only scatters can diffuse but contributes no heat.
+Adding the changes gives $h'+\sum_g E'_g=h+\sum_g E_{*,g}$.
+
+Refinement tests the jump in each band separately. Opposite changes can otherwise conceal a spectral feature.
+The \bandcode{src/fld_euler_checkpoint.cpp}{moving FLD checkpoint} uses version 1 for gray radiation and version 2 for groups.
+During adaptation each band uses constant injection and volume restriction. Version 2 stores each upper edge, absorption and scattering coefficient, and all band means alongside the gas modes.
+The \bandcode{tests/check_fld_euler_cli.py}{three-band test} restarts before a mesh change, checks the final fields and rejects a change in the middle band's scattering coefficient. The distributed test changes the locality count in both directions.
+
+\subsection{Restart of Periodic Magnetic Gas with Gravity}\label{sec:magrestart}
+A checkpoint taken between gravitational kicks would need to record the unfinished work.
+The \bandcode{include/amr_mhd_gravity_checkpoint.hpp}{magnetic gravity session} of Section~\ref{sec:magwork} permits a save only at a synchronized endpoint.
+With level subcycling, the fine levels have caught up and the session has processed any regrid due on this cycle.
+A failed advance leaves the session unable to write a new endpoint.
+
+Format 18 adds the gravity and integration settings to the magnetic payload of format 4.
+The reader distinguishes the two formats before decoding the common fields.
+The supported system is three-dimensional, order-three ideal MHD with periodic multigrid gravity from gas alone.
+The configuration allows RK or ADER, modal or WENO reconstruction, HLL or HLLD fluxes and CT or GLM.
+Resistivity, rotation, expansion, reactions, particles and individual patch clocks are outside this format.
+
+The reader checks the clock, refinement ratio and regrid phase.
+For CT it verifies the traces, the magnetic projection including the background field and the vanishing cleaning field.
+It \bandcode{src/amr_mhd.cpp}{retains the validated coefficients} because projecting a second time can perturb the low modes by roundoff.
+The new owners reconstruct gravity from the restored mass.
+Acceptance requires a relative residual at most $10^{-11}$ and finite potential energy, potential and acceleration.
+The \bandcode{cmake/amr_mhd_gravity.cmake}{restart tests} use separate HPX launches, including changes from one locality to two and from two to one.
+
+\subsection{Spacetime Gradients after Coarsening}\label{sec:geometryretry}
+Flattening the spacetime fields while separately averaging their evolved derivatives can violate the first-order reduction constraints.
+For dynamical FO-CCZ4 with hybrid Valencia matter on three-dimensional DG elements with three Lobatto nodes per axis, the \bandcode{include/relativistic_amr.hpp}{coarsening test} first attempts the full $L^2$ restriction.
+If nodal preparation returns false, the code forms the mean directly from the children, projects its geometry and checks the fluid there.
+An inadmissible mean vetoes the join.
+With an admissible mean, the \bandcode{include/relativistic_transfer.hpp}{retry} repeats the projection from the original donors and replaces only the five densitized fluid fields by their means.
+Every parent node must pass preparation. If the retry fails, the validated full mean remains available.
+
+The \bandcode{docs/relativistic_amr.md}{first remap of a BSk24 binary} at step 4 joined 832 families on a four-level mesh of base width 16 with frozen shift.
+The retry preserved spatial variation in all 12 parents that had lost it.
+Within $\|\vect x\|_\infty<19$, the volume-weighted rms reduction residual was $2.24\times10^{-4}$ before remapping.
+Afterward it was $1.72\times10^{-3}$ with the full mean and $2.39\times10^{-4}$ with the retry.
+The remap changed the quadrature volume of the mask equally in both runs.
+Both absolute mass defects after atmosphere accounting were $1.16\times10^{-13}$.
+This comparison tests a single transfer. The failures in other runs described in Section~\ref{sec:coldrepair} remain a limit on interpreting binary evolution.
+
+\subsection{Tracer Screening and the First Hot Interval}\label{sec:hotinterval}
+The \bandcode{tools/supernova/merger_stability_history.py}{binary history check} compares tracer times with the accepted orbital times without narrowing a mixed-precision clock.
+It requires nonnegative specific internal energy and nonpositive gravitational potential.
+The seed mass fractions must be nonnegative and sum to unity within $10^{-12}$ using a double-precision sum.
+The \bandcode{tools/supernova/double_det.py}{double detonation search} checks the energy signs and the initial composition even for tracers too cold to enter its $3\times10^8$ K candidate sample.
+
+In \bandcode{tools/supernova/dense.py}{dense replay}, the optional cold interval for unprocessed fuel ends at $T_c=10^8$ K for fuel containing helium and $2\times10^8$ K otherwise.
+For the first segment with $T_0\leq T_c<T_1$ the code interpolates the crossing density and computes the active duration directly,
+\begin{equation}\label{eq:hotduration}
+ \rho_c=\rho_0+(\rho_1-\rho_0)\frac{T_c-T_0}{T_1-T_0},\qquad
+ \Delta t_{\rm hot}=\Delta t\,\frac{T_1-T_c}{T_1-T_0}.
+\end{equation}
+The cold fraction can round to unity while the hot interval remains representable. A nonpositive active duration after this calculation invalidates the replay.
+
+\subsection{Diagnostics from Spatial Cuts and Volume Integrals}\label{sec:fieldcuts}
+The \bandcode{benchmark/movie_review/FIELDS.md}{comparison runs} illustrate how the observable affects the test.
+In the Sedov case the densest annulus on one slice gives a radius of 0.3594 at $t=0.06$, compared with a similarity estimate of 0.3732.
+An annulus is one fine cell wide. The ridge samples a broadened shock.
+For a diagonal circularly polarized Alfv\'en wave the moving mesh follows the predicted crest.
+A cube average of the transverse harmonic attenuates the point amplitude by $[\sin(\pi h)/(\pi h)]^3$ for cell width $h$ in the unit box.
+The transverse field at the central probe returned within $3.26\times10^{-4}$ of its initial value after one period.
+The Jeans tests instead project density over the full volume.
+The normalized stable mode returned to 0.99075, while the growing mode reached 3233 against a linear prediction of 3333.
+
+The rotating polytropic binary uses two fluid levels and a common step.
+The recorder averages eight fine updates into each coarse cell before gravity and thermal recovery. The field solve and donor tracer retain the uniform fine grid.
+Over 0.025 orbit the angular momentum error was 7.24 times the magnitude of the applied change.
+This limits any inference about the driving torque.
+
+In a separate \bandcode{benchmark/movie_review/stars/oscillation.py}{isolated BSk24 star test}, the central density record extended to 1.366 ms.
+After startup, a linear fit removed the trend in each of two successive windows of 171 samples.
+The residual rms fell from 0.3314\% to 0.1662\% of the initial central density, while the raw mean offset changed from $-0.2358\%$ to $-0.3884\%$.
+The oscillations weakened while the magnitude of the offset grew. One mesh and two windows cannot establish a physical damping rate.

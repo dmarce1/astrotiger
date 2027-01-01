@@ -9,7 +9,7 @@ For each run we average density over the same directions at 200 radii.
 Let $P_{\rm f}$ and $P_{\rm r}$ denote the maxima of the two spherical means, each taken over its own profile.
 The deficit is $100(1-P_{\rm r}/P_{\rm f})$.
 Table~\ref{tab:rotationnew} compares peak densities and step counts at four resolutions.
-\begin{table}[h!]
+\begin{table}[!ht]
 \caption{Peak Densities on Fixed and Rotating Grids}\label{tab:rotationnew}
 \centering\small
 \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}rrrrrr@{}}
@@ -58,7 +58,7 @@ The DG method uses SSPRK3 and includes emission and absorption at each stage.
 The first-order method advances transport with forward Euler and applies a backward Euler source step for the sphere.
 Thus the comparison changes space and time discretization together.
 
-\begin{table}[h!]
+\begin{table}[!ht]
 \caption{Absolute Radiation Energy Errors on the Finest Common Grids}\label{tab:closure3d}
 \centering\small
 \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrr@{}}
@@ -107,7 +107,7 @@ Changing a spatially constant reference shifts the first numerator but leaves th
 The second term therefore measures spatial variation relative to the chosen reference norm. Only its normalization changes when the reference changes.
 
 Table~\ref{tab:burnnew} isolates the effect of tightening each tolerance.
-\begin{table}[h!]
+\begin{table}[!ht]
 \caption{Reacting Shear Convergence from $8^3$ to $16^3$}\label{tab:burnnew}
 \centering\small
 \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrrr@{}}
@@ -182,7 +182,7 @@ Forcing a trace routine inline preserved all 200 wins but slowed 77 cases relati
 The degree-three tensor lift on face two took 4.1180 instead of 2.7855~ns per cell.
 
 Table~\ref{tab:deviceupdate} compares the cost of restoring the moments on the host and on the device.
-\begin{table}[h!]
+\begin{table}[!ht]
 \caption{Cost of Four Subcycled ADER Advances}\label{tab:deviceupdate}
 \centering\small
 \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrrr@{}}

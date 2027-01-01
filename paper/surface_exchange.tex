@@ -1,7 +1,7 @@
 \newcommand{\exchangecode}[2]{\href{https://github.com/dmarce1/octoII/blob/20cc07e8a9d19733f76485e1a2377ab80bdc5c18/#1}{#2}}
 \subsection{Gray Diffusion with Moving Gas}\label{sec:gasdiffusion}
 On a common adaptive mesh, radiation pressure can accelerate gas even if the two components are in thermal equilibrium.
-The \href{https://github.com/dmarce1/octoII/blob/a0fb96bedd62b5c5ac12241e2dfd464f1f696bc6/src/fld_euler_run.cpp}{coupled CPU driver} selects \code{fld_euler} for a moving pulse or a pressure tube. It uses periodic, three-dimensional, gamma-law gas and one gray cell average $E$ per leaf cell.
+The \href{https://github.com/dmarce1/octoII/blob/a0fb96bedd62b5c5ac12241e2dfd464f1f696bc6/src/fld_euler_run.cpp}{coupled CPU driver} selects \code{fld_euler} for a moving pulse or a pressure tube. The gray option uses periodic, three-dimensional, gamma-law gas and one radiation energy density $E$ per leaf cell.
 The pressure and enthalpy terms reduce to the optically thick limit of the hyperbolic subsystem of \citet{castrogray}.
 Diffusion retains its variable limiter.
 The method omits both a velocity correction to absorption and the angular dependence of the pressure in thin gas.
@@ -43,7 +43,7 @@ Adjacent owners exchange the three velocity components and $E$ while processing 
 On regridding, radiation uses constant injection and volume averaging with the gas donors.
 The \exchangecode{tests/test_fld_euler.cpp}{tests} include a pressure tube, heating and cooling, rejection and restart.
 In the restart check two HPX localities write through the console and one resumes the calculation.
-The checkpoint streams at most 512 cell rows at a time. The driver advances third-order modal gas with $\gamma=5/3$ on uniform, patch or octree meshes. Gas levels may subcycle. A composite radiation solve follows each accepted coarse interval. Density, gas energy and gray energy jumps across faces trigger refinement. Half the threshold retains existing refinement. A restart at a common endpoint restores all gas modes and the gray mean and retains the absolute regrid schedule across changes of owner count. Gravity, reactions, multiple groups and CUDA are excluded from this driver.
+The checkpoint streams at most 512 cell rows at a time. The driver advances third-order modal gas with $\gamma=5/3$ on uniform, patch or octree meshes. Gas levels may subcycle. A composite radiation solve follows each accepted coarse interval. Density, gas energy and gray energy jumps across faces trigger refinement. Half the threshold retains existing refinement. A restart at a common endpoint restores all gas modes and the gray mean and retains the absolute regrid schedule across changes of owner count. The moving driver excludes gravity, reactions and CUDA. Section~\ref{sec:bandgas} extends it to multiple groups.
 
 \subsection{Magnetic Traction on a Rotating Star}\label{sec:surfacestress}
 The \exchangecode{docs/stellar_magnetosphere.md}{stellar surface model} allows the torque exerted by a three-dimensional magnetosphere to change the rotation of each stellar ring.

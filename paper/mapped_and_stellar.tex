@@ -31,7 +31,7 @@ For cardinal polynomials $L_k$, the projected weights and volume contribution to
  R^{\rm vol}_j=\sum_{k,i,a}(\partial_{\xi_i}L_j)_k C^i_{ka}F^a(U_k).
 \end{equation}
 Division of the assembled row by $m_j>0$ preserves the integral of the interpolant. These weights replace a full curved mass matrix.
-Bernstein coefficients bound the reconstructed states. Flagged cells can use a first-order subcell update with a frozen ADER predictor and the same mortar flux as their neighbors.
+Bernstein coefficients bound the reconstructed states. Flagged cells can use a first-order subcell update with a frozen ADER predictor and the same mortar flux as their neighbors. Face quadrature merges the ordered subcell boundaries from both sides in tile coordinates and skips zero-width intervals.
 
 \subsection{Physical Reconstruction and Mapped Reference Tests}\label{sec:maptests}
 The \mapcode{include/coord/weno_fit.hpp}{finite-volume reconstruction} fits neighboring averages in physical space.
@@ -100,7 +100,7 @@ The \mapcode{include/relativistic_transfer.hpp}{mass adjoint} returns the fine f
 \end{equation}
 The subtracted term is the original physical flux of the coarse trace. The fluid uses an HLL flux. The first-order spacetime system supplies separate fluctuations.
 If a predicted fluid trace fails recovery, the flux evaluation uses a donor fluid state with a consistent metric. The geometric evolution can retain a valid interpolated trace.
-Prolongation can fall back first to the mean fluid and then to the full mean state. A parent that fails recovery on restriction remains refined.
+Prolongation can fall back first to the mean fluid and then to the full mean state. Coarsening requires an admissible parent. Section~\ref{sec:geometryretry} describes the retry when the full restriction fails.
 In the \mapcode{docs/relativistic_amr.md}{two-dimensional third-order test}, two HPX localities sharing one CPU reproduced the single-site fields exactly after four steps and three regrids.
 
 \subsection{Cold Matter and Admissible Metrics}\label{sec:coldrepair}
