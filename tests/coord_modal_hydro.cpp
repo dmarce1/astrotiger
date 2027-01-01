@@ -158,6 +158,48 @@ void annulus(int split) {
     require(found == (split < 0 ? 1 : 2), "annular tile coverage");
 }
 
+// Two unit-width cells advect a constant at speed one. Each physical
+// boundary sees one signed flux per stage, with one shared interior solve.
+struct FluxAudit {
+    using Op = cm::Operator<1, 1, cm::Advection<1>>;
+    mutable int stages = 0, interior = 0;
+    mutable std::array<int, 2> exterior{};
+
+    void operator()(Op::Mortar const &m, auto const &, Op::State const &f) const {
+        ++interior;
+        near(f[0], m.owner == 0 ? 2. : -2., 8 * eps, "interior flux");
+    }
+
+    void boundary(cf::Index i, auto const &p, Op::State const &f) const {
+        require(i < 2 && p.x[0] == 2. * i, "exterior flux owner");
+        ++exterior[i];
+        near(f[0], i ? 2. : -2., 8 * eps, "signed exterior flux");
+    }
+
+    auto residual(Op const &op, Op::Field const &u, Op::Field &weak, double t,
+        auto const &bc) const {
+        constexpr std::array time{0., 0.125, 0.0625};
+        require(stages < 3 && time[stages] == t, "flux stage time");
+        ++stages;
+        return op.residual(u, weak, t, bc, cm::NoSource{}, *this);
+    }
+};
+
+void fluxStages() {
+    using Op = FluxAudit::Op;
+    Op const op(cf::Connectivity<1>{}, {Root<1>::affine(0, {0.}, {2.})},
+        cf::uniform<1>(std::array{1}), {{1.}});
+    auto u = op.project([](auto const &) { return Op::State{2.}; });
+    auto const before = u;
+    Op::Scratch scratch;
+    FluxAudit audit;
+    auto const step = op.advance(u, scratch, 0., 0.125, 0.75,
+        [](auto, auto const &, double, auto const &v) { return v; }, audit);
+    require(audit.stages == 3 && audit.interior == 3 && audit.exterior == std::array{3, 3},
+        "one canonical flux per face per stage");
+    require(!step.retries && step.dt == 0.125 && u == before, "flux observer changed solution");
+}
+
 void forcing() {
     using Op = cm::Operator<2, 3, cm::Advection<2>>;
     Op const op(cf::Connectivity<2>{}, {Root<2>::warp(0)}, cf::uniform<2>(std::array{1}),
@@ -228,6 +270,7 @@ void recovery() {
 void checks() {
     weighted();
     forcing();
+    fluxStages();
     obliqueFlux();
     recovery();
     for (int split : {-1, 0, 1}) annulus(split);
