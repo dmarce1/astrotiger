@@ -422,3 +422,324 @@ Both used GCC 15, C++23, `-march=native`, `-fno-fast-math -ffp-contract=off`
 and GoogleTest 1.17.0. Release used `-O3 -DNDEBUG`. Debug used
 `-Og -g1` and the undefined-behavior sanitizer with fatal errors.
 The recovery probes and longer runs are separate from CTest.
+
+## Diagnosing the instability
+
+### Why the first raw step fails
+
+At each node define the densitized energy margin
+$q/D=(D+\tau-\sqrt{D^2+\gamma^{ij}S_iS_j})/D$. A negative value
+precludes a physical gamma-law state at zero field. At nonzero field the
+same test alone cannot certify recoverability. See [Wu, §II](https://arxiv.org/abs/1610.06274)
+for the metric dependence and [Wu & Tang](https://arxiv.org/abs/1603.06660)
+for the additional magnetic conditions.
+
+A diagnostic build saved the initial state and repeated the first subcell
+volume update without changing the live code's recovery policy. In the
+$4^3$ zero-current calculation, the first failing node lay in cell 1,
+local node 3 (zero-based). The CFL step was $0.114882315718$. Its $D$
+rose from $1.37734\times10^{-9}$ to $1.52270\times10^{-7}$, above the
+atmosphere reset threshold.
+
+| Contribution to the update | Resulting $q/D$ |
+|---|---:|
+| Initial state | $+1.00000\times10^{-7}$ |
+| Geometric source only | $-1.91581\times10^{-7}$ |
+| Internal subcell HLL flux only | $-9.50383\times10^{-4}$ |
+| Source and internal HLL flux | $-9.50756\times10^{-4}$ |
+| Including inter-element faces | $-9.50756\times10^{-4}$ |
+| Cell average in the receiving metric | $-1.09062\times10^{-3}$ |
+
+The adjacent interior state has $q/D=+6.49805\times10^{-4}$ locally
+and $-1.10298\times10^{-3}$ in the receiving metric. HLL mixes the
+densitized conservative components across a steep metric and matter
+gradient. The source term also pushes the original dilute state outside
+the physical domain. Its contribution to the combined defect is small.
+The limiter cannot rescue this node by rescaling to the cell average in
+that metric. A longer primitive search would still see unphysical input.
+
+The same probe gave the following margins at the first node where
+recovery still failed after attempting the ordinary atmosphere policy.
+The last two columns count nodes in the full grid. A negative margin for
+the adjacent state in the receiving metric occurred in all six traces.
+At $8^3$ for the aligned star the exterior face correction within the DG
+update made the deficit about ten times larger. The correction acts at
+an element interface and need not involve the box boundary.
+
+| Cells | Field | HLL alone | Volume | After faces | Failed resets | Inadmissible local mean |
+|---|---|---:|---:|---:|---:|---:|
+| 4 | Zero | −9.504e-4 | −9.508e-4 | −9.508e-4 | 64 | 24 |
+| 4 | Seed | −8.970e-4 | −8.974e-4 | −8.979e-4 | 64 | 24 |
+| 4 | Aligned | −8.372e-4 | −8.376e-4 | −8.387e-4 | 64 | 24 |
+| 8 | Zero | −1.958e-4 | −1.960e-4 | −1.960e-4 | 32 | 16 |
+| 8 | Seed | −1.083e-4 | −1.085e-4 | −1.097e-4 | 32 | 16 |
+| 8 | Aligned | −9.491e-8 | −2.895e-7 | −3.009e-6 | 32 | 16 |
+
+### Projected stellar balance
+
+For a stationary aligned star in a fixed metric, store the unperturbed
+projected fluid vector at each Lobatto trace **after** initialization,
+including the discrete curl, EOS and atmosphere. This costs nine doubles
+per node. Geometry stays in the live element. For each predictor and
+corrector use the discrete residual difference
+
+$$
+R_{\mathrm{volume}}(U) - R_{\mathrm{volume}}(U_*)
+\quad\text{and}\quad
+\mathcal D^\pm(U_L,U_R) - \mathcal D^\pm(U_{*L},U_{*R}).
+$$
+
+Both volumes follow the same local DG or subcell choice, including any
+fallback. The face terms use full paired HLL fluctuations. At a common
+point the tangential magnetic traces of the discrete curl can differ,
+even though the normal component is continuous. Sampling one analytic
+field at that point would lose the equilibrium jump. See [Pareschi & Rey,
+§3](https://arxiv.org/pdf/1602.02711#page=5) for residual subtraction
+and [Dumbser et al., Eqs. 52–57 and 64–69](https://arxiv.org/pdf/2307.06629#page=13)
+for treating jumps in the discrete equilibrium.
+
+The subtraction holds the specified background, including the chosen
+ideal-MHD atmosphere. The exterior of the continuum equilibrium is
+electrovacuum. The subtraction can therefore compensate a real physical
+mismatch there. Exact preservation by itself tests a discrete identity.
+To test the response, apply
+$P\leftarrow P[1+\epsilon(\rho/\rho_c)^2]$ to the live initial gas
+after building the stationary reference. The forcing and perturbations
+continue to evolve. [Gaburro et al., §4.3.2](https://arxiv.org/pdf/2108.02960#page=15)
+give a related pressure test for a spherical star. The hydro dipole seed
+has no matching aligned equilibrium. Its physical imbalance must remain
+in the live evolution.
+
+Select `--balance-star` for this reference, `--pulse=0.001` for a
+positive central pressure pulse and `--cfl=0.075` to halve the default
+CFL of 0.15. Raw evolution remains the default. Stellar balance rejects
+`--seed`, `--dynamic` and `--balance-hydro`. A negative pulse would
+put cold BSk24 matter below its cold curve and is rejected for this EOS.
+
+### Failed controls
+
+I tested an exterior gas reservoir in a separate build. At the box faces
+it supplied a rest atmosphere using the same EOS, magnetization limit
+and floor, copied the field and set exterior cleaning to zero. Compare
+[Deppe et al., §3.8](https://arxiv.org/pdf/2406.19038#page=12), whose
+outflow condition keeps outward and tangential velocities. The reservoir
+can reflect waves. Its HLL flux does not prohibit inflow. For the
+standard copy condition, signed `netBoundary` is the change in baryon
+mass minus the integrated atmosphere change. This includes roundoff
+and any subtracted reference flux. There is no volume mass source.
+It is not a measurement of angular momentum transport.
+
+The exterior change alone failed. With only the hydro reference,
+a seed and an aligned star lost 0.652 and 0.871 in baryon mass at the
+last recorded times 137.86 and 91.91, respectively. An analytic
+magnetized reference lost 0.803 at 91.91. All three runs then failed
+GRMHD recovery. All values are from the last saved rows of a rejected
+diagnostic batch.
+
+Even after subtracting the projected stationary face jumps, the
+original limiter and copy boundary with a positive 0.001 pulse at
+$4^3$ gave $\Delta M_b=+2.62107$, atmosphere change $-8.83130$,
+$\Delta J=-1.36812$ and $\Delta E_{\rm mag}=+0.507921$ at three
+rotations. Substituting the reservoir with pulses $+0.001$, $-0.001$,
+$+0.0005$ gave $\Delta M_b=-0.772$, $-0.590$, $-0.669$ by the last
+saved times 86.16, 57.44, 86.16. All three subsequently failed
+recovery. These were failed stability controls, despite the exact
+stationary results without forcing. The reservoir is omitted here.
+
+### Static exterior experiment
+
+For small perturbations of the aligned model on a fixed metric, add
+`--fixed-exterior` to `--balance-star`. This **prescribes the exterior
+gas**. The field and hyperbolic cleaning variable evolve. Cells containing only exterior nodes
+cannot launch a wind. Rejected mixed cells can temporarily retain live gas,
+but the material surface cannot move freely. The
+result is unsuitable for mass loss, a live magnetosphere or quantitative
+oscillation damping. In particular, the free-surface condition for a
+polar perturbation would be vanishing Lagrangian pressure perturbation
+([Sotani & Kokkotas, §3.3](https://arxiv.org/pdf/0902.1490#page=5)).
+
+[Sur et al., §2](https://arxiv.org/pdf/2108.11858#page=3) reset gas
+variables at low density while leaving the magnetic field unrestricted.
+[Berger & Giuliani](https://arxiv.org/abs/2308.16332) distribute updates
+over neighborhoods of cut cells. Here the mask is fixed after initializing
+the eight Lobatto nodes of each element, and redistribution is confined
+to that element. I found no direct rotating GRMHD precedent or positivity
+proof for this combination.
+
+1. At initialization mark a node exterior only if its conserved state
+   agrees with the EOS atmosphere at rest in its own metric, including
+   the magnetic contribution and existing magnetization ceiling.
+2. After each corrector, retain the computed magnetic field and cleaning
+   variable. At marked nodes propose the same rest state with those live
+   fields. In a purely exterior element impose it and integrate the signed
+   changes in $D,\tau,xS_y-yS_x$ as `exteriorMass`, `exteriorTau`, `exteriorJ`.
+   This exchange includes any change in the density needed to satisfy
+   the magnetization ceiling.
+3. In a mixed element define $R=\sum_{a\in A}(U_a-U_a^{\rm rest})$ on
+   marked nodes for $U=(S_x,S_y,S_z,D,\tau)$. Set them to rest and add
+   $D_i R/\sum_{j\notin A}D_j$ to each remaining node. All quadrature
+   weights are $h^3/8$, so each integral is preserved up to roundoff.
+   Require admissible stellar nodes both before and after the proposal.
+   Reject the entire change on failure, increment `rejected` and pass the
+   untouched element to the standard limiter. Even an accepted transfer
+   can exert torque. `transferJ` measures this signed change separately.
+4. Run the original limiter and atmosphere policy. They retain their
+   ordinary recovery checks and error paths. The mass accounting now
+   reads $\Delta M_b = $ `floorMass` + `exteriorMass` + `netBoundary`,
+   with roundoff in the last term. The angular terms measure individual
+   corrections. The full angular momentum balance also includes the
+   limiter, fluxes and geometric sources.
+
+For example, run both pulse signs for three rotations of the polytrope.
+
+```sh
+for pulse in 0.001 -0.001; do
+  ./rotating_grmhd --balance-star --fixed-exterior --cells=4 \
+    --pulse="$pulse" --time=1249.1422081867966 --report-steps=100
+done
+```
+
+#### Recovering the failure
+
+The following comparisons used GCC 15, optimized double precision,
+no fast math or contraction, $\Omega=0.01509$, $f=0.005$, $L=24$,
+CFL 0.15 and density floor $10^{-9}$ unless noted. The reference
+energy is the Eulerian magnetic part $\int B_i B^i \sqrt{\gamma}
+\,d^3x/2$ without electric energy. The divergence norm uses element
+derivatives of the densitized field. It omits face jumps.
+
+An earlier trial redistributed **only inadmissible** atmospheric nodes
+in mixed cells, with the usual exterior elsewhere. At $4^3$ the positive
+pulse passed $t=56$ but failed recovery on step 500. The negative pulse
+completed three rotations with $\Delta M_b=0.0115753$, atmosphere change
+$-0.003964$, net inflow $0.01554$, $\Delta J=-0.002043$ and a magnetic
+energy increase of $0.005679$ from $1.268\times10^{-6}$. At $8^3$ both
+signs failed on steps 511 and 509. All three failures occurred in purely
+exterior elements where $D$ was already 1.24, 1.16 and 1.08 times the
+local rest value. Recovery was required before applying a dilute reset.
+At $8^3$ both zero-field controls reached $t=56$ without rescaling.
+The 60 common saved records of these magnetized pulse tests agreed
+exactly across the old and refactored ADER-DG volume implementations.
+
+At $8^3$, $t=28.72$, the positive pulse increased magnetic energy by
+$1.6094\times10^{-7}$ (7.59%). The contributions from initially stellar,
+mixed and exterior elements were $8.970$, $3.404$ and $3.721$ in units
+of $10^{-8}$. The summed change across limiter and atmosphere corrections
+was **negative**, $-4.898\times10^{-9}$. The toroidal part increased only
+$8.65\times10^{-11}$ and the maximum speed on initially exterior nodes
+was 0.227. The negative pulse gave $-2.76\times10^{-9}$ total and a
+maximum speed of 0.000183. These measurements isolate a strong asymmetry
+in the induction update. They do not establish physical winding.
+
+A second trial treated every marked node in mixed cells, retaining a live
+gas in purely exterior cells. It failed recovery after $t=34.465$ in
+case 15 of a 24-case batch. The remaining cases were skipped. Prescribing
+the gas in purely exterior elements as well gives the opt-in model above.
+
+#### Effect of resolution, timestep and density floor
+
+At $t=56$, the fixed exterior gave the following signed changes with
+opposite 0.1% central pressure perturbations. The magnetic response at
+$8^3$ is nearly antisymmetric. The $4^3$ grid has no completely interior
+element. At this resolution the negative pulse causes some mixed-cell
+transfers to fail their admissibility checks, leaving them to the
+original limiter.
+
+| Cells per axis | Pulse | CFL | Floor | $\Delta M_b$ | $\Delta J$ | $\Delta E_{\rm mag}$ | Rejected |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 4 | + | .15 | 1e-9 | −2.00e-15 | −4.608e-5 | −4.520e-10 | 0 |
+| 4 | − | .15 | 1e-9 | −7.194e-6 | +1.854e-5 | −7.836e-10 | 1112 |
+| 8 | + | .15 | 1e-9 | −1.33e-15 | −4.355e-5 | +6.245e-11 | 0 |
+| 8 | − | .15 | 1e-9 | −2.22e-15 | +4.358e-5 | −6.279e-11 | 0 |
+| 4 | + | .075 | 1e-9 | +4.44e-15 | −4.605e-5 | −4.520e-10 | 0 |
+| 4 | − | .075 | 1e-9 | −3.622e-6 | +1.983e-5 | −7.348e-10 | 2240 |
+| 4 | + | .15 | 1e-10 | +3.55e-10 | −4.608e-5 | −4.520e-10 | 0 |
+| 4 | − | .15 | 1e-10 | −7.134e-6 | +1.854e-5 | −7.790e-10 | 1096 |
+| 4 | + | .15 | 1e-8 | −1.33e-15 | −4.608e-5 | −4.520e-10 | 0 |
+| 4 | − | .15 | 1e-8 | −7.103e-6 | +1.858e-5 | −4.291e-10 | 1240 |
+
+Halving the timestep nearly halves the negative-pulse mass loss despite
+doubling the rejection count. Changing the density floor by a factor of
+100 changes this mass loss by under 1%, but the magnetic response is
+sensitive to the higher floor. With BSk24 the $4^3$ positive pulse at
+$t=5$ gave $\Delta M_b=2.22\times10^{-15}$, $\Delta J=1.53\times10^{-6}$
+and $\Delta E_{\rm mag}=-1.69\times10^{-11}$. This is a short hybrid
+EOS check only.
+
+#### Three rotations under the prescribed exterior
+
+All changes below are relative to the initially pulsed state. The
+diagnostic build additionally integrated the outer-face mass flux
+directly using predictor quadrature, and measured changes before and
+after limiting. The stationary background has zero net boundary mass
+flux by symmetry. The CLI reports the residual of the mass budget as
+`netBoundary`. The initial magnetic energies on the two grids are
+$1.26761\times10^{-6}$ and $2.12082\times10^{-6}$.
+
+| Cells | Pulse | $\Delta M_b$ | $\Delta J$ | $\Delta E_{\rm mag}$ | RMS $\nabla\cdot B$ | RMS $H$ | RMS $M_i$ |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 4 | + | +8.24e-14 | −2.010e-6 | −1.797e-11 | 1.86e-13 | .0080411 | .00037544 |
+| 4 | − | −7.194e-6 | +2.245e-6 | −1.623e-9 | 1.72e-11 | .0080410 | .00037544 |
+| 8 | + | +6.37e-14 | −1.167e-5 | +6.915e-12 | 1.16e-13 | .0038795 | .00023744 |
+| 8 | − | −4.17e-14 | +1.167e-5 | −6.976e-12 | 1.17e-13 | .0038795 | .00023744 |
+
+| Cells | Pulse | Exterior mass | Net boundary | Exterior $\tau$ | Exterior $J$ | Transfer $J$ | Rejected |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 4 | + | 0 | +8.24e-14 | +8.88e-10 | −1.10e-9 | +3.16e-5 | 0 |
+| 4 | − | −7.80e-6 | +6.09e-7 | −1.97e-7 | −1.10e-5 | −1.01e-4 | 1112 |
+| 8 | + | 0 | +6.37e-14 | +2.74e-11 | +1.75e-10 | −5.41e-6 | 0 |
+| 8 | − | 0 | −4.17e-14 | −2.78e-11 | −1.76e-10 | +5.39e-6 | 0 |
+
+The ordinary floor contributed zero net mass and energy in these runs.
+The independent outer-face integral agrees with the mass residual within
+$8.6\times10^{-14}$. The largest weighted per-element redistribution defect was
+$9.37\times10^{-18}$. The coarse negative case loses mass to the exterior while
+some material enters through the box boundary. A small final $\Delta J$
+can also conceal substantial opposing torque contributions.
+
+Sampling every 100 steps and at the final time gives these maxima.
+The jump is the absolute difference of densitized normal field traces
+on paired element faces. The last column is the trapezoidal integral of
+$|\rho_c(t)-\rho_c(0)|$ on the same samples.
+
+| Cells | Pulse | Peak $\lvert\Delta\rho_c\rvert$ | Peak $\lvert\Delta E_{\rm mag}\rvert$ | Peak RMS divergence | Max jump | Integrated density change |
+|---:|---:|---:|---:|---:|---:|---:|
+| 4 | + | 5.53e-8 | 7.12e-10 | 6.26e-10 | 1.25e-8 | 3.03e-6 |
+| 4 | − | 1.11e-7 | 1.62e-9 | 6.22e-9 | 1.69e-7 | 6.02e-6 |
+| 8 | + | 4.84e-8 | 9.02e-11 | 1.23e-10 | 2.89e-9 | 2.88e-6 |
+| 8 | − | 4.84e-8 | 9.08e-11 | 1.24e-10 | 2.91e-9 | 2.88e-6 |
+
+The response is strongly damped. In the positive $8^3$ case the final
+central density shift was only $-3.8\times10^{-15}$ despite an initial
+response of order $10^{-8}$. The magnetic field stays bounded over this
+test interval. The larger final angular momentum change at higher
+resolution and the imposed exterior both limit interpretation. Two such
+coarse meshes cannot demonstrate convergence or physical stability of a
+free stellar surface.
+
+#### Regression coverage
+
+The diagnostic runs used the same initial density and floor treatment
+as the driver. After integrating the DG metric guard, I checked the
+Release driver against 259 saved times from the two $4^3$ long runs,
+the six CFL and floor checks and the short BSk24 pulse. The printed
+mass, angular momentum, total and magnetic energy changes, central
+density change, divergence, both constraint norms, boundary and floor
+terms agreed exactly. On $8^3$ the driver reproduced the two $t=56$
+endpoints. The $8^3$ three-rotation results above are from the
+instrumented calculation.
+
+With no pulse the $4^3$ driver kept all reported changes at zero over
+three rotations, including all 109 saved samples. With the field switched
+off at $t=56$, the positive and negative pulses gave $\Delta M_b$ of
+$-2.89\times10^{-15}$ and $-7.22\times10^{-6}$, with zero magnetic
+energy throughout. The coarse negative-pulse mass loss therefore persists
+without a magnetic field. The raw $4^3$ zero, seed and aligned controls
+still pass at $0.01$ and fail on their first step at $0.02$.
+
+The standalone tests cover two stationary current sheets, an applied
+source, dynamic-metric rejection, conservation and rollback in a mixed
+cell, and the known mass and energy reaction to a uniform source in
+a purely exterior box. Release and Debug with AddressSanitizer and
+UndefinedBehaviorSanitizer passed the 15 registered tests and 42
+additional box, Valencia and GRMHD checks.
