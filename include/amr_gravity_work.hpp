@@ -102,6 +102,16 @@ inline double reserve(auto const &u, size_t i, bool limitNodes = false) {
     }
     double lower = rho;
     double thermal = u[4][0][i] - 0.5 * rho * speed2;
+    if constexpr (requires { u.getMagnetic(0); }) {
+        // The kick leaves B unchanged. Bound each component over the
+        // whole cell, so no potential debit can spend magnetic energy.
+        for (int d = 0; d < 3; ++d) {
+            double bound = 0;
+            for (auto const &mode : u.getMagnetic(d))
+                bound += std::abs(mode[i]);
+            thermal -= 0.5 * bound * bound;
+        }
+    }
     if (limitNodes) {
         // A strong stellar surface jump can give a negative polynomial
         // lower bound even when the cell mean can cover the debit. Keep
