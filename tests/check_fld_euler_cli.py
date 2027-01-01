@@ -5,6 +5,7 @@ import math
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import tempfile
 
@@ -53,7 +54,7 @@ def main(root):
         result = subprocess.run(flags, cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 env=settings, text=True, errors="replace", timeout=90)
         out = result.stdout
-        rows = [line for line in out.splitlines() if line.startswith("fld_backend=euler_gray ")]
+        rows = [line for line in out.splitlines() if line.startswith("fld_backend=euler_")]
         if reject:
             check(result.returncode == 1 and reject in out and not rows and not any(directory.glob("*.h5*")),
                   f"{label} invalid rejection\n{out[-2000:]}")
@@ -62,6 +63,10 @@ def main(root):
         if profile:
             check("octoII.actions.fld_euler.us" in out, f"missing remote APEX label\n{out[-2500:]}")
         fields = dict(part.split("=", 1) for part in rows[0].split())
+        groups = next((2 + s.count(",") for s in options if s.startswith("--radiation.groupEdges=")), 1)
+        backend = "euler_multigroup" if groups > 1 else "euler_gray"
+        check(fields["fld_backend"] == backend and int(fields["groups"]) == groups,
+              f"{label} incorrect spectrum {fields}")
         steps = int(fields["steps"])
         start = int(fields["start_step"])
         check(start == int(bool(resume)) and steps > 1 and float(fields["time"]) == stop and
@@ -107,10 +112,35 @@ def main(root):
     compare_fields(patch.parent / "fld_euler.0.h5", patch, patch)
     run("wrong_medium", [*adaptive, "--radiation.scattering=60"], resume=restart,
         reject="Incompatible fld_euler checkpoint")
-    run("grouped", ["--radiation.groupEdges=2"], reject="requires gray radiation")
-    run("rsla", ["--radiation.clightRsla=2"], reject="full-speed gray FLD")
+    run("rsla", ["--radiation.clightRsla=2"], reject="full-speed FLD")
     run("zero_opacity", ["--radiation.absorption=0", "--radiation.scattering=0"],
         reject="requires positive finite extinction")
+    # The middle step changes the mesh. The first checkpoint must
+    # therefore restore the original cadence as well as all bands.
+    multi = [*adaptive[:-1], "--radiation.groupEdges=2,4", "--radiation.absorption=350,400,500",
+             "--radiation.scattering=50,30,20"]
+    grouped, mg = run("groups", multi)
+    first = grouped.parent / "fld_euler.0.h5"
+    mid = grouped.parent / "fld_euler.1.chk.h5"
+    same, _ = run("group_continued", multi, resume=mid)
+    mstats = compare_fields(first, grouped, same, mixed=True)
+    check(int(mg["regrids"]) > 0 and mstats["max_field_error"] == 0,
+          f"expected mesh change and exact serial replay {mg} {mstats}")
+    run("group_bad_edge", ["--radiation.groupEdges=2,1"], reject="strictly increasing")
+    run("group_bad_size", ["--radiation.groupEdges=2,4", "--radiation.absorption=3,4"],
+        reject="one opacity or one per frequency group")
+    run("group_zero", ["--radiation.groupEdges=2", "--radiation.absorption=0,1",
+                       "--radiation.scattering=0"], reject="positive finite extinction")
+    run("group_changed", [*multi[:-1], "--radiation.scattering=50,31,20"], resume=mid,
+        reject="Incompatible fld_euler checkpoint")
+    run("group_cross", multi, resume=restart, reject="Incompatible fld_euler checkpoint")
+    run("gray_cross", adaptive, resume=mid, reject="Incompatible fld_euler checkpoint")
+    invalid = root / "invalid.h5"
+    shutil.copyfile(mid, invalid)
+    subprocess.run([compare, "--invalidate-edge", invalid], env=env, check=True, timeout=30)
+    run("group_damaged", multi, resume=invalid, reject="Unordered FLD group edges")
+    bands, _ = run("band_tube", [*uniform, "--radiation.groupEdges=2"])
+    compare_fields(bands.parent / "fld_euler.0.h5", bands, bands)
     report = serial
     if args.launcher:
         both, report = run("two", adaptive, two=True, profile=args.apex)
@@ -122,7 +152,19 @@ def main(root):
             stats = compare_fields(initial, final, result)
             for key in stats:
                 summary[key] = max(summary[key], stats[key])
-    print(json.dumps(dict(localities=int(report["localities"]), steps=int(report["steps"]),
+        dual, mg = run("group_two", multi, two=True, profile=args.apex)
+        dual_mid = dual.parent / "fld_euler.1.chk.h5"
+        one, _ = run("group_two_to_one", multi, resume=dual_mid)
+        two, _ = run("group_one_to_two", multi, two=True, resume=mid)
+        replay, _ = run("group_two_to_two", multi, two=True, resume=dual_mid)
+        check(int(mg["regrids"]) > 0, f"no distributed mesh change {mg}")
+        for result in (dual, one, two, replay):
+            stats = compare_fields(first, grouped, result, mixed=True)
+            for key in stats:
+                mstats[key] = max(mstats[key], stats[key])
+    print(json.dumps(dict(multigroup=dict(groups=int(mg["groups"]), regrids=int(mg["regrids"]),
+                                          remote_updates=int(mg["remote_updates"]), **mstats),
+                          localities=int(report["localities"]), steps=int(report["steps"]),
                           remote_updates=int(report["remote_updates"]), regrids=int(report["regrids"]),
                           **summary)))
 

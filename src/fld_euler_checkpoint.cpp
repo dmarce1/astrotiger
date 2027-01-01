@@ -1,4 +1,4 @@
-// Private HDF5 snapshot of one synchronized gas and gray epoch.
+// Private HDF5 snapshot of one synchronized gas and radiation epoch.
 // Layout order is independent of the number of HPX owners.
 #include <algorithm>
 #include <array>
@@ -27,8 +27,7 @@ namespace dist = amr::distributed;
 using Buffer = std::vector<double>;
 using File = std::optional<H5::H5File>;
 using Gas = Euler::Gas;
-constexpr std::size_t columns = 1 + 6 * kModeSize<3, Gas::order>;
-constexpr unsigned version = 1;
+constexpr unsigned grayVersion = 1, groupVersion = 2;
 constexpr unsigned headerSize = 18;
 
 void require(bool ok) {
@@ -76,12 +75,14 @@ void vectorData(File &file, char const *name, Buffer &row) {
 template <bool Write>
 void transfer(File &file, auto &s) {
     auto &gas = s.gas;
+    auto const columns = s.groups + 6 * kModeSize<3, Gas::order>;
     std::size_t total = 0;
     for (auto const &patch : gas.layout()) total += patch.box.volume();
     std::optional<H5::DataSet> data;
     console([&] {
         hsize_t const shape[]{total, columns};
-        data.emplace(dataset<Write>(file, "gas_gray", H5::DataSpace(2, shape)));
+        data.emplace(dataset<Write>(file, s.groups == 1 ? "gas_gray" : "gas_groups",
+            H5::DataSpace(2, shape)));
     });
     std::size_t p = 0, j = 0;
     auto const me = dist::rank(), n = dist::sites();
@@ -119,9 +120,11 @@ void transfer(File &file, auto &s) {
                 };
                 for (auto &u : gas.state(q))
                     for (auto &mode : u) field(mode[k]);
-                auto &e = s.light[s.offsets[q] + k];
-                field(e);
-                require(e >= 0);
+                auto *e = s.light.data() + s.groups * (s.offsets[q] + k);
+                for (std::size_t g = 0; g < s.groups; ++g) {
+                    field(e[g]);
+                    require(e[g] >= 0);
+                }
             });
         };
         if constexpr (Write) {
@@ -173,9 +176,10 @@ void Euler::save(std::string const &path) const {
     auto const c = getCodeConstants();
     auto const &m = s.medium;
     auto const &o = s.options;
+    double const version = m.bands.empty() ? grayVersion : groupVersion;
     Buffer header{version, Gas::order, double(gas().baseWidth()), double(gas().maxLevel()),
         double(amr::refinementRatio()), double(gas().size()), time(), double(steps()),
-        m.absorption, m.scattering, m.molecularWeight, double(m.fixedMaterial),
+        m.bands.empty() ? m.absorption : double(s.groups), m.scattering, m.molecularWeight, double(m.fixedMaterial),
         o.tolerance, double(o.maxCycles), o.maxDiffusionLength, c.c, c.aR, c.amu / c.kB};
     require(header.size() == headerSize && steps() < (1ULL << 53));
     File file;
@@ -194,6 +198,13 @@ void Euler::save(std::string const &path) const {
         }
     });
     vectorData<true>(file, "fld_euler", header);
+    if (!m.bands.empty()) {
+        Buffer bands;
+        bands.reserve(3 * s.groups);
+        for (auto const &g : m.bands)
+            bands.insert(bands.end(), {g.upper, g.absorption, g.scattering});
+        vectorData<true>(file, "frequency_groups", bands);
+    }
     vectorData<true>(file, "layout", layout);
     transfer<true>(file, s);
     console([&] {
@@ -208,14 +219,29 @@ std::unique_ptr<Euler> Euler::restore(std::string const &path) {
     Buffer h(headerSize);
     vectorData<false>(file, "fld_euler", h);
     auto const c = getCodeConstants();
-    require(h[0] == version && h[1] == Gas::order && h[3] == getOptions().amr.levels &&
+    require((h[0] == grayVersion || h[0] == groupVersion) && h[1] == Gas::order && h[3] == getOptions().amr.levels &&
         h[4] == amr::refinementRatio() && h[6] >= 0 && std::isfinite(h[6]) &&
         h[7] >= 0 && h[7] < 0x1p53 && h[7] == std::floor(h[7]) &&
         (h[6] == 0) == (h[7] == 0) && h[15] == c.c && h[16] == c.aR && h[17] == c.amu / c.kB);
     int const width = integer(h[2], 32768);
     int const patches = integer(h[5]);
     require(patches > 0 && width >= 2 && amr::fitsHierarchy<3>(width, integer(h[3], 14)));
-    EulerMedium const medium{h[8], h[9], h[10], bool(integer(h[11], 1))};
+    EulerMedium medium{h[8], h[9], h[10], bool(integer(h[11], 1))};
+    if (h[0] == groupVersion) {
+        int const count = integer(h[8]);
+        require(count >= 2 && h[9] == 0);
+        Buffer bands;
+        console([&] {
+            auto const data = file->openDataSet("frequency_groups");
+            require(data.getSpace().getSimpleExtentNpoints() == 3LL * count);
+            bands.resize(3ULL * count);
+        });
+        vectorData<false>(file, "frequency_groups", bands);
+        medium.absorption = 0.;
+        medium.bands.reserve(count);
+        for (std::size_t k = 0; k < bands.size(); k += 3)
+            medium.bands.push_back({bands[k], bands[k + 1], bands[k + 2]});
+    }
     Options const opts{Boundary::periodic, h[12], integer(h[13]), h[14], false};
     Buffer boxes;
     console([&] {
@@ -234,7 +260,7 @@ std::unique_ptr<Euler> Euler::restore(std::string const &path) {
         }
         mesh.push_back({integer(boxes[k], getOptions().amr.levels), amr::Region<3>(lo, hi)});
     }
-    auto s = std::make_unique<Impl>(mesh, width, medium, opts);
+    auto s = std::make_unique<Impl>(mesh, width, std::move(medium), opts);
     transfer<false>(file, *s);
     euler_detail::checked([&] { s->gas.checkOwnedRestart(true); });
     s->time = h[6];

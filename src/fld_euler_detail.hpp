@@ -27,7 +27,7 @@ inline void checked(auto const &work) {
     }
     if (dist::maximum({double(bool(error)), 0., 0., 0.})[0]) {
         if (error) std::rethrow_exception(error);
-        throw std::runtime_error("Peer rejected the gray FLD gas interval");
+        throw std::runtime_error("Peer rejected the FLD gas interval");
     }
 }
 
@@ -51,6 +51,15 @@ struct Euler::Impl {
     double time = 0;
     std::size_t steps = 0, faceBytes = 0;
     std::vector<std::size_t> offsets;
+    std::size_t groups = 1;
+    bool absorbs = false;
+    struct Shift { double down, up; };
+    std::vector<Shift> shift;
+    struct Thermal { double emit, retain, blackbody; };
+    std::vector<Thermal> thermal;
+    std::vector<double> extinction;
+    // G energies per cell followed by ghost rows for multigroup. The
+    // trial holds G energies plus internal energy for owned cells only.
     std::vector<double> light, trial;
     std::vector<euler_detail::Trace> trace, change;
     std::vector<euler_detail::Face> faces;
@@ -60,7 +69,17 @@ struct Euler::Impl {
     Impl(Layout const &, int, EulerMedium, Options);
     void plan();
     void mechanics(double dt);
+    void groupedMechanics(double dt);
+    void thermalGroups(double travel);
     void publish();
+    double total(std::size_t i) const {
+        double sum = light[i * groups];
+        for (std::size_t g = 1; g < groups; ++g) sum += light[i * groups + g];
+        return sum;
+    }
+
+    void interiorFaces(double dt, auto const &flux) const;
+    void boundaryFaces(double dt, auto const &flux) const;
     double stepLimit() const;
     std::size_t project(Impl &next);
 

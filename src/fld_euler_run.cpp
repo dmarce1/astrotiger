@@ -28,8 +28,16 @@ namespace dist = amr::distributed;
 using Gas = fld::Euler::Gas;
 constexpr double heat = .01, background = .0001;
 
-fld::EulerMedium medium() {
+fld::EulerMedium medium(std::vector<double> &weights) {
     auto const &r = getOptions().radiation;
+    auto const c = getCodeConstants();
+    double const temperature = std::sqrt(std::sqrt(background / c.aR));
+    double const mu = temperature * c.kB / ((Gas::State::kGamma - 1.) * c.amu * heat);
+    if (!r.groupEdges.empty()) {
+        Spectrum spec(r, temperature, background);
+        weights = std::move(spec.fractions);
+        return {0., 0., mu, false, std::move(spec.bands)};
+    }
     auto const opacity = [](std::string const &value, double fallback) {
         if (value.empty()) return fallback;
         auto const values = groupValues(value);
@@ -40,9 +48,6 @@ fld::EulerMedium medium() {
     double const scattering = opacity(r.scattering, 30.);
     if (!(absorption + scattering > 0.) || !std::isfinite(absorption + scattering))
         throw std::invalid_argument("fld_euler requires positive finite extinction");
-    auto const c = getCodeConstants();
-    double const mu = std::sqrt(std::sqrt(background / c.aR)) * c.kB /
-        ((Gas::State::kGamma - 1.) * c.amu * heat);
     return {absorption, scattering, mu};
 }
 
@@ -51,8 +56,8 @@ void validate(Run const &run) {
     auto const &a = o.amr;
     if (o.grid.boxLength != 1 || o.hydro.eos != "ideal" || o.hydro.gamma != 5. / 3. ||
         o.hydro.reconstruction != "modal" || o.hydro.integrator != "rk" || o.reacting() ||
-        o.radiation.clightRsla != 1 || !o.radiation.groupEdges.empty())
-        throw std::invalid_argument("fld_euler requires periodic modal RK gas, gamma=5/3, unit cube and full-speed gray FLD");
+        o.radiation.clightRsla != 1)
+        throw std::invalid_argument("fld_euler requires periodic modal RK gas, gamma=5/3, unit cube and full-speed FLD");
     if (run.width < 4 || !std::has_single_bit(unsigned(run.width)) || a.blockSize < 2 ||
         a.blockSize % 2 || run.width % a.blockSize || !amr::fitsHierarchy<3>(run.width, a.levels))
         throw std::invalid_argument("Invalid fld_euler base width, block size or finest width");
@@ -64,13 +69,17 @@ void validate(Run const &run) {
 
 std::unique_ptr<fld::Euler> initialize(int width) {
     auto const &o = getOptions();
-    auto const m = medium();
+    std::vector<double> weights;
+    auto const m = medium(weights);
     if (!o.checkpoint.restart.empty()) {
         auto state = fld::Euler::restore(o.checkpoint.restart);
         auto const saved = state->medium();
         if (state->gas().baseWidth() != width || saved.fixedMaterial ||
             saved.absorption != m.absorption || saved.scattering != m.scattering ||
-            saved.molecularWeight != m.molecularWeight)
+            saved.molecularWeight != m.molecularWeight ||
+            !std::ranges::equal(saved.bands, m.bands, [](auto const &a, auto const &b) {
+                return a.upper == b.upper && a.absorption == b.absorption && a.scattering == b.scattering;
+            }))
             throw std::invalid_argument("Incompatible fld_euler checkpoint width or material");
         if (state->gas().size() == 1 && dist::sites() > 1) {
             auto next = state->gas().layout();
@@ -99,12 +108,17 @@ std::unique_ptr<fld::Euler> initialize(int width) {
         }
         return background + .004 * std::exp(-100. * r2);
     };
+    auto const spectrum = [&](int level, auto const &x, std::span<double> row) {
+        double const e = radiation(level, x);
+        if (weights.empty()) row[0] = e;
+        else for (std::size_t g = 0; g < row.size(); ++g) row[g] = weights[g] * e;
+    };
     auto layout = fld::initialLayout(width);
     for (int level = 0;; ++level) {
         // Limit the error passed into the next nonlinear gas limiter.
         fld::Options opts;
         opts.tolerance = 1.e-14;
-        auto state = std::make_unique<fld::Euler>(layout, width, m, gas, radiation, opts);
+        auto state = std::make_unique<fld::Euler>(layout, width, m, gas, spectrum, opts);
         if (level == o.amr.levels) return state;
         layout = state->taggedLayout();
         if (layout.empty()) return state;
@@ -114,7 +128,7 @@ std::unique_ptr<fld::Euler> initialize(int width) {
 }
 
 struct Report {
-    std::size_t start = 0, steps = 0, cycles = 0, regrids = 0;
+    std::size_t groups = 1, start = 0, steps = 0, cycles = 0, regrids = 0;
     double time = 0., residual = 0.;
 };
 
@@ -125,6 +139,7 @@ std::size_t evolve(int width, double stop, Report &report) {
     auto state = initialize(width);
     if (state->time() >= stop)
         throw std::invalid_argument("fld_euler requires a final time after the checkpoint");
+    report.groups = state->groups();
     report.start = state->steps();
     // Anchor to the global accepted step. A different ownership cut or a
     // restart between regrids must not reset the tagging schedule.
@@ -190,9 +205,10 @@ void runFldEuler(Run const &run) {
         }
     }
     if (failure) std::rethrow_exception(failure);
-    std::printf("fld_backend=euler_gray localities=%zu start_step=%zu steps=%zu time=%.17g "
+    std::printf("fld_backend=euler_%s groups=%zu localities=%zu start_step=%zu steps=%zu time=%.17g "
                 "regrids=%zu local_updates=%zu remote_updates=%zu mg_cycles=%zu residual=%.12g fu_shu_threshold=%.17g\n",
-        targets.size(), r.start, r.steps, r.time, r.regrids, local, remote, r.cycles, r.residual,
+        r.groups == 1 ? "gray" : "multigroup", r.groups, targets.size(), r.start, r.steps, r.time,
+        r.regrids, local, remote, r.cycles, r.residual,
         getOptions().hydro.fuShuThreshold);
 }
 }    // namespace problems

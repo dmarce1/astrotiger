@@ -1,4 +1,4 @@
-// Periodic, optically thick gray radiation hydrodynamics on the gas leaves.
+// Periodic, optically thick radiation hydrodynamics on the gas leaves.
 #pragma once
 
 #include <cstddef>
@@ -6,9 +6,11 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <vector>
 
 #include "amr_hydro.hpp"
 #include "fld_amr.hpp"
+#include "multigroup.hpp"
 
 namespace fld {
 
@@ -16,6 +18,9 @@ struct EulerMedium {
     double absorption, scattering; // Constant inverse lengths in code units.
     double molecularWeight;
     bool fixedMaterial = false;
+    // Empty selects gray. Otherwise set both scalar opacities to zero
+    // and provide ordered, fixed edges through positive infinity.
+    std::vector<radiation::FrequencyGroup> bands{};
 };
 
 struct EulerStep {
@@ -29,13 +34,19 @@ public:
     using Gas = amr::Hydro3D;
     using Initial = std::function<double(int, amr::PointD<3> const &)>;
 
+    using GroupInitial = std::function<void(int, amr::PointD<3> const &, std::span<double>)>;
+
     // Collective on all localities, including those with no leaves. Use the
     // same geometry, coefficients and options throughout a synchronized step.
     Euler(Layout const &layout, int width, EulerMedium medium,
         Gas::Initial const &gas, Initial const &radiation, Options options = {});
+    Euler(Layout const &layout, int width, EulerMedium medium,
+        Gas::Initial const &gas, GroupInitial const &radiation, Options options = {});
     ~Euler();
 
     Gas const &gas() const;
+    std::size_t groups() const;
+    // Owned patch data in cell-major, then increasing frequency order.
     std::span<double const> radiation(std::size_t patch) const;
     EulerMedium medium() const;
     std::size_t ownedCells() const;

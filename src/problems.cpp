@@ -266,7 +266,7 @@ namespace {
             "M3 transport and moving material exchange"},
         {"radiation_m4", 0.05, {kExchange.width, kPulse.order}, runRadiationM4,
             "M4 transport and moving material exchange"},
-        {"fld_euler", 0.1, {8, kHydro.order}, runFldEuler, "3D periodic Euler with optically thick gray FLD"},
+        {"fld_euler", 0.1, {8, kHydro.order}, runFldEuler, "3D periodic Euler with optically thick gray or multigroup FLD"},
         {"radiation_fld", 0.05, {16, 1}, runFld,
             "3D FLD, periodic or reflecting (adaptive CPU multigroup)"},
         {"mcfld", 0.6, {8, 1}, runMcfld,

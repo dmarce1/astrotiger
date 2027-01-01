@@ -30,7 +30,7 @@ if(Python3_Interpreter_FOUND)
   endif()
 endif()
 
-add_executable(check_fld_euler tests/test_fld_euler.cpp src/constants.cpp src/random.cpp)
+add_executable(check_fld_euler tests/test_fld_euler.cpp src/constants.cpp src/random.cpp src/planck.cpp)
 target_link_libraries(check_fld_euler PRIVATE fld_euler ${OCTOII_STACKTRACE_LIBRARY})
 target_compile_options(check_fld_euler PRIVATE ${CXX_FLAGS})
 add_test(NAME FldEuler.Gray COMMAND check_fld_euler --hpx:threads=1 --hpx:use-process-mask)

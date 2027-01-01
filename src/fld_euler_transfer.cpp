@@ -14,7 +14,7 @@ namespace ed = euler_detail;
 std::size_t Euler::Impl::project(Impl &next) {
     namespace dist = amr::distributed;
     constexpr dist::MeshStamp from{1, 0}, to{2, 0};
-    constexpr std::size_t stride = 1 + 6 * kModeSize<3, Gas::order>;
+    std::size_t const stride = groups + 6 * kModeSize<3, Gas::order>;
     using Key = std::pair<int, int>;
     auto const me = dist::rank(), sites = dist::sites();
     gas.prepareProjection();
@@ -56,7 +56,8 @@ std::size_t Euler::Impl::project(Impl &next) {
             for (auto const &[q, j] : send[p]) {
                 for (auto const &field : std::as_const(gas).state(q))
                     for (auto const &mode : field) out.push_back(mode[j]);
-                out.push_back(light[offsets[q] + j]);
+                auto const *row = light.data() + groups * (offsets[q] + j);
+                out.insert(out.end(), row, row + groups);
             }
             sent += out.size() * sizeof(double);
         }
@@ -78,8 +79,10 @@ std::size_t Euler::Impl::project(Impl &next) {
         visit([&](Key old, Key dest, auto src, auto dst, double weight) {
             if (dst != me) return;
             auto const [p, j] = old;
-            double const value = src == me ? light[offsets[p] + j] : donor(p, j)[stride - 1];
-            next.light[next.offsets[dest.first] + dest.second] += weight * value;
+            auto const *row = src == me ? light.data() + groups * (offsets[p] + j)
+                                        : donor(p, j) + (stride - groups);
+            auto *out = next.light.data() + groups * (next.offsets[dest.first] + dest.second);
+            for (std::size_t g = 0; g < groups; ++g) out[g] += weight * row[g];
         });
     });
     return sent;
