@@ -425,6 +425,31 @@ The maximum relative total energy change was below 8e-16 in both runs.
 This short test checks conservation and the current match. It does not
 measure runtime or the effect of sustained, anisotropic irradiation.
 
+## Sphere convergence limits
+
+The local CPU solver checks diffusion cell moments, P1 face currents when
+enabled, and the material frame velocity when hydro is active. If a source
+iteration exhausts its pass budget (100 by default), the solver restores the
+state and retries at half the timestep. After 12 halvings a failed source solve reports the
+pass count and the checks that still failed on the last attempt. Energy
+balance alone cannot establish convergence of these quantities.
+
+Two sphere configurations can require repeated retries even with the default
+seed. Use `--run.problem=mcfld --run.mode=sphere` with the options below.
+
+| Options | Observed limitation |
+| --- | --- |
+| `--grid.cellsPerAxis=8 --grid.boxLength=1e13 --run.finalTime=2 --mcfld.hydro=true --mcfld.subcellInterface=true` | The material frame velocity can oscillate outside its tolerance after the cell moment has converged. Whole-cell faces avoid this stall in this case. |
+| `--grid.cellsPerAxis=16 --run.finalTime=.25 --mcfld.p1Interface=true` | Replaying sampled packets can cycle through the same face currents and cell moments. Increasing the iteration count alone cannot resolve an exact cycle. The default split interface completed this case. |
+
+Combining P1, hydro and planar cuts introduces a separate risk **if the
+radiation step succeeds**. Reclassification can leave a very small diffusion
+fragment. The second hydro half-step then recomputes the CFL bound with the
+local rate divided by the diffusion volume fraction. A fraction near 10⁻⁷
+can force many gas substeps. The solver aborts if a half-step would require
+more than 100,000 substeps. This limit is independent of the radiation
+retry limit.
+
 ## Verification and references
 
 ```sh
