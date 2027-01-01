@@ -1,11 +1,11 @@
-# Isolated Newtonian gravity reference on finite mapped leaves
+# Newtonian gravity references on finite mapped leaves
 
 [gravity_reference.hpp](../include/coord/gravity_reference.hpp) evaluates the
 3D free-space field with potential zero at infinity. The results are a scalar
-potential and an acceleration in physical Cartesian components. The CPU
-reference has no time stepper, periodic images, hydro coupling, AMR transfer,
-tree construction, solver dispatch or communication. It registers no HPX
-actions. Mapped production gravity remains unqualified.
+potential and an acceleration in physical Cartesian components. This field evaluator has no periodic images, tree or time evolution.
+The [modal coupling](#prescribed-gravity-with-mapped-modal-euler) below
+uses a static field to advance the gas and transfer energy during a regrid.
+Both are local CPU references. Mapped production gravity remains unqualified.
 
 ## Evaluating the field
 
@@ -121,5 +121,118 @@ was $-7.31\times10^{-7}$. A separate 376-source distinct-pair fixture gave
 Release net force and torque magnitudes $4.70\times10^{-16}$ and
 $1.97\times10^{-17}$. The discrete virial $\sum_i m_i x_i\cdot g_i$ agreed
 with $\frac12\sum_i m_i\Phi_i$ within $6.67\times10^{-16}$. This identity
-excludes the diagonal and tests pair reciprocity. Coupled work, energy
-conservation through regrids and solver accuracy require separate runs.
+excludes the diagonal and tests pair reciprocity. Evolving self-gravity and field solver accuracy require separate runs.
+
+## Prescribed gravity with mapped modal Euler
+
+[Prescribed<D,N>](../include/coord/gravity_modal.hpp) wraps the existing
+[mapped LLF operator](coord_modal_hydro.md) on one CPU locality. Supply a
+side-effect-free `gravity(x)` returning `potential` and `acceleration` in
+physical coordinates. The first $D$ components must satisfy $g=-\nabla\Phi$.
+The potential must be static and single valued across every seam. A translated
+periodic connection would require a compatible periodic field. The tests
+use finite charts and a zero-shift angular identification.
+
+The conserved energy is $E_{\rm gas}+\rho\Phi$ for a prescribed external
+field. The gas does not generate this potential. Evolving self-gravity
+would require the change in binding energy $\tfrac12\int\rho\Phi\,dV$,
+a compatible field solve and time centering. This reference provides no
+such solve, subcycling, floors, shock treatment or production route.
+
+### Stage work
+
+[Mullen, Hanawa and Gammie, equation 57 and following text](https://arxiv.org/pdf/2012.01340#page=8)
+use the same Riemann mass flux for transport and gravity work.
+[Zhang, Xing and Endeve, section 3.5.1](https://arxiv.org/pdf/2205.04448#page=7)
+integrate gravitational work by parts using the DG density derivative in
+spherical symmetry. Here we apply the constant-test-function identity to
+each mapped leaf. The literature search found no exact precedent for this
+combination with OctoII's canonical 2:1 tiles and synchronized modal transfer.
+
+For a leaf $K$, choose $a_K$ as the potential at its mapped midpoint.
+Let $M$ be the physical modal mass matrix, $b$ the basis, $R_\rho=M\dot\rho$
+the assembled weak density moments, and $c=M^{-1}\int_K b(\Phi-a_K)\,dV$.
+Use the same physical quadrature for the projection and stage assembly.
+The energy moment for the constant test function becomes
+
+$$
+R_{E,0} =
+-\sum_{q\in\partial K}
+  \big[\widehat F_{E,q}+(\Phi_q-a_K)\widehat F_{\rho,q}\big]
+-c^T R_\rho .
+$$
+
+Fluxes include quadrature and physical area, oriented outward. Each tile
+has one solve, one potential sample per point, and opposite signs for its
+two neighbors. By symmetry of $M$, the last contraction integrates
+$(\Phi-a_K)\dot\rho$. The terms in $a_K$ cancel by the cell mass equation.
+Thus each leaf transports gas plus potential energy with its neighbors,
+even for a discontinuous density. The higher energy test moments retain
+the physical volume source $m\cdot g$ with momentum density $m$.
+All momentum moments receive $\rho g$. The update precedes the inverse
+mass solve and the SSPRK convex combination.
+
+Call `Prescribed<D,N>::advance(op,u,scratch,t,maxDt,cfl,boundary,gravity)`.
+The result's `gas` reports the accepted step with corrected gas work.
+`potentialOutflow` gives the accepted time integral of outward $\Phi\widehat F_\rho$ on physical boundaries. Add this to `gas.boundary.getEnergy()` for
+the total boundary term. Rejected trials contribute nothing. An optional
+stage audit receives the modal audit arguments followed by the instantaneous
+potential outflow rate. Audit observations remain provisional until acceptance.
+
+The added scratch per leaf holds $K_m+2$ doubles for $K_m$ modes, or 40
+bytes for linear 2D and 48 bytes for linear 3D. Step entry rebuilds the
+projection even when a regrid changes locations without changing the leaf
+count. No source quadrature cache, extra stage field or network messages
+are required. These are storage counts for a reference implementation.
+
+### Synchronized transfer
+
+Call `Prescribed<D,N>::regrid(op,u,tags,build,gravity)` between accepted
+steps. It uses the phase 06 balance, family validation, transfer and transactional
+publication path. The budget energy component includes $\rho(\Phi-a)$
+with a single $a$ at the old first leaf midpoint. Restriction can change
+the density-potential correlation. Add the old family potential energy
+minus the new parent potential energy, divided by parent volume, to the
+constant gas energy coefficient. This preserves family total energy while
+leaving mass and momentum unchanged. Prolongation uses the nested polynomial
+directly. A family that fails the integrated energy check, for example
+because of insufficient quadrature, fails before publication.
+
+The gas limiter preserves gas means but can change $\int\rho\Phi\,dV$.
+This smooth-flow reference rejects limited stages and transfers. The caller
+retains the starting field and mesh on failure. The accepted tests check
+thermal positivity through the existing Euler policy.
+
+### Coupling checks
+
+Run `ctest -R '^Coord[.]Gravity(Reference|Modal)$' -V`.
+[Coord.GravityModal](../tests/coord_gravity_modal.cpp) uses two fixed
+masses of 0.3 at $(1/8,-1/4,\pm1.2)$ in simulation units with $G=1$.
+The midplane annulus spans radii 0.65 to 1.7. At three successive
+synchronizations the test refines a radial band, moves it inward by one
+band width with the same leaf count, then coarsens it. Each regrid is
+followed by a step of length 0.002 with linear modes. The test independently
+replays the gas flux at each stage and integrates the analytic potential
+and force with 18 Gauss points per axis. The force comparison isolates
+the gravitational part of the computed momentum derivative.
+
+| Base cells per axis | Splits and merges each | Max cell energy rate error | Max force component error per cell | Max step energy defect | Max remap energy defect | Max projected torque magnitude |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 | 8 | 5.55e-16 | 7.42e-16 | 6.53e-16 | 4.30e-16 | 9.20e-5 |
+| 8 | 32 | 2.39e-16 | 2.27e-16 | 2.23e-16 | 1.94e-16 | 5.03e-7 |
+| 16 | 128 | 2.01e-16 | 1.73e-16 | 7.68e-17 | 1.28e-16 | 7.55e-9 |
+
+These are absolute residuals from focused GCC 15 Release and ASan/UBSan
+Debug checks. The coarsest remap changed gas energy by up to $7.85\times10^{-8}$.
+Repeating that run with $\Phi+8$ changed the final modal coefficients by
+at most $2.23\times10^{-16}$. Torque is measured about the projected source
+center. Pointwise gravity is central, but a curved cell's linear modal space
+does not generally contain the physical lever arm. The projection leaves
+a measurable torque bias that decreases under refinement in this test.
+
+A 3D seven-root ball with a refined positive x wedge under constant
+acceleration checks impulse, kinetic work and boundary transport. The
+kinetic work error was $1.98\times10^{-15}$. Other controls check harmonic
+hydrostatic balance on one annulus, solid rotation on an affine 2:1 mesh,
+discarded CFL trials, limiter rejection and failed-transfer rollback.
+These smooth equilibrium cases do not establish general well balancing.
