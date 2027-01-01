@@ -200,6 +200,10 @@ void HydroImpl<I, D, Model>::limit(int scratch, Stage stage, bool check,
     });
     onOwners([&](size_t p) {
         if (stage.level(layout_, p) >= stage.firstLevel) {
+            if constexpr (isHelmholtz && D == 3) {
+                if (diode_.preserveRotation && check && stage.index == 0)
+                    grids_[p].preserveRotation(limiterStorage(p, scratch));
+            }
             grids_[p].applySums(limiterStorage(p, scratch),
                 budget.empty() ? nullptr : &budget[p], synchronized);
         }

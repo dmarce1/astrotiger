@@ -162,6 +162,12 @@ void HydroImpl<I, D, Model>::advectSpecies(bool retainMass, bool saveSpeeds) {
             if (getOptions().hydro.localPlasma()) {
                 checkedPhase([&] {
                     onOwners([&](size_t p) {
+                        if constexpr (D == 3) {
+                            if (diode_.preserveRotation && !saveSpeeds) {
+                                grids_[p].template checkSpeciesEndpoint<true>();
+                                return;
+                            }
+                        }
                         grids_[p].checkSpeciesEndpoint(saveSpeeds ? &speeds_[p] : nullptr);
                     });
                 });
@@ -852,8 +858,15 @@ void HydroImpl<I, D, Model>::attempt(
                             std::ranges::any_of(b.trial.density, [](double x) { return x < 0; });
                         b.trial.template limit<D, order, Degree::total>(
                             speciesCount_, state(p).getDensity(), &b.initial());
-                        if (local)
+                        if (local) {
+                            if constexpr (isHelmholtz && D == 3) {
+                                if (diode_.preserveRotation) {
+                                    Grid::template checkPlasma<true, true>(state(p), region(p).box, b.trial);
+                                    return;
+                                }
+                            }
                             grids_[p].enforceRealizability();
+                        }
                     }
                 }
             });
