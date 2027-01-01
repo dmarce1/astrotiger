@@ -330,6 +330,58 @@ void checkSmoothMixture(char const* method) {
     EXPECT_GT(rate2, 2.7);
 }
 
+TEST(Species, ThreeDimensionalVolumeTransport) {
+    using Cube = HyperSubgrid<double, 3, 8, 3, Rk3Stage3<double>, EulerStateHLLC>;
+    constexpr int count = 13, cells = 8 * 8 * 8;
+    constexpr double k = 2 * std::numbers::pi;
+    constexpr std::array velocity{.25, -.125, .0625};
+    Cube grid;
+    grid.initialize([&](auto const &) {
+        return EulerStateHLLC<double, 3>({velocity[0], velocity[1], velocity[2], 1., 2., 1.});
+    });
+    // Six complementary pairs probe all three volume derivatives. The
+    // remaining constant fraction must stay uniform throughout the step.
+    grid.initializeSpecies(count, [](auto const &x, auto f) {
+        for (int s = 0; s < count - 1; s += 2) {
+            double const wave = .25 * std::sin(k * x[(s / 2) % 3]);
+            f[s] = (1 + wave) / count;
+            f[s + 1] = (1 - wave) / count;
+        }
+        f[count - 1] = 1. / count;
+    });
+    double time = 0.;
+    for (int step = 0; step < 10; ++step)
+        time += grid.advanceHydro<false>(time, time + .001);
+    ASSERT_NEAR(time, .01, 1.e-15);
+    // The first cell spans [0, 1/8] on each axis.
+    double const amplitude = .25 * std::sin(k / 16) / (k / 16);
+    for (int d = 0; d < 3; ++d) {
+        double const mean = (1 + amplitude * std::sin(k * (1. / 16 - velocity[d] * time))) / count;
+        EXPECT_NEAR(grid.species()[2 * d * cells], mean, 1.e-5);
+    }
+    std::array<double, count> mass{};
+    for (int i = 0; i < cells; ++i) {
+        std::array<double, 10> total{};
+        for (int s = 0; s < count; ++s) {
+            std::array<double, 10> q{};
+            q[0] = grid.species()[s * cells + i];
+            mass[s] += q[0] / cells;
+            for (int m = 1; m < 10; ++m)
+                q[m] = grid.speciesModes()[(9 * s + m - 1) * cells + i];
+            for (int m = 0; m < 10; ++m)
+                total[m] += q[m];
+            auto const nodes = dgSynthesize<double, 3, 3, kSolverQuadrature, Degree::total>(q);
+            ASSERT_GE(*std::min_element(nodes.begin(), nodes.end()), 0.);
+        }
+        EXPECT_NEAR(grid.species()[(count - 1) * cells + i], 1. / count, 1.e-14);
+        for (int m = 0; m < 10; ++m)
+            EXPECT_NEAR(total[m], grid.state()[3][m][i], 2.e-13);
+    }
+    for (double const value : mass)
+        EXPECT_NEAR(value, 1. / count, 2.e-13);
+}
+
+
 TEST(Species, SmoothPeriodicMixtureConvergesAtThirdOrder) {
     checkSmoothMixture<Rk3Stage3<double>>("RK3");
     checkSmoothMixture<Ader>("ADER");
