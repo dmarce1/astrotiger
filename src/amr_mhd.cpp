@@ -474,7 +474,7 @@ void MHD<D, N>::initialize(Profile const &initial, VectorPotential const &potent
 
 template <int D, int N>
 void MHD<D, N>::restore(Layout const &layout, std::span<Fields> fields, bool,
-    Position const &background, Potentials potentials) {
+    Position const &background, Potentials potentials, RestoreProjection projection) {
     MHD restored(width_, levels_, mode_, blockSize_, diffusivity_);
     restored.ct_ = ct_;
     restored.weno_ = weno_;
@@ -501,6 +501,10 @@ void MHD<D, N>::restore(Layout const &layout, std::span<Fields> fields, bool,
     if (ct_)
         for (int p = 0; p < int(layout.size()); ++p)
             for (int c = 0; c < layout[p].box.volume(); ++c) {
+                if (projection == RestoreProjection::retainValidated)
+                    for (int m = 0; m < M; ++m)
+                        if (restored.u_[p][State::kPsi][m][c] != 0)
+                            throw std::runtime_error("Nonzero CT psi in AMR checkpoint");
                 auto const b = restored.magnetic({p, c});
                 for (int d = 0; d < D; ++d)
                     for (int m = 0; m < M; ++m) {
@@ -508,12 +512,17 @@ void MHD<D, N>::restore(Layout const &layout, std::span<Fields> fields, bool,
                         double const stored = restored.u_[p][5 + d][m][c];
                         double const tol = 256 * std::numeric_limits<double>::epsilon() *
                             std::max(1., std::abs(computed));
-                        if (!(std::abs(computed - stored) <= tol))
+                        if (!std::isfinite(computed) || !std::isfinite(stored) ||
+                            std::abs(computed - stored) > tol)
                             throw std::runtime_error(
                                 "Inconsistent magnetic projection in AMR checkpoint");
                     }
             }
-    restored.projectMagnetic();
+    // The RT2 energy correction changes only unresolved modes in exact
+    // arithmetic. Repeating the curl afterwards can still round the saved
+    // low modes differently. Keep the validated v18 endpoint bit for bit.
+    if (projection == RestoreProjection::recompute)
+        restored.projectMagnetic();
     // Keep the absolute trace tolerance and allow roundoff in the two
     // independently evaluated traces, on the scale of each face node.
     if (ct_ && !(restored.normalJump(256 * std::numeric_limits<double>::epsilon()) < 1.e-9))

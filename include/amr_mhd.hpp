@@ -95,8 +95,10 @@ public:
     }
     void initialize(Profile const &profile, VectorPotential const &potential,
         Position const &background, bool limited = false);
+    enum class RestoreProjection { recompute, retainValidated };
     void restore(Layout const &layout, std::span<Fields> fields, bool advancing,
-        Position const &background, Potentials potentials);
+        Position const &background, Potentials potentials,
+        RestoreProjection projection = RestoreProjection::recompute);
     // Optional diagnostic on the old mesh, once and only for a changed layout.
     bool regrid(Layout const &layout, std::function<void()> const &beforeChange = {});
     bool adapt(double threshold, std::function<void()> const &beforeChange = {});
