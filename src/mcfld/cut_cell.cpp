@@ -4,6 +4,7 @@
 #include <stdexcept>
 
 #include "mcfld/cut_cell.hpp"
+#include "volume_sampler.hpp"
 
 namespace mcfld::cut_cell {
 namespace {
@@ -530,35 +531,32 @@ Position sampleArea(Polygon const& polygon, std::array<double, 3> const& random)
     return result;
 }
 
-Position sampleVolume(Polyhedron const& polyhedron, std::array<double, 4> const& random) {
-    validateRandom(random);
-    Position const origin = centroid(polyhedron);
-    struct Tetrahedron {
-        Position a, b, c;
-        Volume measure;
-    };
-    std::vector<Tetrahedron> tetrahedra;
+VolumeSampler::VolumeSampler(Polyhedron const &polyhedron)
+  : origin(centroid(polyhedron)) {
     Volume total{};
     for (auto const& face : polyhedron.faces) {
         for (size_t vertex = 1; vertex + 1 < face.vertices.size(); ++vertex) {
             Volume const measure = abs(tetrahedronVolume(
                 origin, face.vertices[0], face.vertices[vertex], face.vertices[vertex + 1]));
             if (measure > Volume{}) {
-                tetrahedra.push_back(
-                    {face.vertices[0], face.vertices[vertex], face.vertices[vertex + 1], measure});
                 total += measure;
+                tetrahedra.push_back({&face.vertices.front(), &face.vertices[vertex], total});
             }
         }
     }
     if (!(total > Volume{})) {
         throw std::invalid_argument("cannot sample a zero-volume polyhedron");
     }
-    Volume const target = random[0] * total;
-    Volume cumulative{};
-    Tetrahedron const* chosen = &tetrahedra.back();
-    for (auto const& tetrahedron : tetrahedra) {
-        cumulative += tetrahedron.measure;
-        if (target < cumulative) {
+}
+
+Position VolumeSampler::draw(std::array<double, 4> const &random) const {
+#ifndef NDEBUG
+    validateRandom(random);
+#endif
+    Volume const target = random[0] * tetrahedra.back().cumulative;
+    Tetrahedron const *chosen = &tetrahedra.back();
+    for (auto const &tetrahedron : tetrahedra) {
+        if (target < tetrahedron.cumulative) {
             chosen = &tetrahedron;
             break;
         }
@@ -569,11 +567,16 @@ Position sampleVolume(Polyhedron const& polyhedron, std::array<double, 4> const&
         sorted[1] - sorted[0], sorted[2] - sorted[1], 1.0 - sorted[2]};
     Position result = origin;
     for (size_t axis = 0; axis < 3; ++axis) {
-        result[axis] += weights[0] * (chosen->a[axis] - origin[axis]) +
-            weights[1] * (chosen->b[axis] - origin[axis]) +
-            weights[2] * (chosen->c[axis] - origin[axis]);
+        result[axis] += weights[0] * (chosen->first[0][axis] - origin[axis]) +
+            weights[1] * (chosen->edge[0][axis] - origin[axis]) +
+            weights[2] * (chosen->edge[1][axis] - origin[axis]);
     }
     return result;
+}
+
+Position sampleVolume(Polyhedron const& polyhedron, std::array<double, 4> const& random) {
+    validateRandom(random);
+    return VolumeSampler(polyhedron).draw(random);
 }
 
 }    // namespace mcfld::cut_cell

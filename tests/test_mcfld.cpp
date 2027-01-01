@@ -1,3 +1,4 @@
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
@@ -9,6 +10,7 @@
 #include "../src/mcfld/distribution.hpp"
 #include "../src/mcfld/p1_interface.hpp"
 #include "../src/mcfld/radiation_detail.hpp"
+#include "../src/mcfld/volume_sampler.hpp"
 #include "mcfld/core.hpp"
 
 namespace {
@@ -48,6 +50,42 @@ void setCell(Grid& grid, std::size_t i, double radiation, double absorption, dou
     grid.radiation[i] = radiation * energyDensity;
     grid.kappaAbsorption[i] = absorption * opacity;
     grid.kappaScattering[i] = scattering * opacity;
+}
+
+TEST(Mcfld, VolumeSamplerKeepsFaceOrderAcrossRepeatedDraws) {
+    using namespace cut_cell;
+    auto const unit = make<Length>(1.);
+    auto const cube = box(Position{}, Position{unit, unit, unit});
+    VolumeSampler const sampler(cube);
+
+    // The cube has twelve equal-volume tetrahedra. Select each one from
+    // its interval interior and recover the three face vertices in order.
+    for (std::size_t i = 0; i < 12; ++i) {
+        auto const &face = cube.faces[i / 2].vertices;
+        double const q = (i + .5) / 12.;
+        auto const a = sampler.draw({q, 0., 1., 1.});
+        auto const b = sampler.draw({q, 0., 0., 1.});
+        auto const c = sampler.draw({q, 0., 0., 0.});
+        for (std::size_t d = 0; d < 3; ++d) {
+            EXPECT_DOUBLE_EQ(a[d].value(), face[0][d].value());
+            EXPECT_DOUBLE_EQ(b[d].value(), face[1 + i % 2][d].value());
+            EXPECT_DOUBLE_EQ(c[d].value(), face[2 + i % 2][d].value());
+        }
+    }
+
+    // Truncating a corner grows the face fan beyond a box. Interleave
+    // both regions, including the last interval and a repeated draw.
+    auto const clipped = clip(cube, Plane({1., 1., 1.}, .125 * unit));
+    VolumeSampler const cut(clipped);
+    for (double q : {1., 0., .375, 1.}) {
+        std::array<double, 4> const u{q, .875, .125, .375};
+        auto const point = cut.draw(u);
+        EXPECT_TRUE(contains(clipped, point));
+        EXPECT_EQ(point, sampleVolume(clipped, u));
+        EXPECT_EQ(sampler.draw(u), sampleVolume(cube, u));
+    }
+    EXPECT_THROW(sampleVolume(cube, {-.5, 0., 0., 0.}), std::invalid_argument);
+    EXPECT_THROW(sampleVolume(Polyhedron{}, {0., 0., 0., 0.}), std::invalid_argument);
 }
 
 TEST(Mcfld, IncomingPacketKeepsItsEventBudget) {
