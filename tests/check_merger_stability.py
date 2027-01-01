@@ -268,6 +268,27 @@ class Controls(unittest.TestCase):
             with self.subTest(clock=dtype), self.assertRaisesRegex(ValueError, 'clock'):
                 check()
 
+    def test_stream_seed_precision(self):
+        # All inputs are exact in float32. The product and totals need more bits.
+        m = 2**24
+        seeds = np.array([[m - 1, .75, .25], [m, 1., 0.], [1., 1., 0.]], dtype=np.float32)
+        history = SimpleNamespace(seeds=seeds, names=['he4', 'c12'], times=np.arange(4),
+                                  units=(1.e6, 1.e8, 80.), rows=np.zeros((4, 3, 10)))
+        history.rows[:, 0, 0] = -.375 * A
+        history.rows[:, 1:, 0] = np.array([.625, .55, .45, -.3])[:, None] * A
+        history.rows[:, 1:, 3] = -1.e8
+        history.rows[:, :, 6:8] = [1.e4, 1.e7]
+        result = audit(switched(), tracers=Stream(history, 4.e8, 5.e8))['stream']
+        for key in ('primary_seed_He_g', 'primary_rich_seed_He_g'):
+            with self.subTest(key=key):
+                self.assertEqual(result[key], (m - 1) * .75)
+        for key in ('initial_primary_seed_He_by_radius_g', 'final_primary_seed_He_by_radius_g'):
+            with self.subTest(key=key):
+                self.assertEqual(result[key], [(m - 1) * .75, 0., 0., 0., 0.])
+        for key in ('crossed_g', 'first_crossings_after_release_g', 'arrived_g'):
+            with self.subTest(key=key):
+                self.assertEqual(result[key], m + 1)
+
     def test_stream_faces(self):
         history = SimpleNamespace(seeds=np.array([[2., 1.]]), names=['he4'], times=np.arange(4),
                                   units=(1.e6, 1.e8, 80.), rows=np.zeros((4, 1, 10)))
