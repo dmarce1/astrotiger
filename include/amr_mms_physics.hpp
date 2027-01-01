@@ -5,11 +5,13 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <numbers>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "dg/dg_transforms.hpp"
@@ -65,37 +67,71 @@ private:
     // The order-one solver uses Lobatto endpoints in each dimension.
     // Sample the time-dependent source at the explicit stage, not the
     // endpoint of the subsequent backward Euler exchange.
-    State forcing(int i, int j, int k, double time) const {
-        Phase const t(turn * time);
+    State nodeForcing(int i, int j, int k, Phase const& t) const {
         auto const& exact = profile();
-        constexpr auto rule = Quadrature::gaussLobatto;
-        constexpr int count = kNodeSize<3, 1, rule>;
-        std::array<std::array<double, count>, State{}.size()> nodes;
-        for (int q = 0; q < count; ++q) {
-            auto const& x = phases_[6 * (i + q / 4)];
-            auto const& y = phases_[6 * (j + q / 2 % 2)];
-            auto const& z = phases_[6 * (k + q % 2)];
-            auto const sample = exact.evaluate({t.c, x.c, y.c, z.c}, {t.s, x.s, y.s, z.s});
-            if constexpr (!rad) {
-                auto const source = mms::hydroForcing(sample);
-                for (int f = 0; f < 6; ++f) nodes[f][q] = source[f];
-            } else {
-                double tau;
-                auto const source = mms::forcing(sample, gas, gas ? &tau : nullptr, scale_);
-                if constexpr (gas) {
-                    for (int f = 0; f < 5; ++f) nodes[f][q] = source[f];
-                    nodes[5][q] = tau;
-                }
-                for (int f = 0; f < 4; ++f) nodes[offset + f][q] = source[5 + f];
+        State value;
+        auto const& x = phases_[6 * i];
+        auto const& y = phases_[6 * j];
+        auto const& z = phases_[6 * k];
+        auto const sample = exact.evaluate({t.c, x.c, y.c, z.c}, {t.s, x.s, y.s, z.s});
+        if constexpr (!rad) {
+            auto const source = mms::hydroForcing(sample);
+            for (int f = 0; f < 6; ++f) value[f] = source[f];
+        } else {
+            double tau;
+            auto const source = mms::forcing(sample, gas, gas ? &tau : nullptr, scale_);
+            if constexpr (gas) {
+                for (int f = 0; f < 5; ++f) value[f] = source[f];
+                value[5] = tau;
             }
+            for (int f = 0; f < 4; ++f) value[offset + f] = source[5 + f];
         }
-        State result;
-        for (std::size_t f = 0; f < result.size(); ++f)
-            result[f] = dgAnalyze<double, 3, 1, rule>(nodes[f])[0];
-        return result;
+        return value;
     }
 
 public:
+    // mesh() coalesces only along x. Slide two yz planes through a patch,
+    // retaining the endpoint at 2*pi and the original Lobatto node order.
+    // These values belong to one trial at its explicit stage time.
+    void forEachSource(auto const& box, double time, auto const& visit) const {
+        constexpr auto rule = Quadrature::gaussLobatto;
+        constexpr int count = kNodeSize<3, 1, rule>;
+        static_assert(count == 8);
+        Phase const t(turn * time);
+        int const ny = int(box.span(1)), nz = int(box.span(2));
+        int const stride = nz + 1;
+        constexpr int maxSide = 4;
+        constexpr int planeSize = (maxSide + 1) * (maxSide + 1);
+        assert(ny > 0 && ny <= maxSide && nz > 0 && nz <= maxSide);
+        std::array<State, 2 * planeSize> planes;
+        State *lo = planes.data();
+        State *hi = lo + planeSize;
+        auto const fill = [&](State *plane, int x) {
+            for (int j = 0; j <= ny; ++j)
+                for (int k = 0; k <= nz; ++k)
+                    plane[j * stride + k] = nodeForcing(x, box.lowerBound(1) + j,
+                        box.lowerBound(2) + k, t);
+        };
+        fill(lo, box.lowerBound(0));
+        for (int x = box.lowerBound(0); x < box.upperBound(0); ++x) {
+            fill(hi, x + 1);
+            for (int j = 0; j < ny; ++j) {
+                for (int k = 0; k < nz; ++k) {
+                    int const b = j * stride + k;
+                    State result;
+                    for (std::size_t f = 0; f < result.size(); ++f) {
+                        std::array<double, count> const nodes{
+                            lo[b][f], lo[b + 1][f], lo[b + stride][f], lo[b + stride + 1][f],
+                            hi[b][f], hi[b + 1][f], hi[b + stride][f], hi[b + stride + 1][f]};
+                        result[f] = dgAnalyze<double, 3, 1, rule>(nodes)[0];
+                    }
+                    visit(result);
+                }
+            }
+            std::swap(lo, hi);
+        }
+    }
+
     explicit Physics(int width)
       : dx_(1.0 / width)
       , depth_(gas && rad ? mms::kChi / width : 0.)
@@ -178,8 +214,7 @@ public:
     // The transport increment already contains dt/dx. A false result
     // requests collective rollback, leaving the original state untouched.
     bool update(State& out, State const& old, State const& increment,
-        int i, int j, int k, double time, double dt) const {
-        auto const source = forcing(i, j, k, time);
+        State const& source, double dt) const {
         for (std::size_t f = 0; f < out.size(); ++f)
             out[f] = old[f] + (increment[f] + dt * source[f]);
         if constexpr (gas) {
