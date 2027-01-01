@@ -1526,6 +1526,13 @@ TEST(LeptonTransport, OppositePencilsRemainDistinctAboveM1) {
             EXPECT_EQ(after[0][f], 0.);
             EXPECT_NEAR(after[1][f] + after[2][f], before[0][f], 1e-13);
         }
+        // With two periodic cells both faces must accumulate into the same neighbor.
+        std::array<Shell, 2> pair{before[0], before[1]}, moved{};
+        radiation::leptons::streamRank<1, rank>(pair, moved, 2, 1.);
+        EXPECT_EQ(moved[0], Shell{});
+        for (std::size_t f = 0; f < pair[0].size(); ++f) {
+            EXPECT_NEAR(moved[1][f], pair[0][f], 1e-13);
+        }
     };
     check.template operator()<1>();
     check.template operator()<2>();

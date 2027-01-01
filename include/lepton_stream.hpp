@@ -104,8 +104,12 @@ inline void streamRank(std::span<typename MultigroupExchange<rank>::Moments cons
                 auto& hi = next[x + 1 < width ? i + stride : i - (width - 1) * stride];
                 auto const flux = shellFlux<rank>(u, closure, d);
                 for (std::size_t f = 0; f < u.size(); ++f) {
-                    lo[f] += weightedFace(u[f], -flux[f], courant);
-                    hi[f] += weightedFace(u[f], flux[f], courant);
+                    // Evaluate both faces from the same donor before either store.
+                    // The two destinations coincide on a two-cell periodic axis.
+                    double const low = weightedFace(u[f], -flux[f], courant);
+                    double const high = weightedFace(u[f], flux[f], courant);
+                    lo[f] += low;
+                    hi[f] += high;
                 }
                 stride *= width;
             }
