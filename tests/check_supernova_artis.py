@@ -127,6 +127,25 @@ class Artis(unittest.TestCase):
         self.assertEqual(row["vel_r_max_kmps"] * 1.e5, valid)
         self.assertAlmostEqual(mass, 1.)
 
+    def test_density_round_trip(self):
+        # ARTIS stores density as binary32 after dilution to its start time.
+        # Even starting at the model time cannot recover a rounded zero.
+        speed = 1.e9
+        volume = (4 * math.pi / 3) * (speed * pc.DAY)**3
+        smallest = float(np.finfo(np.float32).smallest_subnormal)
+        for fraction in (.25, .49999):
+            mass = fraction * smallest * volume
+            path = self.directory.with_name(f"tiny-{fraction}")
+            with self.subTest(fraction=fraction):
+                with self.assertRaisesRegex(ValueError, "empty"):
+                    export(path, [0., speed], [mass], [{"ni56": mass}], 1.)
+                self.assertFalse(path.exists())
+
+        mass = .50001 * smallest * volume
+        export(self.directory, [0., speed], [mass], [{"ni56": mass}], 1.)
+        (_, row, _), = self.read()
+        self.assertEqual(float(np.float32(10.**row["logrho"])), smallest)
+
     def test_thin_shell_mass(self):
         inner = 1.e9
         masses = [0., 1.]

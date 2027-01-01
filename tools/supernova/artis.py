@@ -52,7 +52,11 @@ def export(directory, edges, masses, isotopes, day=0.001):
             if not 0 < density[i] < float("inf"):
                 raise ValueError("Invalid ARTIS shell density")
             density[i] = log10(density[i]) - 3 * log10(seconds)
-            if not -90 < density[i] < 308:
+            # ARTIS grid.cc stores the decoded density as binary32 after
+            # dilution. Even at the earliest start, half the smallest
+            # subnormal rounds to zero. Only the low tail needs decoding.
+            if (not -90 < density[i] < 308
+                    or (density[i] < -45 and 10.**density[i] <= 2.**-150)):
                 raise ValueError("ARTIS would empty or overflow a nonempty shell")
         else:
             density[i] = -99.
