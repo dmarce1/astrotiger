@@ -29,6 +29,7 @@
 #include "amr_apex.hpp"
 #include "amr_frame.hpp"
 #include "amr_layout.hpp"
+#include "amr_mhd_gravity_checkpoint.hpp"
 #include "amr_particle_io.hpp"
 #include "amr_regrid.hpp"
 #include "checkpoint.hpp"
@@ -421,7 +422,11 @@ namespace detail {
             auto const& omega = mesh.omega();
             bool const mixed = gravity && (gravity->particles || gravity->stream);
             bool const expandingGravity = gravity && scaled;
-            if (gravity && (D != 3 || mhd || omega.rotating() ||
+            // Version 18 is the first magnetic format with self-gravity.
+            bool const magneticGravity = mhd && gravity.has_value();
+            if (gravity && (D != 3 || omega.rotating() ||
+                    (mhd && (Hierarchy::order != 3 || mixed || gravity->stars || gravity->isolated ||
+                        gravity->method != gravity::Method::multigrid)) ||
                     (scaled && (mixed ? getOptions().run.mode != "2lpt" || gravity->stars :
                                         !getOptions().abel.hydro)) ||
                     requires { requires State::kSRHD; } ||
@@ -452,14 +457,16 @@ namespace detail {
                 throw std::invalid_argument("Star formation requires a mixed checkpoint");
             // Version 14 adds the scale law to gas gravity, 15 to mixed gravity.
             int const expandingVersion = mixed ? 15 : 14;
-            int const format = attribute(key, expandingGravity ? expandingVersion :
+            int const format = attribute(key, magneticGravity ? magnetic_checkpoint::selfGravity :
+                expandingGravity ? expandingVersion :
                 stellar ? stellar : advected ? 11 : profile ? 10 : coupled ? 9 : gravity ? (mixed ? 8 : 6) : mhd ? 4 :
                 scaled ? (omega.rotating() ? 7 : 5) : omega.rotating() ? 3 : 2);
             checkStellarFormat(file, path, writing, format, stellar, uv != nullptr);
             // The gas and particle tables themselves retain the version 8 layout.
             if (expandingGravity ? format != expandingVersion : (format == 14 || format == 15))
                 throw std::runtime_error("Incompatible expanding gravity in " + path);
-            int const version = expandingGravity ? (mixed ? 8 : 6) : stellar ? 8 : format;
+            int const payload = magnetic_checkpoint::payload<writing>(file, format, mhd, gravity.has_value());
+            int const version = expandingGravity ? (mixed ? 8 : 6) : stellar ? 8 : payload;
             if (format == 15) {
                 auto const &bg = getOptions().lpt.background;
                 require("omega_baryon", bg.omegaB);
@@ -471,7 +478,7 @@ namespace detail {
                     (file.nameExists("radiation_patches") || file.nameExists("radiation_moments") ||
                         file.attrExists("radiation_width"))))
                 throw std::runtime_error("Incompatible AMR radiation checkpoint in " + path);
-            bool const hasGravity = version == 6 || version == 8;
+            bool const hasGravity = magneticGravity || version == 6 || version == 8;
             if constexpr (!writing) {
                 // A downgraded version must not silently reinterpret the
                 // stored modes in another frame or without self-gravity.
@@ -505,7 +512,7 @@ namespace detail {
             if (hasGravity != gravity.has_value() || (version == 8) != mixed) {
                 throw std::runtime_error("Incompatible AMR self-gravity in " + path);
             }
-            if (gravity) {
+            if (gravity && !magneticGravity) {
                 require("gravity_box_length", gravity->length);
                 require("gravity_constant", gravity->constant);
                 if (gravity->isolated || (!writing && file.attrExists("gravity_isolated")))
@@ -557,7 +564,7 @@ namespace detail {
             require("base_width", mesh.baseWidth());
             require("max_level", mesh.maxLevel());
             // Legacy checkpoints used a fixed 2:1 refinement.
-            if (writing || advected || file.attrExists("refinement_ratio"))
+            if (writing || advected || magneticGravity || file.attrExists("refinement_ratio"))
                 require("refinement_ratio", refinementRatio());
             else if (refinementRatio() != 2)
                 throw std::runtime_error("Legacy AMR checkpoint requires ratio 2 in " + path);
@@ -566,16 +573,7 @@ namespace detail {
             require("degree", int(Degree::total));
             bool ct = false;
             if constexpr (mhd) {
-                double const gamma = State::adiabaticIndex();
-                if (!(std::isfinite(gamma) && gamma > 1))
-                    throw std::runtime_error("Invalid AMR MHD gamma in " + path);
-                require("gamma", gamma);
-                ct = mesh.useCT();
-                require("mhd_ct", int(ct));
-                if (!writing && file.attrExists("magnetic_diffusivity") != (mesh.magneticDiffusivity() > 0))
-                    throw std::runtime_error("Incompatible magnetic diffusivity in " + path);
-                if (mesh.magneticDiffusivity())
-                    require("magnetic_diffusivity", mesh.magneticDiffusivity());
+                ct = magnetic_checkpoint::transfer<writing>(mesh, file, gravity, require);
             } else if constexpr (requires { requires State::kHelmholtz; }) {
                 State::checkpointEos(require);
             } else if constexpr (requires { requires State::kSRHD; }) {
@@ -610,27 +608,29 @@ namespace detail {
             // Older checkpoints and fixed-cycle intervals are aligned to cycle zero.
             int phase = 0;
             bool const automatic = getOptions().amr.regridByFineStep;
-            if (profile) {
+            bool const strictPhase = profile || magneticGravity;
+            if (strictPhase) {
                 require("subcycle", int(getOptions().amr.subcycle));
                 require("regrid_by_fine_step", int(automatic));
                 if (writing && !automatic && regridOffset && *regridOffset)
                     throw std::runtime_error("Unexpected fixed regrid offset in " + path);
             }
-            if (!writing && (coupled || profile) && !automatic && file.attrExists("regrid_offset"))
+            if (!writing && (coupled || strictPhase) && !automatic && file.attrExists("regrid_offset"))
                 throw std::runtime_error("Unexpected fixed regrid offset in " + path);
             if (automatic) {
                 if constexpr (writing) {
                     if (regridOffset) phase = *regridOffset;
-                } else if (profile || file.attrExists("regrid_offset")) {
+                } else if (strictPhase || file.attrExists("regrid_offset")) {
                     phase = attribute("regrid_offset", 0);
                 }
                 if (phase < 0 || phase > step.cycle || phase >= getOptions().amr.regridInterval)
                     throw std::runtime_error("Invalid AMR regrid offset in " + path);
                 if constexpr (writing) {
-                    if (phase || profile) attribute("regrid_offset", phase);
+                    if (phase || strictPhase) attribute("regrid_offset", phase);
                 }
             }
             step.time = attribute("time", step.time);
+            if (magneticGravity) magnetic_checkpoint::checkEndpoint(step);
             double tau = 0;
             if (profile) {
                 double const length = profile->boxLength();
@@ -681,7 +681,7 @@ namespace detail {
             std::vector<PatchBox<D>> layout;
             hsize_t const total = transferPatchTable<writing, D, mhd>(
                 mesh, layout, count, span, "patches", path, dataset);
-            if (profile && phase) {
+            if (strictPhase && phase) {
                 int lo = mesh.maxLevel(), hi = 0;
                 for (int p = 0; p < count; ++p) {
                     int const level = writing ? mesh.region(p).level : layout[p].level;
@@ -689,7 +689,7 @@ namespace detail {
                     hi = std::max(hi, level);
                 }
                 if (RegridSchedule(getOptions().amr, hi - lo, phase).offset() != phase)
-                    throw std::runtime_error("Invalid profile regrid phase in " + path);
+                    throw std::runtime_error("Invalid AMR regrid phase in " + path);
             }
             hsize_t const shape[] = {modes, total};
             H5::DataSpace const space(2, shape);
@@ -906,7 +906,9 @@ namespace detail {
                         start[0] += slab[0];
                     }
                 }
-                finish(background, std::move(potentials));
+                using Projection = typename Mesh::RestoreProjection;
+                finish(background, std::move(potentials), ct && format == magnetic_checkpoint::selfGravity
+                    ? Projection::retainValidated : Projection::recompute);
             } else if (gravity && gravity->stream) {
                 star_formation::Population staged;
                 auto *stars = stellar && !writing ? &staged : gravity->stars;
