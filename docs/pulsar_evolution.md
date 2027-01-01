@@ -27,7 +27,15 @@ done
 "$b/Release/pulsar_example" sources 32
 "$b/Release/pulsar_heating"
 "$b/Release/pulsar_current"
+"$b/Release/pulsar_feedback"
+"$b/Release/pulsar_responding"
+"$b/Release/pulsar_responding" radial
+"$b/Release/pulsar_discharge"
 ```
+
+The default suite includes the stellar surface and kinetic volume
+policies. To run just the seven independent reference tests, configure
+with `-DPULSAR_COUPLED=OFF`. Full validation requires the default ON setting.
 
 The exterior arguments are an even angular count N and a step count.
 The grid has (N+1) × N × N points. Each step uses the mesh CFL limit.
@@ -99,6 +107,217 @@ The Eulerian correction categories describe the same repairs already
 included in the Killing loss. The independent Gauss integral uses the
 difference between outer and inner densitized electric fluxes, including
 the tilt of the inner surface. It is separate from the local tube charge.
+
+## Coupled controls
+
+`pulsar::v1::Volume<Backend>` binds a sparse set of ordered, distinct
+interior sites to the final exterior object. The scale is fixed at
+`Scale::solar()`. Record the signed initial charge in statC **before** the first particle
+supply. Pass this charge alongside the seeded backend at registration.
+A wrong mesh, scale, duplicate index or late registration is a protocol
+error. The driver stores one additional charge scalar per active site.
+Both volume and surface stepping use the existing owner solvers.
+
+| Program | Initial state | Exchange |
+|---|---|---|
+| `pulsar_current` | Flat Michel wind | Analytic driver, no feedback to fields |
+| `pulsar_feedback` | Same prescribed wind | One or two active columns return charge and current |
+| `pulsar_responding` | Wind, dipole or rotating magnetic star | Live torsional cells and surface stress, with a heated receiver for the active wind |
+
+For a prescribed rigid wind, `Volume::advance` calls the GRFFE volume
+hook. For a responding star, `Coupled<Backend>` owns a
+`stellar::System` and advances the surface and volume policies in the
+same three RK stages. Its timestep is bounded by both owners. The
+exterior drives the kinetic backend on the first stage. Every active
+cell skips the ideal parallel current and electric projection through
+all three stages. The resolved longitudinal field stays on the grid.
+The reporting callback receives each patch once at the end of the
+interval with coordinate and proper durations checked. Failed steps
+invalidate the coupled run. Sites hold references to the exterior, so
+the bound system cannot be copied, moved or partially restarted.
+
+`balance()` reduces the endpoint state on demand. In live mode the
+energy and angular momentum losses are the negatives of the signed
+changes held in the stellar cells. The work and impulse are independent
+time integrals of the outward surface stress. The stellar energy includes
+winding and internal energy in this model. It is not a measurement of the
+rotational kinetic energy alone. The prescription branch reports no
+stellar loss. The exterior angular momentum remainder includes the change
+in field angular momentum, outgoing angular momentum and measured ideal
+projection corrections, minus the stellar loss or supplied impulse.
+There is no transverse kinetic angular momentum flux in this return API,
+so a nonzero remainder cannot be assigned wholly to discretization.
+
+The active wind uses 5 gauss at the surface, one returning and one
+outgoing seed population, then a single outward electron supply. The
+prescribed control uses t = 0.016, the original one-way pilot duration.
+The live control continues through t = 0.32, longer than the 0.25 radial
+light travel time from the site to the inner boundary. The same grid,
+surface, source and supply are used at every timestep refinement.
+For the weak wind the stellar density is 16q² to preserve the reference
+wind magnetization. This is a numerical fixture with a responsive annulus.
+Its radius and density have no neutron-star interpretation.
+
+The thermal receiver in this flat case is a supported one-centimeter
+column at the footprint. Both the heated and unheated controls evolve
+the same implicit GRMHD–M1 exchange. Differences in integrated gas and
+radiation energy measure retained heat. For this combined volume the
+residual is R_total + Δgas + Δradiation − heat. Returned rest energy
+remains an outward cost. The supported receiver is separate from the
+torsional cells. Neither a second thermal source nor a second stellar
+reaction is applied. The geometry is stationary throughout. The
+magnetic case uses a rotating relativistic equilibrium from the
+rotating GRMHD owner, then evolves only the torsional response.
+
+## Strong-field discharge
+
+`pulsar_discharge` uses the same stellar and volume driver with
+`ffe::gr::gap::Cascade` in one interior polar cell. The site has length
+4,000 cm, a guide field near half the quantum critical field, a curvature
+radius of 10 km and 32 links. The slow rotation rate sets a corotation
+charge density near −0.8 E₀/(4πL) for L = 4,000 cm and e E₀ L = 5×10⁶ mₑc².
+One initial supply of outward electrons carries 20% of the unsigned
+corotation charge, with momentum 1.6×10⁶ mₑc per electron. The evolving
+exterior supplies the required current.
+
+[Timokhin and Harding](https://arxiv.org/abs/1803.08924) follow
+curvature photons and magnetic conversion to estimate polar-cap
+multiplicities. This control adopts the [local cascade](polar_cap_cascade.md)
+with the [gap policy](gap_feedback.md) and an explicitly restricted
+small-electric-field regime. A transverse field fraction of at most
+10⁻⁵ is allowed in the frozen guide-field model. The magnetic conversion
+electric-ratio bound is also 10⁻⁵. The existing backend enforces its
+own additional validity checks. The guide field and tube curvature are
+prescribed locally. This model does not trace photons through the global
+magnetosphere.
+
+The control compares conversion enabled and disabled at seed 42,
+then halves the exchange interval with conversion enabled. The kinetic
+cadence stays fixed at 72 source ticks in 1.125 tube crossings. In-flight
+photons belong to storage. The upward and downward boundary energies
+leave the column. Absorbed photons enter pair energy and contribute no
+additional outgoing energy. The integrated supply, charge, work,
+voltage, stellar change, field corrections, thermalizable part of the
+return and both residual normalizations are reported. Here the
+return remains an energy sink. Only the flat weak-field receiver
+control follows the resulting heat through gas and M1.
+
+## Localizing the responding-wind residual
+
+The controlling measurement is the signed global residual divided by
+the measured stellar energy loss. It remains visible even if the local
+transfer is small. To find a spatial error we partition that balance
+without changing the update. [Paschalidis and Shapiro](https://arxiv.org/abs/1310.3274)
+match stellar and force-free solutions at the conducting surface.
+[Mahlmann and Aloy](https://arxiv.org/abs/2109.13936) show that electric
+field corrections can affect the charge distribution and Poynting
+flux. We keep measured projection losses and kinetic work distinct.
+
+For the centered radial derivative and one-sided endpoint stencil,
+use discrete integration by parts as in [Sarbach and Tiglio, §8.3](https://link.springer.com/article/10.12942/lrr-2012-9).
+The radial derivative has endpoint weights 1/2 and unit interior
+weights. On summing the energy equation, contributions from each
+neighbor pair cancel except at a cut. For the first two radial nodes
+the outward power through that cut is
+
+```text
+P₀₁ = ½ Σⱼₖ Δθ Δφ [(E₀ × H₁)ˢ + (E₁ × H₀)ˢ].
+```
+
+E and H here are the covariant coordinate fields used in the discrete
+curls. The Jacobian is already accounted for. The test integrates P₀₁
+by the trapezoidal rule on accepted step endpoints to obtain F. This is
+independent of the RK quadrature used for the physical surface work.
+Let ΔU₀ be the change in the half-weighted boundary node energy. The
+reported terms obey
+
+```text
+R_boundary = ΔU₀ + F − injected_EM
+R_bulk = ΔEM − ΔU₀ + escaped_EM + killingLoss + exteriorWork − F
+R_shell = R_boundary + R_bulk
+```
+
+The first kinetic site belongs entirely to the bulk. The boundary
+measurement includes replacing the electric field by the conducting
+value and any time quadrature error. The bulk includes the outer
+boundary treatment. Neither term is subtracted from the global result.
+The test also checks the separate kinetic, field coupling, stellar work
+and thermal receiver balances against the global result.
+
+Run `pulsar_responding radial` to refine only the exterior radial grid.
+The annulus has four stellar shells, the angular grid is 12 × 12 and
+320 steps reach t = 0.32. The kinetic site is disabled so that its
+position, occupied volume and payload cannot change during refinement.
+
+### Results on the original conductor
+
+On `23437da3` with the integrated driver, GCC 15.2 Release, the following
+numbers are percentages of the measured stellar loss. The final column
+uses the complete energy accounting with receiver heat. The displayed
+columns are rounded independently.
+
+| Active site | Radial nodes | Steps | Boundary | Bulk | Global |
+|---|---:|---:|---:|---:|---:|
+| no | 9 | 320 | −4.67082 | +0.00154 | −4.66929 |
+| no | 17 | 320 | −1.46117 | +0.00095 | −1.46022 |
+| no | 33 | 320 | −0.12384 | +0.00005 | −0.12379 |
+| yes | 9 | 80 | −4.67467 | −0.00338 | −4.67789 |
+| yes | 9 | 160 | −4.67454 | −0.00349 | −4.67796 |
+| yes | 9 | 320 | −4.67451 | −0.00352 | −4.67799 |
+
+For the last row, the half-cell loses 8.93813% and the net flux through
+its outer face is 104.26363% of the stellar loss. Physical injection
+accounts for 100%. The mismatch localizes to the half-cell where the
+conductor sets the electric field. The stellar work and impulse match
+the stellar state changes to roundoff. Turning off the patch changes
+the normalized global residual by only 0.00871 percentage points.
+The normalized local transfer mismatch falls from 0.718 to 0.262 to
+0.115, but the global residual barely changes with timestep.
+
+With no patch, radial refinement reduces the error while changing
+impulse by −2.35% and then −1.73% relative to each preceding grid.
+This short refinement test cannot establish a converged torque or
+a general order of accuracy. In particular the small difference
+between active and inactive impulses should not be interpreted as
+a measured pulsar spin-down correction.
+
+The original coupled source snapshot on `85f48376` passed its ten
+tests in GCC 13 Release and GCC 15.2 Debug with UBSan. All 89 source
+inputs matched the archived list. Updating to `23437da3` changed 12
+dependencies, including the constants and pair rates. This implementation
+uses the shared solar scale and half the derived critical field. The
+original and updated strong-field trials are separate numerical controls.
+
+| Source | Pairs per primary at 2 ticks | Pairs per primary at 1 tick | Global / loss at 1 tick |
+|---|---:|---:|---:|
+| Archived | 3.69388577 | 3.69387045 | −0.56778% |
+| Updated | 3.69388477 | 3.69386940 | −0.63154% |
+
+Conversion disabled produced no pairs in either trial. The updated
+driver passed all eleven checks in Release and Debug with UBSan.
+The 31 reported coupled and refinement rows agreed at printed precision.
+The change in the small strong-field residual deserves particular care
+because the storage difference subtracts two large EM energies.
+
+## Validation boundary
+
+The torsional controls can test the signed work and torque exchange on
+a stationary metric. The global energy balance also needs a resolved
+exterior volume integral. Agreement across the two surface receipts
+alone cannot establish global closure. Compare the changes with both
+the stellar loss and the numerical residual, particularly for the
+strong-field, slow-rotation case where the initial field energy dominates.
+Refining the exchange interval tests time discretization at fixed
+footprint. Changing the number of active sites also changes the model.
+Neither substitutes for spatial refinement, a kinetic reference or a
+long-window study.
+
+A live FO-CCZ4 exterior would need a time-dependent mesh and metric,
+EM stress feedback, geometric work and suitable gravitational fluxes.
+The stationary exterior API has no such update. The separate homogeneous
+source example exercises the existing matter, geometry and M1 coupling
+without an exterior. These controls have no restartable discharge archive,
+AMR handoff, resolved spin-down prediction, light curve or radio model.
 
 ## Dynamical source control
 
