@@ -122,3 +122,52 @@ In a separate \bandcode{benchmark/movie_review/stars/oscillation.py}{isolated BS
 After startup, a linear fit removed the trend in each of two successive windows of 171 samples.
 The residual rms fell from 0.3314\% to 0.1662\% of the initial central density, while the raw mean offset changed from $-0.2358\%$ to $-0.3884\%$.
 The oscillations weakened while the magnitude of the offset grew. One mesh and two windows cannot establish a physical damping rate.
+
+\newcommand{\orbitcode}[2]{\href{https://github.com/dmarce1/octoII/blob/80d8963422cc3997932e068e42cf90632a1160d2/#1}{#2}}
+\subsection{Checks on White Dwarf Binary Histories}\label{sec:orbitchecks}
+A detached binary can appear to complete an orbit if the recorded separation reverses direction between two samples.
+The sign of a half turn is then undetermined.
+The \orbitcode{tools/supernova/merger_stability.py}{orbit diagnostic} projects the separation from the primary to the secondary onto the orbital plane.
+For each nonzero projection $(x_k,y_k)$ at synchronization $k$, it accumulates the signed turn count $N$ from
+\begin{equation}\label{eq:orbitcount}
+\begin{aligned}
+\phi_k &= \operatorname{atan2}(y_k,x_k),\\
+\delta_k &= \operatorname{remainder}(\phi_k-\phi_{k-1},2\pi),\\
+N &= \frac{1}{2\pi}\sum_{k=1}^{n}\delta_k,\qquad |\delta_k|<\pi .
+\end{aligned}
+\end{equation}
+The remainder subtracts the nearest multiple of $2\pi$.
+A change from $135^\circ$ to $-135^\circ$ thus adds a quarter turn.
+A zero projection or an increment of magnitude $\pi$ invalidates the history.
+For $|\delta_k|>\pi/2$, the diagnostic also rejects oppositely directed collinear vectors.
+It tests the determinant exactly using integer ratios of the stored separation components.
+This catches half turns that round just inside the angular bound without imposing a tolerance on nearby directions.
+The sampling must still resolve motion of less than half a turn between records. Two endpoints cannot reveal an extra revolution.
+
+The detached control requires zero driving and a finite $N\geq1$.
+Every sample must supply a finite, nonnegative density at the inner Lagrange point below the specified cutoff.
+A missing measurement or a point mass estimate of the saddle disqualifies the record.
+
+\runin{Radial sampling}
+The independent \orbitcode{tools/supernova/merger_stability_profiles.py}{shell projection} used for Table~\ref{tab:hemapping} integrates each overlap $[a,b]$ of a target shell $i$ and a source shell $j$.
+For piecewise constant source data, define $q=(X_{\rm He},T)$ and let $V_i$ include the entire target volume, even beyond the stellar surface. Then
+\begin{equation}\label{eq:shellvolumes}
+\begin{aligned}
+m_{ij}&=\frac{4\pi}{3}\rho_j(b-a)(b^2+ab+a^2),\\
+M_i&=\sum_j m_{ij},\qquad \rho_i=M_i/V_i,\\
+q_i&=\frac{1}{M_i}\sum_j m_{ij}q_j,\qquad M_i>0 .
+\end{aligned}
+\end{equation}
+The last expression averages temperature by mass. It does not enforce energy conservation.
+The projection widens single precision grid inputs before computing the spacing and face radii.
+In a \orbitcode{tests/check_merger_stability.py}{synthetic test}, a unit density sphere of radius 2 has a carbon--oxygen core of radius $1\pm2^{-26}$ and a pure helium envelope.
+Both radii round to the same grid face at 1 in single precision.
+The test checks the core and helium masses separately to a relative tolerance of $10^{-12}$ for both direct and shifted grids.
+
+\runin{Restart controls}
+The \orbitcode{tools/supernova/merger_stability_history.py}{history reader} checks the run settings against finite binary64 scalars in the checkpoint.
+Version 1 of \code{Double_Det} implies burning and an inward drive of $100\,{\rm km\,s^{-1}}$.
+Versions 2 and 3 record the burning flag explicitly. Only version 3 carries the enabled rotation limiter.
+The signed drive and density cutoff must agree with the requested comparison.
+Only a driven regression in version 2 or 3 may lower the positive cutoff below $10^4\,{\rm g\,cm^{-3}}$.
+These checks establish which control a history represents. The synthetic cases provide no new measurement of orbital stability.

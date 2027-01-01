@@ -30,7 +30,7 @@ def inventory(name="octoII"):
 def index():
     audit = (HERE / "equation_audit.md").read_text()
     rows = re.findall(r"^\| \[(\d+)\]\((.+?)\) \| (.+)$", audit, re.M)
-    assert len(rows) == 214
+    assert len(rows) == 216
     assert [(int(n), link) for n, link, _ in rows] == list(enumerate(inventory(), 1))
     assert all(re.search(r"/blob/[a-f0-9]{40}/.+#L\d+-L\d+", text) for _, _, text in rows)
 
@@ -859,6 +859,47 @@ def grouped_and_tracer_checks():
         assert direct > 0 and abs(direct-exact) <= math.ulp(exact)
 
 
+def binary_audit_checks():
+    # Cross the phase cut in both directions. Antipodes can round inside pi.
+    def turns(*points):
+        phases = [math.atan2(y, x) for x, y in points]
+        return sum(math.remainder(b-a, math.tau)
+                   for a, b in zip(phases, phases[1:])) / math.tau
+
+    arc = [(-1, 1), (-1, -1)]
+    circle = [(1, 0), (0, 1), (-1, 0), (0, -1), (1, 0)]
+    for points, result in ((arc, .25), (circle, 1)):
+        assert turns(*points) == result
+        assert turns(*reversed(points)) == -result
+    for y in (F(5, 2**54), F(-5, 2**54)):
+        for u, v in ((-1, -y), (-2, -2*y), (-1, y)):
+            assert (u < 0 and v-y*u == 0) == (y*v < 0)
+        assert .49 < abs(turns((1, y), (-1, y))) < .5
+
+    # Remove the common factor 4 pi / 3. The shifted outer shell includes vacuum.
+    for boundary in [1 + F(k, 2**26) for k in (-1, 0, 1)]:
+        star = [(0, boundary, 0, 10), (boundary, 2, 1, 8)]
+        for last in (2, 3):
+            mass = helium = thermal = 0
+            for left, right in [(0, 1), (1, last)]:
+                m = he = mt = 0
+                for inner, outer, x, temp in star:
+                    a, b = max(left, inner), min(right, outer)
+                    if a < b:
+                        dm = (b-a)*(b*b + a*b + a*a)
+                        assert dm == b**3 - a**3
+                        m += dm
+                        he += dm*x
+                        mt += dm*temp
+                volume = right**3 - left**3
+                rho = F(m, volume)
+                mass += volume*rho
+                helium += volume*rho*F(he, m)
+                thermal += volume*rho*F(mt, m)
+            assert mass == 8 and mass-helium == boundary**3
+            assert thermal == 10*boundary**3 + 8*helium
+
+
 if __name__ == "__main__":
     mapped_and_stellar()
     surface_exchange()
@@ -887,4 +928,5 @@ if __name__ == "__main__":
     coupled_checks()
     field_and_binary_checks()
     grouped_and_tracer_checks()
-    print("214 indexed equations and selected independent algebra checks passed.")
+    binary_audit_checks()
+    print("216 indexed equations and selected independent algebra checks passed.")
