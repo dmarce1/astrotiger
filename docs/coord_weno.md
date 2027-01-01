@@ -1,12 +1,14 @@
 # Mapped finite-volume reconstruction
 
 [Operator](../include/coord/weno.hpp) is a CPU reference for physical means
-on the [static forest](coord_forest.md). A field contains one Cartesian state
-per leaf. Order 1 is constant. Order 3 uses one total-degree physical quadratic
-per state component, with a mean-preserving projection into the
-[modal transport operator](coord_modal_hydro.md). The mapped reference has no
-production dispatch, tensor or higher-order selection, ADER, runtime refinement
-driver, distributed backend, GPU path or timing qualification. The
+on a [forest](coord_forest.md) held fixed during each step. A field contains
+one Cartesian state per leaf. Order 1 is constant. Order 3 uses one
+total-degree physical quadratic per state component, with a mean-preserving
+projection into the
+[modal transport operator](coord_modal_hydro.md). A test driver applies
+[synchronized regrids](coord_amr.md) between steps. The mapped reference has
+no production dispatch, tensor or higher-order selection, ADER, subcycling,
+distributed backend, GPU path or timing qualification. The
 [Cartesian WENO implementation](../WENO.md) is unchanged.
 
 ## Polynomial and stencil
@@ -102,12 +104,29 @@ reproduction refers to the original physical fit. Constants survive the
 projection exactly.
 
 `coord::weno::Transfer{oldOp, oldField}` borrows both inputs for one
-synchronous remap. Prolongation evaluates the physical polynomial's child
+synchronous remap. Both objects must outlive the call. Temporary owners are
+rejected at compile time. Both split and merge check that the supplied source
+belongs to the bound operator and field. Discard all previous cell indices,
+references to elements and stage storage when publishing the new forest.
+The new operator rebuilds all moments, adjacency and factorizations, including
+fits on retained leaves whose donors may have changed.
+
+Prolongation evaluates the physical polynomial's child
 mean. Restriction sums the child integrals and divides by the parent's
 physical volume. An inadmissible mean rejects the transfer. Phase 06 owns
 family traversal, time synchronization, volume and budget checks, and
 publication. A parent and its children use separate quadratures, so their
 volumes can differ at roundoff. No cross-root mesh intersection is used.
+
+[Semplice, Coco and Russo](https://arxiv.org/pdf/1407.4296) constrain a
+least-squares quadratic to the target mean on a quadtree (§2.2.2).
+[Cravero et al.](https://arxiv.org/pdf/1607.07319#page=31) use the CWENO
+polynomial to compute subcell averages for refinement.
+[Dumbser et al.](https://arxiv.org/pdf/1212.3585#page=18) integrate the
+reconstructed polynomial for prolongation and average children for
+restriction (§§3.1.3–4). Here both operations use physical volumes on curved
+cells. We found no close precedent for the specific checks on borrowed WENO
+data and rollback during OctoII forest replacement.
 
 [McCorquodale et al.](https://portal.nersc.gov/project/edge_mdl/cogent_files/Papers/McCorquodale_JCP_15.pdf)
 continue block maps into ghost regions. The comparison here is confined to
@@ -120,9 +139,11 @@ Direct physical donors are used for all curved evolutions.
 ## Verification
 
 Include [the test fragment](../cmake/coord_weno.cmake) inside `BUILD_TESTING`,
-build `coord_weno` and `coord_weno_evolution`, then use
-`ctest -V -R '^Coord[.]Weno[.]'` in Release. The smaller Debug gate is
-`Coord.Weno.operators`. The [operator tests](../tests/coord_weno.cpp)
+build `coord_weno`, `coord_weno_evolution` and `coord_weno_regrid`, then use
+`ctest -V -R '^Coord[.]Weno[.]'` in Release. The smaller Debug checks are
+`Coord.Weno.operators` and `Coord.Weno.rollback`. For the full transfer
+lifetime check run `Coord.Weno.regrid` with AddressSanitizer and
+UndefinedBehaviorSanitizer. The [operator tests](../tests/coord_weno.cpp)
 include analytic signed affine rotations, both translations at a periodic
 corner, an annular sector, a manufactured 3D warp and the integrated ball.
 The warp uses $x=u+u^2vw/4$, $y=v$, $z=w$ in the moment callback, with
@@ -133,7 +154,7 @@ restriction, insufficient and collinear stencils, a full-rank ill-conditioned
 stencil, nonfinite initial data, an invalid gas mean and nonlinear suppression
 of a one-sided jump.
 
-### CPU reference results
+### Fixed-layout evolution and isolated remaps
 
 GCC 15.2 on base `13dd6fcc`, C++23 with `-march=native`,
 Release `-O3 -DNDEBUG` and Debug `-O0 -g1 -D_GLIBCXX_ASSERTIONS` with
@@ -189,6 +210,76 @@ and 0.098. The minimum sampled final density and pressure were 0.115 and
 0.0864. Out of 313344 cell stages, 3290 required limiting, including 214
 of the 44676 seam stages. Minimum contraction was 0.566, with zero geometric
 fallbacks and a largest all-field budget defect below $8.06\,10^{-16}$.
+
+### Repeated refinement across a circular seam
+
+[Coord.Weno.regrid](../tests/coord_weno_regrid.cpp) evolves an Euler contact
+with $\gamma=5/3$, $p=0.3$, $v=(0.95,0.4)$ and
+$\rho=1+0.2\exp(-4\|x-(0.8,0.6)-(t-0.09)v\|^2)$.
+Two angularly periodic annuli cover radii $[0.5,1]$ and $[1,1.5]$. Each starts
+with $n$ cells per axis. At the start of each of six equal intervals through
+$t=0.2$, refine base cells with centers within 0.5 of the moving peak on
+alternating sides of the unit circle, starting inside. Coarsen the previous
+families. This prescribed mask exercises both transfer directions. The
+[shared SSPRK3 driver](../tests/coord_weno_step.hpp) uses exact exterior data
+and discards its scratch at each synchronization.
+
+For each new layout, probe all fits with the analytic sector averages of
+$1+r^2+xy$. A sector centered at $(r,\phi)$ of widths $h,\alpha$ has area
+$rh\alpha$, $\langle r^2\rangle=r^2+h^2/4$ and
+$\langle xy\rangle=\langle r^2\rangle\sin(2\phi)\sin(\alpha)/(2\alpha)$.
+Compare the fitted point value at the sector center and check that the
+projected Euler modes retain the transferred means. For the final density
+error use independent 12 by 12 Gauss integration with measure $r\,dr\,d\phi$.
+The seam band includes only cells touching the radial interface.
+
+GCC 15.2 Release on base `e365ea43` with the changes here gave the following
+results. Splits and merges count families over all six events.
+
+| n | Steps | Splits | Merges | Global L1 | Global RMS | Seam L1 | Seam RMS |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 8 | 36 | 54 | 46 | 4.555e-3 | 9.604e-3 | 4.098e-3 | 6.967e-3 |
+| 16 | 69 | 217 | 184 | 8.477e-4 | 1.907e-3 | 8.694e-4 | 1.883e-3 |
+| 32 | 135 | 799 | 674 | 1.803e-4 | 4.247e-4 | 1.824e-4 | 4.035e-4 |
+
+The last two widths give global L1 and RMS rates 2.23 and 2.17 and seam
+rates 2.25 and 2.22. The test requires all rates above 1.5. These data do
+not establish third-order convergence under regridding. Every fit had rank
+five, the largest condition number was 106.68 and the maximum projected
+mean discrepancy was $2.23\,10^{-16}$ rounded up. No limiting occurred.
+Minimum sampled final density and pressure were 0.9536 and 0.29999.
+
+The peak crosses the unit circle at $(0.8,0.6)$ strictly inside one accepted
+step per run. Integrate the three stage fluxes on the hanging tile covering
+that point, orient them radially outward and compare with 12 by 12 Gauss
+integration of $\rho v\cdot(\cos\phi,\sin\phi)$ over that tile and step.
+The numerical peak starts on the inner root and finishes on the outer root.
+
+| n | Crossing step | Tile mass | Reference | Relative error | Net exterior mass out |
+|---:|---|---:|---:|---:|---:|
+| 8 | [0.08450364, 0.09044306] | 2.710015e-3 | 2.786532e-3 | 2.75% | 8.61634e-3 |
+| 16 | [0.08754468, 0.09052512] | 6.874205e-4 | 6.905289e-4 | 0.45% | 8.09644e-3 |
+| 32 | [0.08903363, 0.09052374] | 1.754814e-4 | 1.756150e-4 | 0.076% | 8.08478e-3 |
+
+For each of the five fields sum the absolute integral changes over regrids
+using analytic areas and compare each change with the reported transfer
+budget. The largest such sum was below $1.64\,10^{-16}$. Independently,
+the largest $|Q_{\rm final}-Q_{\rm initial}+B|$ was below $3.29\,10^{-16}$.
+Only the two exterior circles contribute to $B$.
+
+`Coord.Weno.rollback` gives a later family a positive parent density
+0.009765625 and an inadmissible child mean $-0.00732421875$ using
+$\rho=r^2-1/4-3/128$. It also supplies a different field with identical
+values during a split and a merge. All three failures preserve the field
+and the storage for faces and fits. The first polynomial is unchanged.
+A valid split and merge recover the original means.
+
+All six Release checks passed. Both new cases also passed in Debug with
+`-Og -g1 -D_GLIBCXX_ASSERTIONS -fsanitize=address,undefined`, including
+leak and stack-use-after-return detection. The Debug run reproduced the
+reported error norms and tile masses. Its largest accumulated transfer
+change was below $2.10\,10^{-16}$ and its largest full budget defect was
+below $4.37\,10^{-16}$.
 
 These single-locality checks transfer zero inter-locality bytes and messages.
 No HPX actions were added. Distributed stencil volume and message counts,

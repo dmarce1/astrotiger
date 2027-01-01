@@ -4,9 +4,10 @@
 `coord::adaptivity` use the oriented mortars of the [integer forest](coord_forest.md).
 The [modal adapter](../include/coord/amr_modal.hpp) uses the weighted mass and
 limiter of [modal Euler](coord_modal_hydro.md). This opt-in CPU reference
-handles a complete layout on one locality. Production entry points and
-Cartesian algorithms are unchanged. Distributed migration, subcycling,
-flux registers, persistence, other physics and backends remain separate work.
+handles a complete layout on one locality. The synchronized disk demonstration
+also supports [completed-step restart](#disk-checkpoint-and-restart). Production
+entry points and Cartesian algorithms are unchanged. Distributed migration,
+subcycling, flux registers, other physics and backends remain separate work.
 
 ## A synchronized generation
 
@@ -133,8 +134,9 @@ transfer hooks and transactional regridding across these maps.
 ## Validation
 
 Include [the CMake fragment](../cmake/coord_amr.cmake) with `BUILD_TESTING`.
-Build `coord_amr_transfer` and `coord_amr_evolution` and run
-`ctest -V -R '^Coord[.]AMR[.]'`. Checks used base `13dd6fcc`, GCC 15.2 native
+Build `coord_amr_transfer`, `coord_amr_evolution` and `coord_amr_checkpoint` and run
+`ctest -V -R '^Coord[.]AMR[.]'`. The original transfer and evolution checks used
+base `13dd6fcc`, GCC 15.2 native
 C++23, `-fno-fast-math -ffp-contract=off`. Both tests ran in Release
 (`-O3 -DNDEBUG`). The transfer test also ran in Debug
 (`-O0 -g1 -D_GLIBCXX_ASSERTIONS`).
@@ -184,3 +186,127 @@ meshes. Each component's full budget tolerance is
 $(128+8n_{\rm step})\epsilon(1+|Q_0|+|B|)$, with $128\epsilon$ times
 the same scale for cumulative transfer alone. These are regression checks
 for the synchronized reference only.
+
+## Disk checkpoint and restart
+
+[DiskEuler](../include/coord/amr_checkpoint_disk.hpp) runs the contact
+demonstration above. [DiskCheckpoint](../include/coord/amr_checkpoint.hpp)
+persists an accepted synchronized state, including any regrid due at that
+instant. This HDF5 format is specific to the two-dimensional disk with
+order-two modal Euler, $\gamma=5/3$, Cartesian momentum, LLF, SSP RK3,
+the exact moving-contact exterior and the two-radius tagging rule.
+It has its own format key. Existing Cartesian files retain their original
+readers. There is no mapped restart from partial RK stages, other
+discretizations, subcycled steps or distributed runs.
+
+```cpp
+#include "coord/amr_checkpoint.hpp"
+
+void checkpointExample() {
+    using coord::adaptivity::DiskCheckpoint;
+    using coord::adaptivity::DiskEuler;
+    DiskEuler::Parameters const p{.level = 2};
+    {
+        DiskEuler run(p);
+        DiskEuler::Op::Scratch work;
+        while (run.ledger().steps < 9) run.advance(work);
+        DiskCheckpoint::save("disk.h5", run);
+    }
+    auto resumed = DiskCheckpoint::load("disk.h5", p);
+    DiskEuler::Op::Scratch fresh;
+    while (!resumed.finished()) resumed.advance(fresh);
+}
+```
+
+Call `DiskCheckpoint::restore(path, run)` to replace an existing run.
+The expected parameters are the caller's admission criteria. A new run
+can load the file without preallocating a starting grid. Only after the
+candidate and the file close both succeed does a nonthrowing move replace
+the live generation. On success reacquire field and grid references.
+A refused restart leaves those references and their data intact.
+
+The constructor performs two initial tagging rounds. Thereafter each step
+ends no later than the next of eight equally spaced event times. At an event
+it regrids and advances the event index before returning. The saved index
+counts **completed** events. A restart at event $k$ therefore targets
+$(k+1)t_{\rm end}/8$, and event 8 is terminal. The next physical step bound
+is recomputed on the restored layout. RK scratch, mass factors, quadrature
+and mortar lists are rebuilt or reused locally.
+
+### Version 1 data
+
+All datasets are contiguous and have rank two. Small records have one
+row. The file uses little-endian binary64, 64-bit unsigned counters and
+32-bit unsigned leaf coordinates. The writer opens an exclusive sibling
+`.tmp` file and publishes by rename only after closing it. An existing
+temporary file stays untouched. The checksum detects accidental changes
+to the logical records. It does not authenticate a file.
+
+| Dataset | Stored data |
+|---|---|
+| `octoII_disk_contact_modal_euler_llf_ssprk3` | Format and root versions, dimension, order, field and mode counts, gamma numerator and denominator, event count |
+| `parameters` | Base level, CFL, end time, two tagging radii, initial center, velocity, pressure, amplitude, decay and dual-energy pressure switch |
+| `disk`, `roots`, `connections` | Core half-width and outer radius, five ordered root IDs and chart kinds, then 20 oriented records of root, face, kind, peer root and face, signed tangent and two translation components |
+| `counts`, `clock` | Leaf count, accepted steps, completed events, splits, merges, limited transfers, retries, then time, last accepted step and minimum limiter factor |
+| `initial`, `boundary`, `source`, `remap`, `limiter` | Extended-precision amounts in field order. Each stores a double and its double residual. The sum must round-trip exactly. The remap amount includes the limiter contribution. |
+| `leaves` | One row per leaf in Morton order, with root ID, level and two integer lower coordinates |
+| `modes` | One row per leaf, three Legendre modes in constant, y, x order, each with two momenta, density, energy and entropy tracer |
+| `crc32` | CRC-32 of the preceding records in table order |
+
+The reader checks method and chart versions, controls, every oriented
+link, schedule and count consistency before admitting the layout. Rebuild
+the analytic disk from the verified parameters and canonical oriented
+links. The count must agree with $5\,4^{\ell_0}+3(\mathrm{splits}-\mathrm{merges})$.
+Both large arrays must have the expected shape, type, allocation and
+in-file extent before reserving leaves. Each leaf is within the two-level
+refinement range. The forest and modal constructor enforce coverage,
+balance and physical seam compatibility. The reader checks all modes for
+finite values and requires the existing gas limiter to accept them without
+changes. It checks integrated state against the ledger, the zero source
+and the remap and limiter budgets, then verifies the checksum.
+A leaf costs 16 bytes of identity and 120 bytes of coefficients in the file.
+Layout I/O uses at most 128 rows of staging. Coefficients transfer directly
+between HDF5 and the field. Restoring a live run requires simultaneous old
+and candidate storage until acceptance.
+
+[The p4est save/load interface](https://p4est.github.io/api/p4est-2.8.6/p4est__extended_8h.html)
+stores forest connectivity and leaf data separately from optional
+partition data. [AMReX's CheckpointRestart example](https://amrex-codes.github.io/amrex/tutorials_html/GuidedTutorials.html)
+recovers the mesh, step, time and state and checks a restart against
+uninterrupted evolution. Here the [OctoII dataset checks](../include/checkpoint_dataset.hpp),
+[pending output](../include/pending_output.hpp) and
+[streaming CRC convention](../src/mcfld/checkpoint.cpp) support a
+single-locality schema. No close precedent was found for the exact
+combination of this mapped disk, dual-energy modal state and regrid ledger.
+
+### Restart evidence
+
+[Coord.AMR.checkpoint](../tests/coord_amr_checkpoint.cpp) and
+[Coord.AMR.evolution](../tests/coord_amr_evolution.cpp) passed on the
+`e365ea43` base with GCC 15.2, HDF5 1.14.6, native C++23,
+`-fno-fast-math -ffp-contract=off`, Release `-O3 -DNDEBUG` and
+Debug `-Og -g1 -D_GLIBCXX_ASSERTIONS` with both ASan and UBSan linked.
+At base width 4 the checkpoint test saved and restored initialization, step 9
+between events, step 16 immediately after event 2 with 113 leaves, and the
+terminal event. Four further layout changes followed the event-2 restart.
+All 64 accepted steps reproduced the uninterrupted field bits, root maps,
+leaf identities, mortars, times and ledger. The terminal file occupied
+26,408 bytes in this build. A second problem with a different disk and
+CFL covered multiple leaf batches.
+
+The test rejected 26 damaged files without replacing the live storage.
+Cases include incompatible versions and settings, a missing tangent
+reversal, wrong translation, invalid counts and event phase, malformed
+Morton order, a wrong dataset shape, truncation, corrupt ledgers,
+a nonfinite final slope, an inadmissible final density, a changed physical
+integral and a one-bit affine slope change invisible to the integral.
+An occupied temporary filename also left the previous file readable.
+
+During extraction of the shared driver the first comparison missed the
+intermediate initial mesh observation at widths 8 and 16. Observing both
+initial regrids restored the original seam counts of 2, 4 and 7. The
+three Release output lines then matched the original driver exactly.
+An independent scratch comparison against that source also matched
+the initial state and all 479 accepted steps across widths 4, 8 and 16,
+including field bits, leaves, time, splits, merges and accumulated
+boundary and transfer amounts.
