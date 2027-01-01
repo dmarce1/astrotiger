@@ -63,18 +63,23 @@ class Budgets(unittest.TestCase):
         self.assertAlmostEqual(g['bulk_linear_Jz'] / 1.e14, .05)
         self.assertAlmostEqual(g['relative_linear_Jz'] / 1.e14, .10)
 
-    def test_refined_width_and_orientation(self):
-        # Replace a coarse cell by eight half-width children.
+    def set_leaves(self, rows, *, base=2, block=1, ratio=2):
         f = self.f
-        f.attrs.update(block_size=1, patch_count=15)
+        f.attrs.update(base_width=base, block_size=block, patch_count=len(rows),
+                       refinement_ratio=ratio, max_level=max(row[0] for row in rows))
         for field in ('patches', 'rho', 's_x', 's_y'):
             del f[field]
-        rows = [[0, *p, *(np.add(p, 1))] for p in np.ndindex(2, 2, 2) if any(p)]
-        rows += [[1, *p, *(np.add(p, 1))] for p in np.ndindex(2, 2, 2)]
         f['patches'] = rows
         for name in ('rho', 's_x', 's_y'):
-            f[name] = np.zeros((10, 15))
+            f.create_dataset(name, (10, len(rows) * block**3), dtype='f8')
         f['rho'][0] = 1.
+        return f
+
+    def test_refined_width_and_orientation(self):
+        # Replace a coarse cell by eight half-width children.
+        rows = [[0, *p, *(np.add(p, 1))] for p in np.ndindex(2, 2, 2) if any(p)]
+        rows += [[1, *p, *(np.add(p, 1))] for p in np.ndindex(2, 2, 2)]
+        f = self.set_leaves(rows)
         f['s_x'][2, 7] = 3.
         g, (i, h, _) = grid_moments(f, [-.5, -.75, -.75])
         self.assertEqual((i, h), (11, .5))
@@ -83,6 +88,54 @@ class Budgets(unittest.TestCase):
         f['patches'][7] = rows[8]
         with self.assertRaisesRegex(ValueError, 'Overlapping'):
             grid_moments(f, [-.75, -.75, -.25])
+
+    def test_duplicate_across_batches(self):
+        # Each read covers 16 of the 64 patches. The tracer is in neither bad patch.
+        corners = (np.multiply(i, 8) for i in np.ndindex(4, 4, 4))
+        rows = [[0, *p, *(p + 8)] for p in corners]
+        f = self.set_leaves(rows, base=32, block=8)
+        self.assertEqual(grid_moments(f)[0]['mass_g'], 8.e6)
+        f['patches'][-1] = rows[0]
+        for position in (None, [.25, .25, .25]):
+            with self.subTest(position=position), self.assertRaisesRegex(ValueError, 'Overlapping'):
+                grid_moments(f, position)
+
+    def test_refined_parent_overlap(self):
+        # Interleaved coarse and fine rows. The file index must survive validation.
+        rows = [[0, *p, *(np.add(p, 1))] for p in np.ndindex(2, 2, 2) if any(p)]
+        rows += [[1, *p, *(np.add(p, 1))] for p in np.ndindex(3, 3, 3)]
+        f = self.set_leaves(rows[::2] + rows[1::2], ratio=3)
+        g, (i, h, _) = grid_moments(f, [-.5, -.5, -.5])
+        self.assertEqual((i, h), (10, 1. / 3))
+        self.assertAlmostEqual(g['mass_g'], 8.e6)
+        f['patches'][0] = [0, 0, 0, 0, 1, 1, 1]
+        with self.assertRaisesRegex(ValueError, 'Overlapping'):
+            grid_moments(f)
+
+    def test_tiny_coverage_hole(self):
+        # At width 32768 one missing corner is below the floating volume tolerance.
+        rows = [[0, *p, *(np.add(p, 1))] for p in np.ndindex(8, 8, 8) if any(p)]
+        rows += [[level, *p, *(np.add(p, 1))] for level in range(1, 13)
+                 for p in np.ndindex(2, 2, 2) if any(p)]
+        with self.assertRaisesRegex(ValueError, 'Incomplete'):
+            grid_moments(self.set_leaves(rows, base=8))
+
+    def test_fractional_patch(self):
+        with self.assertRaises(ValueError):
+            grid_moments(self.set_leaves([[0, .5, 0, 0, 2.5, 2, 2]], block=2))
+
+    def test_mesh_integer_bounds(self):
+        f = self.f
+        for key, bad in [('base_width', 2.5), ('max_level', 65536), ('refinement_ratio', 32768)]:
+            original = f.attrs[key]
+            f.attrs[key] = bad
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                grid_moments(f)
+            f.attrs[key] = original
+        for value in (65536, 2**63):
+            rows = np.array([[0, value, 0, 0, value + 2, 2, 2]], dtype=np.uint64)
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                grid_moments(self.set_leaves(rows, block=2))
 
     def test_closed_mixture(self):
         # Mix equal masses with specific energies 1 and 4 and relative speed 2.
