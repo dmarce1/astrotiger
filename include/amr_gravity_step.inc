@@ -117,6 +117,7 @@
             }
         });
         mesh_.clearMassFluxes();
+        if (mixed_) gravity_work::shareCorrection(mesh_, work_);
         gravity_work::apply(mesh_, work_);
         if constexpr (Mesh::isHelmholtz) refitIsolated();
         return physical;

@@ -232,6 +232,7 @@ void settle(auto &mesh, double length, double mean, Field &work, Field const &ph
             if (in[peer].size() != cursor[peer])
                 throw std::runtime_error("Inconsistent AMR binding delta count");
     });
+    amr::gravity_work::shareCorrection(mesh, work);
     amr::gravity_work::apply(mesh, work);
 }
 

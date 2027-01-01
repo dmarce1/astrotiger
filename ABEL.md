@@ -435,6 +435,30 @@ uses that interval divided by the comoving box length because the mesh
 has unit width. The gas energy balance includes the particle kinetic
 energy per comoving volume. `abel_redshift` reports the final CMB redshift.
 
+In a live gas and particle run with Abel, a gravitational kick changes
+momentum and kinetic energy locally. The remaining difference from the
+potential work, and the change in binding energy when the mesh changes,
+are numerical corrections. A particle's host cell can change without any
+physical cooling of its gas. Charging that cell alone could remove almost
+all its heat and take the next Abel call below 1 K.
+
+OctoII now shares each correction in proportion to gas mass within each
+leaf patch. For cell masses `m_i` and patch correction `Q`, the common
+specific energy increment `Q / sum(m_i)` minimizes `sum(m_i * du_i^2)`
+at fixed total. This prescription depends on patch size. It keeps the
+patch energy budget before the usual conservative heat redistribution,
+leaves the chemistry source local and retains the 1 K network limit.
+
+With distributed 2LPT and an AMR launcher configured, enable
+`OCTOII_LONG_ABEL_TESTS` to run `AmrDistributed.Live2LPT.modern`.
+It compares the full `sigma8=0.78`, `t=18` history on one and two
+localities and both restart directions. The short `modern_early`
+control still ends at `t=2.1968`. Before the correction its restart
+interval had one layout change, 204 remote particle steps and 95 owner
+reassignments. With the correction both short checkpoints have the same
+29 leaf patches, 182 remote particle steps and no reassignments. The full
+test requires both regridding and particle crossings during drift.
+
 To resume, keep the same live setting, cosmology, box, mesh and network
 and pass `--checkpoint.restart=cosmology_3d_gravity_dm.1.chk.h5` with a
 later final time. Format 15 saves the synchronized particles, gas and

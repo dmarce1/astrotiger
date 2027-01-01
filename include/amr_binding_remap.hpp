@@ -29,6 +29,33 @@ inline auto particleCell(auto const &mesh, double length, dark_matter::Vector co
     return std::pair{p, size_t(box.flatten(cell))};
 }
 
+// Binding changes under remapping and differences between compatible
+// potential work and the kinetic-energy kicks are numerical corrections.
+// A particle's host cell can change without a local injection of heat.
+// Minimize sum(m * du^2) at fixed total correction on each leaf patch.
+// Cells in a patch have equal volume, so du = sum(work) / sum(rho).
+// Only the correction is shared. Keep the existing conservative transfer
+// if even that debit exhausts the nodal reserve in a cold cell.
+template <typename Mesh>
+void shareCorrection(Mesh const &mesh, std::vector<std::vector<double>> &work) {
+    if constexpr (requires { Mesh::hasTracer; mesh.scale(); Mesh::reacting(); }) {
+        if (!Mesh::hasTracer || !Mesh::reacting() || !mesh.scale().enabled()) return;
+        for (std::size_t p = 0; p < mesh.size(); ++p) {
+            if (!mesh.owns(p)) continue;
+            auto const &rho = mesh.state(p)[3][0];
+            auto &delta = work[p];
+            long double mass = 0., change = 0.;
+            for (std::size_t i = 0; i < delta.size(); ++i) {
+                mass += rho[i];
+                change += delta[i];
+            }
+            double const du = double(change / mass);
+            for (std::size_t i = 0; i < delta.size(); ++i)
+                delta[i] = du * rho[i];
+        }
+    }
+}
+
 class BindingRemap {
     using Field = std::vector<std::vector<double>>;
     std::vector<PatchBox<3>> layout_;
@@ -111,6 +138,7 @@ public:
         for (size_t j = 0; j < bodies.size(); ++j) {
             add(bodies[j].position, before[j] - after[j]);
         }
+        if (!bodies.empty()) shareCorrection(mesh, work);
         gravity_work::apply(mesh, work);
     }
 };

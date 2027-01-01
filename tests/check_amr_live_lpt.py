@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
 """Live 2LPT gas + DM through regridding, owner changes and optional Abel cooling.
 
-The original --chemistry modern run targets t=18. At sigma8=.78 it currently
-leaves the Abel domain on cycle 4 (a quadrature point below 1 K). The standard run
-retains the full migration and restart checks. The separate --early-abel case checks the first advancing
-restart and source budget while the network is in range. Only the full
-trajectory has a particle cross an owner boundary during drift.
+The full t=18 cases require post-restart regridding and particle migration
+during drift. The short Abel control checks the first two cycles, including
+an advancing restart on a mixed hierarchy, before the next layout change.
 """
 
 from __future__ import annotations
@@ -68,8 +66,10 @@ def run(args, path, chemistry, *, restart=None, owners=1):
         command.append(f"--checkpoint.restart={restart}")
     command += [f"--initial.particleCount={7 if restart else COUNT}", "--lpt.seed=12345678901",
                 "--lpt.sigma8=0.78", "--hpx:bind=compact"]
+    # The complete stiff chemistry history can take tens of minutes per run.
+    timeout = (600 if args.early_abel else 7200) if chemistry else 240
     proc = subprocess.run(command, cwd=path, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                          timeout=240, env=dict(os.environ, APEX_DISABLE="1", OCTOII_CUDA="0", OMP_NUM_THREADS="1"))
+                          timeout=timeout, env=dict(os.environ, APEX_DISABLE="1", OCTOII_CUDA="0", OMP_NUM_THREADS="1"))
     (path / "driver.log").write_text(proc.stdout)
     print("direct wait", path.name, proc.returncode, flush=True)
     check(proc.returncode == 0, (command, proc.stdout))
@@ -104,8 +104,11 @@ def run(args, path, chemistry, *, restart=None, owners=1):
         check(abs(row["energy_balance_error"]) <= limit, row)
     if owners == 2:
         check(row["localities"] == 2 and row["poisson_cycles"] > 0 and
-              0 < row["remote_poisson_cells"] < row["poisson_cells"] and row["remote_particle_steps"] > 0 and
-              row["layout_changes"] > 0, row)
+              0 < row["remote_poisson_cells"] < row["poisson_cells"] and row["remote_particle_steps"] > 0, row)
+        if args.early_abel and restart:
+            check(row["layout_changes"] == 0, row)
+        else:
+            check(row["layout_changes"] > 0, row)
         if not args.early_abel:
             check(row["particle_migrations"] > 0, row)
         for unit in ("bytes", "buffers"):
@@ -411,7 +414,8 @@ def test(args, root, chemistry):
     baseline = run(args, reference, chemistry)
     last = int(baseline["steps"])
     if args.early_abel:
-        check(chemistry and baseline["steps"] == 2, baseline)
+        check(chemistry and (baseline["steps"], baseline["layout_changes"], baseline["fine_steps"],
+                             baseline["cell_updates"]) == (2, 2, 4, 728), baseline)
     else:
         check(last >= 3 and baseline["steps"] == last, baseline)
     if not chemistry:
@@ -452,12 +456,12 @@ def test(args, root, chemistry):
             cut, mixed = step, frame
             check(mixed.faces > 0, ("no cross-owner coarse/fine interface", cut))
         previous = frame
-    check(cut is not None and changes > 0, (cut, changes))
+    check(cut is not None, "no mixed restart state")
     if args.early_abel:
-        check((cut, changes, remote_steps, reassignments, migrations) == (1, 1, 204, 95, 0),
+        check((cut, changes, remote_steps, reassignments, migrations) == (1, 0, 182, 0, 0),
               (cut, changes, remote_steps, reassignments, migrations))
     else:
-        check(migrations > 0, (cut, changes, migrations))
+        check(changes > 0 and migrations > 0, (cut, changes, migrations))
     final = previous
     near(final.time, EARLY_END if args.early_abel else END)
     # Use the driver's relative momentum tolerance without a unit floor.
