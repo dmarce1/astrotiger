@@ -43,7 +43,7 @@ struct RotationFit {
     // Symmetric pivoting leaves unconstrained rotations at zero.
     // Check the original equations, including any dependent rows.
     static Impulse solve(Tensor const &inertia, Impulse rhs, long double scale, long double raw,
-        long double rounding) {
+        long double rounding = 0) {
         auto j = inertia;
         auto const target = rhs;
         std::array<int, 3> order{0, 1, 2};
