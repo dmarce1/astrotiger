@@ -67,15 +67,18 @@ def history(seed, run):
     return hashes, rows, frame
 
 
+MARKERS = {"merger_gravity": "gravity", "merger_regrid": "regrid"}
+
+
 def profile(path, sites):
-    steps = []
+    steps, windows = [], []
     owners = {name: [[] for _ in range(sites)] for name in ("dwd_owner", "merger_owner")}
     apex = False
     with path.open() as stream:
         for line in stream:
             apex |= APEX in line
             kind, _, rest = line.strip().partition(" ")
-            if kind not in owners and kind != "merger_step":
+            if kind not in owners and kind not in MARKERS and kind != "merger_step":
                 continue
             row = {}
             for pair in rest.split():
@@ -89,12 +92,22 @@ def profile(path, sites):
                     x = float(value) if key.endswith("_s") or key == "heat" else int(value)
                     require(math.isfinite(x) and (x >= 0 or key == "heat"), f"Invalid {key}")
                     row[key] = x
-            if kind == "merger_step":
+            if kind in MARKERS:
+                require(row["pid"] > 0 and 0 < row["begin_ns"] < row["end_ns"], "Invalid marker")
+                windows.append(dict(phase=MARKERS[kind], **row))
+            elif kind == "merger_step":
+                if windows or "windows" in row:
+                    require(windows and len(windows) == row["windows"] and
+                            all(w["cycle"] == row["cycle"] for w in windows) and
+                            any(w["phase"] == "gravity" for w in windows) and
+                            sum(w["phase"] == "regrid" for w in windows) == row["regrid"],
+                            "Incomplete gravity or regrid markers")
+                    row["windows"], windows = windows, []
                 steps.append(row)
             else:
                 require(row["site"] < sites, "Unknown locality")
                 owners[kind][row["site"]].append(row)
-    require(steps and all(len(values) == len(steps) for group in owners.values() for values in group),
+    require(not windows and steps and all(len(values) == len(steps) for group in owners.values() for values in group),
             "Incomplete owner or interval telemetry")
     for i, row in enumerate(steps):
         row["owners"] = [owners["dwd_owner"][s][i] | owners["merger_owner"][s][i]
@@ -254,7 +267,40 @@ def collect(meta, config, seed, run, log):
                 audit=audit, appended_sha256=appended, summary=summary, intervals=steps)
 
 
-def observer(report, path):
+def sampled_peaks(report, path, console):
+    """Stream console reads. Only count reads fully inside a field solve or regrid."""
+    steps = report["intervals"][report["manifest"]["warmup"]:]
+    require(all(x.get("windows") for x in steps), "Missing console phase windows")
+    events = {k: [] for k in MARKERS.values()}
+    for step in steps:
+        for w in step["windows"]:
+            group = events[w["phase"]]
+            require(w["pid"] == console["pid"] and (not group or group[-1]["end_ns"] <= w["begin_ns"]),
+                    "Wrong console or overlapping phase markers")
+            group.append(dict(w, samples=0, peak_bytes=0))
+    remaining = {k: iter(group) for k, group in events.items()}
+    now = {k: next(it, None) for k, it in remaining.items()}
+    previous = 0
+    with path.open() as f:
+        rows = csv.reader(f)
+        require(next(rows, None) == ["pid", "begin_ns", "end_ns", "rss_bytes"], "Invalid RSS header")
+        for row in rows:
+            pid, start, end, rss = map(int, row)
+            require(pid == console["pid"] and previous <= start < end and 0 < rss <= console["rss_bytes"],
+                    "Invalid console RSS sample")
+            previous = end
+            for key, it in remaining.items():
+                while now[key] and now[key]["end_ns"] <= start:
+                    now[key] = next(it, None)
+                w = now[key]
+                if w and w["begin_ns"] <= start and end <= w["end_ns"]:
+                    w["samples"] += 1
+                    w["peak_bytes"] = max(w["peak_bytes"], rss)
+    require(previous, "Empty RSS sample file")
+    return events
+
+
+def observer(report, path, samples=None):
     """Bind independently supervised process peaks and HPX counters to this run."""
     data = path.read_bytes()
     record = json.loads(data)
@@ -275,8 +321,20 @@ def observer(report, path):
     result = dict(sha256=hashlib.sha256(data).hexdigest(), period_ms=period, log_sha256=record["log_sha256"],
                   host_by_site=[p["host"] for p in rows], rss_bytes=[p["rss_bytes"] for p in rows])
     # Only the console owns the James solve and the synchronized regrid.
-    for key in ("gravity_rss_bytes", "regrid_rss_bytes"):
+    if samples:
+        require(record["samples_sha256"] == digest(samples), "Wrong RSS sample file")
+        result["samples_sha256"] = record["samples_sha256"]
+        result["events"] = sampled_peaks(report, samples, rows[0])
+    for phase in MARKERS.values():
+        key = phase + "_rss_bytes"
         peak = rows[0].get(key)
+        if samples:
+            require(peak is None, "Do not mix summary and raw RSS inputs")
+            group = result["events"][phase]
+            if group and all(w["samples"] for w in group):
+                peak = max(w["peak_bytes"] for w in group)
+        elif report["intervals"][0].get("windows"):
+            require(peak is None, "Need raw RSS for instrumented phases")
         if peak is not None:
             require(type(peak) is int and 0 < peak <= rows[0]["rss_bytes"] and
                     (key != "regrid_rss_bytes" or summary["regrids"]), "Invalid phase peak")
@@ -311,8 +369,11 @@ if __name__ == "__main__":
     for name in ("manifest", "config", "seed", "run", "log"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--observer", type=Path)
+    parser.add_argument("--rss-samples", type=Path)
     args = parser.parse_args()
+    if args.rss_samples and not args.observer:
+        parser.error("--rss-samples requires --observer")
     report = collect(json.loads(args.manifest.read_text()), args.config, args.seed, args.run, args.log)
     if args.observer:
-        report["observer"] = observer(report, args.observer)
+        report["observer"] = observer(report, args.observer, args.rss_samples)
     print(json.dumps(report, indent=2, allow_nan=False))

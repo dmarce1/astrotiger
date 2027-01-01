@@ -1,7 +1,7 @@
 # Double_Det cost and capacity
 
 **Section C remains unresolved.** This independent reconstruction has no
-validated stream impact or reaction front, no matched MrCharlie intervals,
+validated stream impact or reaction front, no matched MrCharlie timings,
 no held-out larger pilot and no production allocation. The restricted
 detached restart is a synthetic coupling control. Artificial heating and
 angular momentum drift remain open in the [stability study](merger_stability.md).
@@ -20,15 +20,14 @@ No new HPX actions were introduced.
 ## MrCharlie decision and pilot sequence
 
 **Production feasibility remains unknown.** There are no matched MrCharlie
-timings, phase-resolved process samples or larger validation runs in this
-record. Keep CPU calibration on MrCharlie. The current GPU allocation policy
+timings or larger validation runs in this record. Keep CPU calibration on MrCharlie. The current GPU allocation policy
 restricts accelerator benchmarks to Queen Bee A100s. A separate A100 result
 cannot establish MrCharlie speedup or VRAM use. An absent counter stays
 unknown. Verification logs cannot substitute for timing rounds.
 
 | Phase | Required input | Evidence available for cost |
 |---|---|---|
-| Detached | Identical cycle-1 restart and history for both arms | Historical synthetic Sagan control only |
+| Detached | Identical cycle-1 restart and history for both arms | Synthetic MrCharlie and Sagan audits only |
 | Stream impact | Synchronized mixed stream with orbit, composition and impact diagnostics | Missing |
 | Hot front | Synchronized propagating burn with identified shock and fuel track | Missing |
 
@@ -64,6 +63,62 @@ The subsequent worker-count change passed the focused synthetic
 `Scaling.test_paired` check on Sagan. It accepts 12 versus 6+6 with the
 same binary and rejects 5+5, changed stop controls and a different binary
 for the scaling comparison. No HPX workers were launched in this test.
+
+#### Current synthetic controls
+
+On the same date the updated harness passed 13 offline tests including
+overlapping phase windows, missing samples and incorrect clock ranges.
+These **untimed** CPU builds use the solver at `23437da3` and
+a six-file, full-storage, screening-off overlay. All use HPX 2 with APEX,
+James, Helmholtz and aprox13 with fast math disabled and FP contraction off.
+The nuclear dependency revisions are AMReX `015c14b6` and Microphysics
+`99b9b47c`. Build fingerprints below are SHA-256 prefixes.
+
+| Host | Compiler and mode | Merger | Result |
+|---|---|---|---|
+| Sagan | GCC 15 Release, -O1 | `8963c027` | Single-worker audit passed |
+| Sagan | GCC 15 Debug, -O0, ASan and UBSan linked | `ee9cec5b` | Built |
+| MrCharlie | GCC 13.3 Release, -O2 | `2d6c1829` | Single-worker audit passed, `dwd_hot` built (`85694278`) |
+
+MrCharlie verified 2,396 staged files against manifest `6249b57c` before
+and after building from source. CMake 3.28.3 used disconnected dependencies
+and the installed CPU HPX. That HPX installation has parcel counters
+disabled, so only logical application traffic is available. The first
+one-worker launch was stopped by the affinity guard. A worker used CPU 0
+when only CPU 19 was reserved. No interval from that launch was accepted.
+With `--hpx:use-process-mask --hpx:bind=compact --hpx:print-bind` the
+guard verified CPU 19 for both the fresh seed and the restart. The
+checkpoint digest starts with `3da22bf4` and the report with `0ea3e780`.
+HPX ran with APEX disabled for both audits.
+
+For Sagan, the observer also rejected earlier attempts on CPU 1 during
+startup. The successful run used CPU 0 with its sibling reserved, one HPX
+worker, `--hpx:use-process-mask --hpx:bind=none`, APEX off,
+`HWLOC_COMPONENTS=linux,stop`, `UCX_VFS_ENABLE=n` and
+`UCX_VFS_THREAD_AFFINITY=y`. The input was `smoke.ini`, cycle-1
+checkpoint `9621e64c`. The audit recovered in a new directory, stopped
+at cycle 5 and produced report `075d5ef0`.
+
+On both hosts, all four intervals advanced
+10⁻⁸ s each with 416 coarse and 768 fine cells, 1,952 subcycled updates
+and a 16³ gravity grid. Cumulative nuclear heat on Sagan remained zero.
+
+| Quantity | MrCharlie | Sagan |
+|---|---:|---:|
+| Console process high water through exit, bytes | 66,846,720 | 289,320,960 |
+| Largest sampled console RSS within a James solve, bytes | 66,650,112 | 234,991,616 |
+| Three checkpoint writes, cycles 3–5, total bytes | 5,165,928 | 5,165,928 |
+| Tracer growth, cycles 3–5, bytes | 23,064 | 23,064 |
+| CSV growth, cycles 3–5, bytes | 3,374 | 3,374 |
+| Regrids, rollbacks and remote transfers | 0 | 0 |
+
+These are independent synthetic checks with different builds and seeds.
+Use the high-water values only for the corresponding executable and run.
+The 5 ms observer used Linux `VmRSS`. Only one reading fell inside each
+of the three post-warm-up solves. These samples cannot resolve a brief
+peak. The final process high water includes audit output and shutdown.
+No regrid or retry peak, scaling ratio, production rate or larger
+prediction follows from this control.
 
 ### Console admission floor
 
@@ -215,7 +270,7 @@ read solver output directories.
 
 Use separate disposable exports of the **same** revision. The overlay
 generator refuses an existing destination, a destination inside the checkout,
-or ambiguous source matches. Apply its five files solely to an isolated
+or ambiguous source matches. Apply its six files solely to an isolated
 scratch export. It changes the default DG screening template argument and
 the species scratch decision, retaining all 13 species and all ten modes.
 It adds conditional endpoint audits and per-interval telemetry. There are
@@ -262,7 +317,7 @@ from a synchronized archived state with matching profiles and histories.
 cfg=$PWD/benchmark/dwd_merger/smoke.ini
 seed=$work/step1
 OCTOII_CUDA=0 APEX_DISABLE=1 "$work/cpu_full_off/dwd_merger" \
-  --hpx:threads=1 --hpx:use-process-mask --hpx:bind=none \
+  --hpx:threads=1 --hpx:use-process-mask --hpx:bind=compact --hpx:print-bind \
   --run.configFile="$cfg" --dwd.directory="$seed" --dwd.steps=1
 cat > "$work/fixture.json" <<EOF
 {"source_revision":"$(git rev-parse HEAD)", "machine":"$machine",
@@ -339,10 +394,14 @@ On the current MrCharlie layout reserve socket 0 as a single team, with
 a shared global benchmark lock and exclusive locks on 0–11 and 24–35.
 The console process mask is 0–11 for the one-locality arm. Use 0–5 on
 the console and 6–11 on the second locality in the paired arm. Keep
-siblings unused. Do not reserve socket 1 for the timing. Before dispatch
-replace the recipe's `--hpx:bind=none` with `--hpx:bind=balanced` and
-add `--hpx:print-bind` alongside `--hpx:use-process-mask` as described in
-the [HPX launch manual](https://docs.hpx.dev/branches/master/html/manual/launching_and_configuring_hpx_applications.html).
+siblings unused. Do not reserve socket 1 for the timing. The generated recipes use
+`--hpx:bind=compact`, `--hpx:print-bind` and `--hpx:use-process-mask`
+as described in the [HPX launch manual](https://docs.hpx.dev/latest/html/manual/launching_and_configuring_hpx_applications.html).
+Pass disjoint physical core masks to the processes before HPX starts.
+Compact placement depends on the process mask to exclude SMT siblings.
+In a separate startup check on MrCharlie, the worker used logical PU 38,
+OS CPU 19, with a single successful affinity change to CPU 19. Avoid
+assuming that `--hpx:bind=none` preserves the inherited mask.
 Archive the actual arguments and per-locality binding output. Cross-check
 each live HPX worker's CPU affinity against its assigned physical CPU.
 Reject missing, duplicate, overlapping or off-mask workers. A recipe's
@@ -383,7 +442,8 @@ peaks and retain attribution and sampling cadence.
 ### Bind external observations and compare rounds
 
 Pass `--observer path.json` to `measure.py` for separately supervised runs.
-The following example is fabricated. The log digest must equal the SHA-256
+The following fabricated example illustrates the earlier log format
+without phase markers. The log digest must equal the SHA-256
 of the exact file supplied to the reducer. Keep the original process records
 and independently check their bindings, sample coverage and clock alignment.
 Use one row per locality in site order. For CUDA add `device` (a physical
@@ -408,13 +468,45 @@ to each row.
 
 Use the final process high water in bytes through exit for `rss_bytes`.
 Linux [getrusage](https://man7.org/linux/man-pages/man2/getrusage.2.html)
-reports a cumulative maximum in KiB. Only report `gravity_rss_bytes` and
-`regrid_rss_bytes` for sampled instantaneous console RSS aligned to those
-phases in the measured window. A sample maximum can miss brief peaks.
-Omit a phase without independent timing markers or samples. Do not assign
-the same cumulative high water to multiple phases. The internal overlay
-does not isolate gravity RSS. Timings and observers must refer to the same
-run, including the same instrument settings.
+reports a cumulative maximum in KiB. Do not assign a cumulative high water to
+individual phases. For historical logs without phase markers, report a
+phase peak only with independent timing alignment and sampling evidence.
+
+### Sample console memory during field solves and regrids
+
+[APEX with HPX](https://docs.hpx.dev/branches/master/html/manual/profiling_and_tracing.html)
+combines task timers and performance counters. For this small overlay, the
+synchronous console records Linux
+[`CLOCK_MONOTONIC`](https://man7.org/linux/man-pages/man2/clock_gettime.2.html)
+nanoseconds around each `gravity::Solver::solve(density)` and actual
+`field.regrid(next)`. The first covers the James solve, excluding density
+projection and force interpolation. A regrid can contain its own solve.
+These windows overlap and must not be added to the top-level phase times.
+A retry can add further solves. The console writes markers after stopping
+its interval timer. The clock reads and window bookkeeping are inside it.
+Keep the same observer and instrument settings for all compared arms.
+
+For new logs, omit the two phase peaks in the observer JSON. To measure
+them, supply `--observer observer.json --rss-samples console.csv`, with
+`samples_sha256` set to the exact CSV file digest in the JSON. A same-host
+supervisor should bracket each instantaneous RSS observation of the
+console PID with that clock in the same time namespace. Write the following
+header and one row per reading in time order. The example is synthetic.
+
+```csv
+pid,begin_ns,end_ns,rss_bytes
+101,145380000000,145380150000,810000000
+```
+
+Use the `Rss` field of `/proc/PID/smaps_rollup` in KiB converted to bytes
+for an accurate reading when its scan cost is acceptable.
+[Linux documents the accuracy limits](https://man7.org/linux/man-pages/man5/proc_pid_statm.5.html)
+of the cheaper `VmRSS` and `statm` estimates. Record the source and cadence.
+The reducer excludes warm-up and readings crossing a window boundary.
+It retains sample counts and maxima per call in `observer.events`. A
+phase maximum stays unknown if even one call has no qualifying sample.
+The observed maximum can still miss a brief peak. The end-of-process peak
+on every locality remains a separate requirement.
 
 The optional HPX records are per-site cumulative sent counters immediately
 after warm-up and after the last measured cycle. In the example the measured

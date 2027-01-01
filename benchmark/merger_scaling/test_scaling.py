@@ -10,7 +10,7 @@ import capacity
 import crossings
 from history import spread
 from instrument import overlay
-from measure import APEX, base_width, collect, observer, subcycle_work
+from measure import APEX, base_width, collect, digest, observer, subcycle_work
 from pilot import paired
 from parity import CELL, compare
 from plan import recipes
@@ -45,7 +45,7 @@ class Scaling(unittest.TestCase):
     def plans(self, audit):
         return list(recipes(self.spec, self.config, self.seed, self.root, self.root/"cases", audit))
 
-    def case(self, arm="cpu_full_off_1", audit=False, change=None):
+    def case(self, arm="cpu_full_off_1", audit=False, change=None, phases=False):
         m = next(x["manifest"] for x in self.plans(audit) if x["name"] == arm)
         m["executable_sha256"] = "b"*64
         gpu, distributed = int(m["backend"] == "cuda"), int(m["localities"] == 2)
@@ -61,7 +61,14 @@ class Scaling(unittest.TestCase):
                              f"gpu_poisson_cells={gpu*(1-site)} gpu_hydro_nodes={gpu} gpu_source_nodes={gpu}")
                 lines.append(f"merger_owner site={site} owner_s={2+site} rss=80 retries={int(i == 2)} "
                              f"fallbacks=0 cpu_points={1-gpu} device_points={gpu} compact_patches={compact}")
-            lines.append(f"merger_step cycle={i} levels=8 updates=8 fine_steps=1 advance_s={100 if i==1 else 5} "
+            markers = ""
+            if phases:
+                lines.append(f"merger_gravity cycle={i} pid=70 begin_ns={i}10 end_ns={i}40")
+                if i == 3:
+                    lines.append("merger_gravity cycle=3 pid=70 begin_ns=365 end_ns=380")
+                    lines.append("merger_regrid cycle=3 pid=70 begin_ns=350 end_ns=390")
+                markers = f"windows={3 if i == 3 else 1} "
+            lines.append(f"merger_step cycle={i} {markers}levels=8 updates=8 fine_steps=1 advance_s={100 if i==1 else 5} "
                          f"adapt_s=1 orbit_s=1 history_s=1 checkpoint_s=1 regrid={int(i==3)} rss=100 "
                          f"regrid_hwm={90 if i==3 else 0} checkpoint_bytes=4 transfer_bytes={distributed*20} "
                          f"transfer_packets={distributed*2} gravity_packets={distributed*2} "
@@ -80,7 +87,8 @@ class Scaling(unittest.TestCase):
         for screen in (True, False):
             for compact in (True, False):
                 files = overlay(screen, compact)
-                self.assertEqual(len(files), 5)
+                self.assertEqual(len(files), 6)
+                self.assertIn("merger_probe::gravity", files["src/gravity.cpp"])
                 self.assertTrue(all(len(s.splitlines()) <= 999 for s in files.values()))
                 self.assertIn("ScreenCold = "+str(screen).lower(), files["include/nuclear_dg.hpp"])
                 self.assertEqual("false && reactions" not in files["src/amr_hydro.cpp"], compact)
@@ -91,6 +99,9 @@ class Scaling(unittest.TestCase):
         self.assertEqual(len(plans), 10)
         for r in plans:
             self.assertIn("--dwd.steps=4", r["argv"])
+            self.assertIn("--hpx:use-process-mask", r["argv"])
+            self.assertIn("--hpx:print-bind", r["argv"])
+            self.assertEqual([a for a in r["argv"] if a.startswith("--hpx:bind=")], ["--hpx:bind=compact"])
             self.assertEqual(self.case(r["name"])["summary"]["accepted"], 3)
 
     def observe(self, report, change=None):
@@ -125,6 +136,41 @@ class Scaling(unittest.TestCase):
                     lambda d: d["hpx"]["sent"][1].update(bytes=[300, 250])]:
             with self.assertRaises(ValueError):
                 self.observe(report, bad)
+
+    def test_phase_samples(self):
+        report = self.case(phases=True)
+        path = self.root/"rss.csv"
+        data = self.root/"observations.json"
+        header = "pid,begin_ns,end_ns,rss_bytes\n"
+        # Ignore warm-up, and reads crossing the solve boundaries. A solve
+        # within the regrid can contribute to both sampled maxima.
+        rows = ("70,120,130,99\n70,205,215,98\n70,220,230,60\n70,312,340,65\n"
+                "70,351,355,80\n70,366,369,77\n70,410,430,75\n")
+
+        def reduce(raw):
+            path.write_text(header+raw)
+            pid = dict(site=0, host="h", pid=70, exit=0, through_exit=True, rss_bytes=100)
+            data.write_text(json.dumps(dict(processes=[pid], samples_sha256=digest(path),
+                                             period_ms=1, log_sha256=report["log_sha256"])))
+            return observer(report, data, path)
+
+        result = reduce(rows)
+        self.assertEqual(result["gravity_rss_bytes"], 77)
+        self.assertEqual(result["regrid_rss_bytes"], 80)
+        self.assertEqual([x["samples"] for x in result["events"]["gravity"]], [1]*4)
+        partial = reduce(rows.replace("70,366,369,77\n", ""))
+        self.assertIsNone(partial["gravity_rss_bytes"])
+        self.assertEqual(partial["regrid_rss_bytes"], 80)
+        path.write_text(header+rows)
+        with self.assertRaisesRegex(ValueError, "Wrong RSS sample"):
+            observer(report, data, path)
+        for bad in ["71,500,550,60", "70,400,500,50", "70,500,550,101"]:
+            with self.assertRaisesRegex(ValueError, "Invalid console RSS"):
+                reduce(rows+bad)
+        with self.assertRaisesRegex(ValueError, "Incomplete gravity"):
+            self.case(phases=True, change=("windows=3", "windows=2"))
+        with self.assertRaisesRegex(ValueError, "Need raw RSS"):
+            self.observe(report)
 
     def test_paired(self):
         left = self.case(audit=True)
