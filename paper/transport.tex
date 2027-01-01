@@ -72,7 +72,7 @@ Uniform meshes use a variable-coefficient multigrid solve.
 On adaptive grids each fine subface contributes the same integrated flux with opposite signs to its two cells.
 The symmetric system uses preconditioned conjugate gradients with local multigrid cycles on HPX owners.
 A separate backward Euler source step exchanges energy with static material at one temperature shared by all groups.
-The split treatment omits gas motion and radiation forces. A coupled implicit treatment of diffusion and material exchange is another choice \citep{castrogroup}.
+This stationary solver omits gas motion and radiation forces. Section~\ref{sec:gasdiffusion} describes the distinct gray coupling to moving gas. A coupled implicit treatment of diffusion and material exchange is another choice \citep{castrogroup}.
 
 \runin{Monte Carlo and ordinary diffusion (MCFLD)}
 The \sourceguide{MCFLD.md}{gray hybrid solver} selects implicit Monte Carlo (IMC) or ordinary diffusion according to optical depth. In transparent material it follows IMC packets with continuous absorption, physical scattering, and effective scattering.

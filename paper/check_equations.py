@@ -30,7 +30,7 @@ def inventory(name="octoII"):
 def index():
     audit = (HERE / "equation_audit.md").read_text()
     rows = re.findall(r"^\| \[(\d+)\]\((.+?)\) \| (.+)$", audit, re.M)
-    assert len(rows) == 183
+    assert len(rows) == 210
     assert [(int(n), link) for n, link, _ in rows] == list(enumerate(inventory(), 1))
     assert all(re.search(r"/blob/[a-f0-9]{40}/.+#L\d+-L\d+", text) for _, _, text in rows)
 
@@ -703,7 +703,111 @@ def reactive_controls():
     assert mass - 5 - F(1, 4) + 3*F(1, 4) == 0
 
 
+def surface_exchange():
+    # A single face changes total budgets only by equal and opposite fluxes.
+    for u in (F(-2), F(3)):
+        left, right = F(2), F(8)
+        press = (left + right)/6
+        flux = u*((left if u > 0 else right) + press)
+        assert flux == (F(-58, 3) if u < 0 else 11)
+        assert -(press-left/3) == (press-right/3) == -1
+        assert u*(left+left/3) == 4*left*u/3
+    # Work paid by radiation includes the quadratic term even from rest.
+    for v in (0, 2):
+        rho, kick = F(3), F(-1, 2)
+        assert (v+kick/(2*rho))*kick == rho*((v+kick/rho)**2-v*v)/2
+    for q in (F(0), F(1, 8), F(5)):
+        w, h1, star = q/(1+q), F(2), F(20)
+        heat = h1 + w*(h1**4-star)
+        e1 = star/(1+q) + w*h1**4
+        assert h1+e1 == heat+star
+
+    # A common angular velocity and traction, including reversed polarity.
+    for sign in (-1, 1):
+        zl, zr, ol, ore = 4, 7, F(1, 4), F(1, 2)
+        hl, hr = F(sign, 3), F(2*sign, 3)
+        omega = (zl*ol + zr*ore + sign*(hr-hl))/(zl+zr)
+        tau = sign*(sign*zl*(ol-omega)-hl)
+        assert tau == sign*(sign*zr*(omega-ore)-hr)
+        assert tau == F(-12, 11)
+        assert omega*tau == -omega*sign*(hl+sign*zl*(omega-ol))
+    # At fixed D and p/rho^2 the pressure contribution 2pW^2 is constant.
+    def momentum(v):
+        return (2/math.sqrt(1-v*v)+3+4)*v
+    v, eps = .6, 1.e-5
+    assert math.isclose((momentum(v+eps)-momentum(v-eps))/(2*eps),
+                        2*1.25**3+3+4, rel_tol=1.e-9)
+    # Orthogonal E along x, B along z. Only K_xz contributes.
+    ex, bz, kxz = F(2), F(-5), F(1, 4)
+    parallel = -2*kxz*ex*bz
+    assert bz*(parallel/bz) == F(5)
+    # Cooling, group photon count, and a charge crossing the right boundary.
+    g0, z = 40., .05
+    g1 = g0*(1+3*z)**(-1/3)
+    assert math.isclose((g0/g1)**3-1, 3*z)
+    energy, scales = (4, 9), (2, 3)
+    count = sum(F(e, c) for e, c in zip(energy, scales))
+    eff = sum(energy)/count
+    assert sum(energy)/eff == count == 5 and eff == F(13, 5)
+    before, escaped = F(-3, 4), -1
+    assert 0-before+escaped == -F(1, 4)
+    # A shell with dimensionless speed 108/847 forces an extra bin on the left.
+    for speed, expected in [(0, 107), (F(107, 847), 107), (F(108, 847), 109),
+                            (F(846, 847), 847)]:
+        width = next(d for d in range(107, 848, 2) if F(d, 847) >= speed)
+        assert width == expected
+    assert (math.ulp(847.)/4-847.)/847. == -1.
+
+
+
+def mapped_and_stellar():
+    # Sheared affine cell, area matrix G times A equals det(A) I.
+    a, g = ((2, 1), (0, 3)), ((3, -1), (0, 2))
+    for i in range(2):
+        for j in range(2):
+            assert sum(g[i][k] * a[k][j] for k in range(2)) == 6 * (i == j)
+    # Recover the quadratic with equal weights, preserve constants for unequal ones.
+    def blend(p, candidates, z0, weights):
+        base = 4 * len(candidates) * z0
+        dw = [w - z0 for w in weights]
+        return F(base * p + sum(d * q for d, q in zip(dw, candidates)), base + sum(dw))
+    assert blend(7, [2, 3], 2, [2, 2]) == blend(7, [7, 7], 4, [6, 2]) == 7
+    # Finite-volume work for two unequal cells.
+    mass, drop = F(5, 11), F(3, 4)
+    volumes = [1, F(1, 8)]
+    work = [mass * drop / (2 * v) for v in volumes]
+    assert sum(v * w for v, w in zip(volumes, work)) == mass * drop
+    # Weighted cold floor and volume-dependent center.
+    weights, tau, floor, vol = [1, 4, 1], [1, 6, 3], [3, 4, 3], [2, 1, 3]
+    def total(q):
+        return sum(w * x for w, x in zip(weights, q))
+    delta = [c - t for t, c in zip(tau, floor)]
+    plus, minus = [max(0, d) for d in delta], [max(0, -d) for d in delta]
+    fraction = F(total(plus), total(minus))
+    fixed = [t + p - fraction * m for t, p, m in zip(tau, plus, minus)]
+    assert all(t >= c for t, c in zip(fixed, floor)) and total(fixed) == total(tau)
+    center = [F(v * total(tau), total(vol)) for v in vol]
+    assert total([c + F(1, 3) * (t - c) for t, c in zip(fixed, center)]) == total(tau)
+    # Each column of the line filter preserves its own quadrature weight.
+    for i, w in enumerate(weights):
+        left, mid, right = [F(int(i == j)) for j in range(3)]
+        assert total([(left+mid)/2, (left+6*mid+right)/8, (mid+right)/2]) == w
+    # Simultaneous reaction leaves the heat rate invariant.
+    drive, load, fluid, field = 13, 2, 7, 5
+    accel = F(drive - load, fluid + field)
+    torque, omega = load + field * accel, F(2, 9)
+    assert drive - torque == fluid * accel
+    assert (8 - omega * torque) - omega * (5 - torque) == 8 - omega * 5
+    # The exterior transfer conserves each component with equal nodal weights.
+    for removed in (F(3, 4), F(-1, 5)):
+        assert sum(removed * d / 7 for d in (1, 2, 4)) == removed
+    # A fixed station can be replenished even while reactions consume fuel.
+    x0, xs, x1 = F(1, 2), F(3, 4), F(2, 3)
+    assert x0 - x1 - (xs - x1) == F(-1, 4)
+
 if __name__ == "__main__":
+    mapped_and_stellar()
+    surface_exchange()
     reactive_controls()
     check_sources_and_signals()
     magnetic_start()
@@ -728,4 +832,4 @@ if __name__ == "__main__":
     stellar_checks()
     coupled_checks()
     field_and_binary_checks()
-    print("183 indexed equations and selected independent algebra checks passed.")
+    print("210 indexed equations and selected independent algebra checks passed.")

@@ -399,7 +399,7 @@ The simultaneous changes prevent attributing this improvement to viscosity alone
 \input{compact_updates}
 \input{magnetospheres}
 \input{source_clocks}
-\input{solver_checks}\input{sources_and_signals}\input{reactive_controls}
+\input{solver_checks}\input{sources_and_signals}\input{reactive_controls}\input{surface_exchange}\input{mapped_and_stellar}
 \section{Discussion and Conclusions}
 The largest benefit of adaptive resolution in the relativistic tube was the reduction in work needed to reach a given error. At $G=0.005$ either flux required about half the uniform-grid time.
 The blast calculations illustrate a different tradeoff. In the rotating calculation the shock sharpened with refinement, but matching the stationary peak location still left a 1.49\% amplitude deficit at $h_{\min}=1/256$.
@@ -423,6 +423,7 @@ For the relativistic stars, preserving an equilibrium eliminated the unforced dr
 
 The binary and magnetosphere tests illustrate why global accounting must accompany local convergence measures.
 Every radial mapping in Table~\ref{tab:hemapping} conserved the helium mass, yet displacing a coarse grid by half a cell changed the resolved helium layer substantially.
+The separate wind test in Section~\ref{sec:livegap} shows a clear voltage response but no resolved torque change.
 In the oblique rotator, the surface field tracked the prescribed phase accurately while repeated projections removed measurable energy from the exterior.
 
 These distinctions also delimit the original application tests.
@@ -436,7 +437,7 @@ The \href{https://github.com/dmarce1/octoII/tree/main/paper}{public manuscript a
 The \href{https://github.com/dmarce1/octoII/blob/main/paper/octoII-source.zip}{source package} also includes the input records for independent reductions.
 The \href{https://github.com/dmarce1/octoII/blob/main/paper/methods.csv}{methods index} links each implementation to its description and the corresponding revision of the code or documentation.
 
-Table~\ref{tab:scope} and Sections~\ref{sec:across}--\ref{sec:adaptiveorbit} describe the implementation through \href{https://github.com/dmarce1/octoII/tree/f7cbeb04e1e16f70655850902ba13c27ab430994}{\texttt{f7cbeb04}}. Section~\ref{sec:inventory} records the intermediate state at \texttt{51f470a6}. The first six subsections of Section~\ref{sec:adaptive} cover the solver through
+Table~\ref{tab:scope} and Sections~\ref{sec:across}--\ref{sec:stationburn} describe the implementation through \href{https://github.com/dmarce1/octoII/tree/0807ee59748778cf7932cdf64a2ba0e20f8fc8fb}{\texttt{0807ee59}}. Section~\ref{sec:inventory} records the intermediate state at \texttt{51f470a6}. The first six subsections of Section~\ref{sec:adaptive} cover the solver through
 \href{https://github.com/dmarce1/octoII/tree/15415489f61067a7bbdd18a6757ad9a474618b92}{\texttt{15415489f61067a7bbdd18a6757ad9a474618b92}}.
 The distributed and compact-object extensions in Section~\ref{sec:extensions} use
 \href{https://github.com/dmarce1/octoII/tree/4bce3ccb259fa1e42477912c417e7ac4f96ce33f}{\texttt{4bce3ccb259fa1e42477912c417e7ac4f96ce33f}}.

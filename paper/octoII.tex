@@ -5,7 +5,7 @@
 \usepackage{booktabs,ragged2e,placeins}
 \usepackage{xurl}
 \hypersetup{pdftitle={OctoII: High-Order Adaptive Multiphysics Methods for Computational Astrophysics},
- pdfsubject={Numerical methods and solver inventory at f7cbeb04},
+ pdfsubject={Numerical methods and solver inventory at 0807ee59},
  pdfauthor={First Author and Second Author}}
 \shorttitle{Adaptive Multiphysics with OctoII}
 \shortauthors{Author \& Author}
@@ -30,7 +30,7 @@
 \setlength{\tabcolsep}{4pt}
 \setlength{\emergencystretch}{1.5em}
 
-\begin{document}
+\begin{document}\ifdefined\OctoPrint\hypersetup{allcolors=black}\fi
 \title{OctoII: High-Order Adaptive Multiphysics Methods for Computational Astrophysics}
 % The reserved .invalid addresses are non-deliverable and are not printed.
 \author{First Author}
@@ -65,7 +65,7 @@ Both methods can advance in time using Runge--Kutta (RK) stages or a predictor b
 We use adaptive mesh refinement (AMR) to concentrate the work near moving structures. We examine which conservation laws and bounds survive the transfers between cells, refinement levels, and physical systems.
 
 \runin{Reading the comparisons}
-Table~\ref{tab:scope} lists the method families at \texttt{f7cbeb04}. Sections~\ref{sec:inventory}--\ref{sec:adaptiveorbit} describe recent changes.
+Table~\ref{tab:scope} lists the method families at \texttt{0807ee59}. Sections~\ref{sec:inventory}--\ref{sec:stationburn} describe recent changes.
 Sections~\ref{sec:modal}--\ref{sec:update} describe the methods at \releasecode{} and earlier experiments. The studies in Sections~\ref{sec:extensions} and \ref{sec:adaptive} identify their respective solver revisions.
 We give the revisions used for the measurements separately.
 We distinguish error in a spatial approximation from changes caused by a different physical closure, reference solution, or time step.
@@ -168,7 +168,7 @@ Version eight stores the synchronized gas and particle state. A restart preserve
 OpenAI's \href{https://openai.com/codex/}{Codex} assisted with drafting and editing this manuscript, identifying references, preparing analysis and plotting scripts, and checking the reproduced tables, figures, and typeset document.
 \end{acknowledgments}
 
-\software{OctoII (\href{https://github.com/dmarce1/octoII/tree/f7cbeb04e1e16f70655850902ba13c27ab430994}{method inventory at \texttt{f7cbeb04}}),
+\software{OctoII (\href{https://github.com/dmarce1/octoII/tree/0807ee59748778cf7932cdf64a2ba0e20f8fc8fb}{method inventory at \texttt{0807ee59}}),
 \href{https://hpx-docs.stellar-group.org/}{HPX},
 \href{https://www.fftw.org/}{FFTW},
 \href{https://www.hdfgroup.org/solutions/hdf5/}{HDF5},
