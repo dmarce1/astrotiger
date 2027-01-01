@@ -44,6 +44,8 @@ grmhd::Primitive primitive(double d, double tau, double momentum, double field) 
 
 Budget &Budget::operator+=(Budget const &b) {
     surface += b.surface;
+    reaction += b.reaction;
+    outgoing += b.outgoing;
     escaped += b.escaped;
     removed += b.removed;
     workError += b.workError;
@@ -281,17 +283,42 @@ double System::Boundary::advance(ffe::gr::Mesh const &mesh, std::span<ffe::Field
     double const angle = mesh.solidAngleStep();
     double work = 0;
     auto const grid = mesh.grid();
+    bool const dynamic = live && star.setup_.surfaceInertia;
+    double load = 0, inertia = 0;
     for (int j = 0; j < grid.polar; ++j) {
         auto const &g = mesh.point(0, j);
         int const ratio = star.setup_.polarRatio;
         auto const id = star.index(star.setup_.shells - 1, j / ratio);
         double const omega = star.trace_[id].omega;
         ffe::gr::Flux sum{};
+        double poloidal = 0;
         for (int k = 0; k < grid.azimuth; ++k) {
             auto const f = input[std::size_t(j) * grid.azimuth + k];
             auto const flux = ffe::gr::outward(g, f);
             sum.power += flux.power;
             sum.torque += flux.torque;
+            if (dynamic) {
+                // The conductor replaces the electric update on a radial
+                // half cell. After summing over a ring, skew longitude
+                // differences vanish. These are the remaining curl terms.
+                int const np = grid.azimuth;
+                int const across = k < np / 2 ? k + np / 2 : k - np / 2;
+                auto h = [&](int q, int p) {
+                    auto const &a = mesh.point(0, q);
+                    return a.c * a.alpha * input[std::size_t(q) * np + p].b.z;
+                };
+                double const hm = j == 0 ? h(j, across) : h(j - 1, k);
+                double const hp = j + 1 == grid.polar ? h(j, across) : h(j + 1, k);
+                auto const &g1 = mesh.point(1, j);
+                auto const &f1 = input[(std::size_t(grid.polar) + j) * np + k];
+                double const h0 = g.c * g.alpha * f.b.z;
+                double const h1 = g1.c * g1.alpha * f1.b.z;
+                double const e1 = g1.c * g1.alpha * f1.e.z;
+                auto const b = g.density(f.b);
+                load += b.x * (h0 - h1) + g.density(f.e).x * e1
+                    - b.y * mesh.polarScale() * (hp - hm);
+                poloidal += f.b.x * f.b.x + f.b.y * f.b.y;
+            }
             if constexpr (Track) {
                 result.workError += dt * weight * angle * std::abs(flux.power - omega * flux.torque);
             }
@@ -302,6 +329,34 @@ double System::Boundary::advance(ffe::gr::Mesh const &mesh, std::span<ffe::Field
             rate.angular -= angle * sum.torque;
             if (j % ratio == 0) {
                 rate.twist += star.cells_[id].radial * (omega - star.setup_.omega);
+            }
+            if (dynamic) {
+                inertia += g.volume() * g.c * g.c / g.alpha * poloidal;
+            }
+            if (dynamic && (j + 1) % ratio == 0) {
+                // Differentiate the gamma-two Valencia recovery, holding
+                // mass and the stellar poloidal field fixed. At fixed
+                // angular speed the reaction has dK = Omega dJ.
+                auto const &c = star.cells_[id];
+                auto const &t = star.trace_[id];
+                double const v = (omega + c.shift) * c.arm / c.alpha;
+                double const z = t.impedance / c.arm;
+                double const fluid = c.volume * z * z / c.alpha;
+                double const heat = rate.energy - omega * rate.angular - t.tension * rate.twist;
+                double const drive = rate.angular - (2 * v / (1 - v * v)) * (c.arm / c.alpha) * heat;
+                double const torque = 0.5 * angle * load;
+                double const field = 0.5 * angle * inertia;
+                double const acceleration = (drive - torque) / (fluid + field);
+                double const reaction = torque + field * acceleration;
+                rate.angular -= reaction;
+                rate.energy -= omega * reaction;
+                if constexpr (Track) {
+                    double const impulse = dt * weight * reaction;
+                    result.reaction += {omega * impulse, impulse};
+                    work += omega * impulse;
+                    result.surface.angular += impulse;
+                }
+                load = inertia = 0;
             }
         }
         if constexpr (Track) {
