@@ -72,6 +72,29 @@ TEST(ParticleP3m, DirectComplementMatchesAllPeriodicImages) {
     }
 }
 
+TEST(ParticleP3m, HostBinsPreservePairOrderAcrossHaloSources) {
+#if defined(OCTOII_CUDA) && defined(OCTOII_GRAVITY_FFTW)
+    astro_cuda::ScopedMode cpu(astro_cuda::Mode::cpu);
+#endif
+    // Ten particles straddle the two x bins. Every pair is in range,
+    // including coincident points. Only local targets receive a callback.
+    std::array<Vector, 10> force{};
+    std::vector<int> actual, expected;
+    auto const local = [](int i) { return i != 2 && i != 7; };
+    detail::addPairs(force.size(), 16, 1., 1., [&](std::size_t i) {
+        Vector const x{i % 2 ? .51 : .49, .25, .25};
+        return detail::PairPoint{x, double(i + 1), local(i) ? force[i].data() : nullptr};
+    }, [&](detail::PairPoint const &a, double) { actual.push_back(int(a.mass) - 1); });
+    for (int i = 0; i < int(force.size()); ++i)
+        for (int bin = 0; bin < 2; ++bin)
+            for (int j = i - 1; j >= 0; --j)
+                if (j % 2 == bin) {
+                    if (local(i)) expected.push_back(i);
+                    if (local(j)) expected.push_back(j);
+                }
+    EXPECT_EQ(actual, expected);
+}
+
 TEST(ParticleP3m, PeriodicCutoffIsIndependentOfPairOrder) {
     // The high coordinate is 1/16 from the seam. Adding a box to the
     // low coordinate would round all three trial gaps to exactly 5/16.
