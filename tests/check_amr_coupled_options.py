@@ -60,6 +60,7 @@ def check_rejections(driver, resident):
          LOCALITY_ERROR),
         (["--run.problem=noh_corner", "--amr.levels=1"], "noh_corner AMR requires --amr.subcycle=false"),
     ]
+    controls.append((BASE + ["--checkpoint.interval=1"], "radiation_hydro_3d does not support --checkpoint.interval"))
     if resident:
         controls += [(BASE + [DISTRIBUTED, flag], msg) for flag, msg in cases]
         for extra, message in [
@@ -86,7 +87,7 @@ def output(driver, args, resident, ini="", *, write=True):
             (directory / "case.ini").write_text(ini)
             args = [*args, "--run.configFile=case.ini"]
         flags = ["--output.enabled=true", "--checkpoint.interval=0"] if write else [
-            "--output.enabled=false", "--checkpoint.interval=1"]
+            "--output.enabled=false", "--checkpoint.interval=0"]
         text = invoke(driver, [*args, *flags], directory)
         summary = [line for line in text.splitlines() if line.startswith("steps=")]
         counters = [line for line in text.splitlines() if line.startswith(f"case={NAME} ")]
