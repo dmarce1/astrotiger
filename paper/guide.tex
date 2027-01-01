@@ -16,7 +16,7 @@ Mapped grids\newline\S\ref{sec:mapped}--\ref{sec:maptests} & Static charts, orie
 \rowgap
 Mesh and time\newline\S\ref{sec:amr}, \S\ref{sec:selective}, \S\ref{sec:patchclock}, \S\ref{sec:speciesreuse} & Patch and octree AMR, jump and shadow tags, SSPRK, IMEX RK and ADER & Refluxing, nodal flux moments, level or patch steps, rotating and expanding grids.\\
 \rowgap
-Magnetism\newline\S\ref{sec:idealmhd}, \S\ref{sec:amrmhd}, \S\ref{sec:patchclock}, \S\ref{sec:magwork} & Ideal MHD with HLLD or HLL, constrained transport (CT) or hyperbolic cleaning (GLM) & Periodic CPU grids support ideal MHD with gas self-gravity or resistive DG with CT and RK.\\
+Magnetism\newline\S\ref{sec:idealmhd}, \S\ref{sec:amrmhd}, \S\ref{sec:patchclock}, \S\ref{sec:magwork} & Ideal MHD with HLLD or HLL, constrained transport (CT) or hyperbolic cleaning (GLM) & Periodic CPU. Gas self-gravity with restart (\S\ref{sec:magrestart}) or resistive DG with CT and RK.\\
 \rowgap
 Material\newline\S\ref{sec:matter}, \S\ref{sec:cold} & Ideal gas, Helmholtz and BSk24 equations of state, Saha ionization and molecular equilibrium & BSk24 combines a cold neutron-star equation of state with thermal pressure.\\
 \rowgap
@@ -24,13 +24,13 @@ Chemistry\newline\S\ref{sec:chemistry}, \S\ref{sec:phase}, \S\ref{sec:birthdust}
 \rowgap
 Nuclear burning\newline\S\ref{sec:chemistry}, \S\ref{sec:thermalwd} & \code{aprox13}, \code{he-burn-19am}, \code{cno_he_burn_34am}, \code{ase-iron}, and \code{net90} & One-zone or in-flow burning, 3D self-gravity, screening and neutrino losses.\\
 \rowgap
-Type Ia supernovae\newline\S\ref{sec:binarytests}, \S\ref{sec:frontdistance}, \S\ref{sec:reactiveowners}--\ref{sec:linebins}, \S\ref{sec:spectraledges}, \S\ref{sec:stationburn} & Layered binaries, reactive DG, burn limits, shock masks, fronts, fuel and spin budgets & Tracers, box growth, 160-isotope replay, yields, gray light curves and extended cobalt line bins.\\
+Type Ia supernovae\newline\S\ref{sec:binarytests}, \S\ref{sec:frontdistance}, \S\ref{sec:reactiveowners}--\ref{sec:linebins}, \S\ref{sec:spectraledges}, \S\ref{sec:stationburn}, \S\ref{sec:hotinterval} & Layered binaries, reactive DG, burn limits, shock masks, fronts, fuel and spin budgets & Tracers, box growth, 160-isotope replay, yields, gray light curves and extended cobalt line bins.\\
 \rowgap
 Dust\newline\S\ref{sec:dust}, \S\ref{sec:phase}, \S\ref{sec:birthdust} & Pressureless grains, Epstein drag, gray and grouped $\M{1}$, heating and radiation pressure & Independent meshes, sublimation, condensation, nucleation and size redistribution.\\
 \midrule
 Radiation moments\newline\S\ref{sec:rad}, \S\ref{sec:morelight}, \S\ref{sec:grrad} & Gray and grouped $\M{0}$--$\M{4}$, gray and grouped $P_N$, reduced light speed & Relativistic transport includes grouped $\M{0}$ and $P_0$--$P_8$ with frequency shifts.\\
 \rowgap
-Diffusion\newline\S\ref{sec:morelight}, \S\ref{sec:adaptive_light}, \S\ref{sec:gasdiffusion} & Gray and multigroup flux-limited diffusion (FLD) & Implicit CPU and GPU on uniform or AMR grids. Moving gray gas with AMR and restart on CPU.\\
+Diffusion\newline\S\ref{sec:morelight}, \S\ref{sec:adaptive_light}, \S\ref{sec:gasdiffusion}, \S\ref{sec:bandgas} & Gray and multigroup flux-limited diffusion (FLD) with gas motion and restart on CPU & Implicit diffusion on uniform and AMR grids on CPU and GPU.\\
 \rowgap
 Photon packets\newline\S\ref{sec:morelight}, \S\ref{sec:fullconversion}, \S\ref{sec:sourceprecision} & Gray implicit Monte Carlo (IMC), ordinary diffusion or their hybrid (MCFLD) & GPU cut cells. Packet splitting or experimental CPU $P_1$ half currents.\\
 \rowgap
@@ -54,11 +54,11 @@ Star formation\newline\S\ref{sec:starbirth}, \S\ref{sec:starfeedback}, \S\ref{se
 \rowgap
 Spacetime\newline\S\ref{sec:relativity}, \S\ref{sec:balance} & Harmonic 1PM, two-potential and scalar--vector--tensor gravity, FO-CCZ4 & Weak fields, Schwarzschild and Kerr tests, single and binary punctures.\\
 \rowgap
-Relativistic matter\newline\S\ref{sec:valencia}, \S\ref{sec:grrad}, \S\ref{sec:gramr}, \S\ref{sec:relfaces}--\ref{sec:coldrepair}, \S\ref{sec:restexterior} & Valencia GRHD and GRMHD, adaptive ADER DG, relativistic radiation & TOV and rotating magnetic stars, FLRW, null rays. BSk24 encounters show constraint growth.\\
+Relativistic matter\newline\S\ref{sec:valencia}, \S\ref{sec:grrad}, \S\ref{sec:gramr}, \S\ref{sec:relfaces}--\ref{sec:coldrepair}, \S\ref{sec:restexterior} & Valencia GRHD and GRMHD, adaptive ADER DG (\S\ref{sec:geometryretry}), relativistic radiation & TOV and rotating magnetic stars, FLRW, null rays. BSk24 encounters show constraint growth.\\
 \rowgap
 Execution\newline\S\ref{sec:simd}, \S\ref{sec:execution}, \S\ref{sec:execution_update}, \S\ref{sec:reactiveowners} & SIMD, HPX patch and slab ownership, batched face work and CUDA kernels & Distributed restart, one locality per GPU, CPU affinity and experimental block floating point.\\
 \bottomrule
 \end{tabular*}
-\par\raggedright\tablecomments{Sections~\ref{sec:inventory}--\ref{sec:stationburn} cover updates through \texttt{0807ee59}. Sections~\ref{sec:fixedcases} and \ref{sec:compositetest} describe the distributed AMR tests.}
+\par\raggedright\tablecomments{Sections~\ref{sec:inventory}--\ref{sec:fieldcuts} cover updates through \texttt{1ee3000a}. Sections~\ref{sec:fixedcases} and \ref{sec:compositetest} describe the distributed AMR tests.}
 \end{table}
 \FloatBarrier

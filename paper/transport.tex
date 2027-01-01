@@ -72,7 +72,7 @@ Uniform meshes use a variable-coefficient multigrid solve.
 On adaptive grids each fine subface contributes the same integrated flux with opposite signs to its two cells.
 The symmetric system uses preconditioned conjugate gradients with local multigrid cycles on HPX owners.
 A separate backward Euler source step exchanges energy with static material at one temperature shared by all groups.
-This stationary solver omits gas motion and radiation forces. Section~\ref{sec:gasdiffusion} describes the distinct gray coupling to moving gas. A coupled implicit treatment of diffusion and material exchange is another choice \citep{castrogroup}.
+This stationary solver omits gas motion and radiation forces. Sections~\ref{sec:gasdiffusion} and \ref{sec:bandgas} describe the gray and multigroup couplings to moving gas. A coupled implicit treatment of diffusion and material exchange is another choice \citep{castrogroup}.
 
 \runin{Monte Carlo and ordinary diffusion (MCFLD)}
 The \sourceguide{MCFLD.md}{gray hybrid solver} selects implicit Monte Carlo (IMC) or ordinary diffusion according to optical depth. In transparent material it follows IMC packets with continuous absorption, physical scattering, and effective scattering.
@@ -115,7 +115,7 @@ Measured ground-state lifetimes set the annihilation scale. The model omits trip
 
 \runin{Directional transport}
 In the shared distribution each lepton shell carries number and angular moments through the chosen photon rank. Section~\ref{sec:pairflows} separates the two signs.
-The \sourceguide{include/lepton_dg.hpp}{streaming operator} supports a low-order conservative update, limited piecewise-linear reconstruction, and modal DG.
+The \sourceguide{include/lepton_dg.hpp}{streaming operator} supports a low-order conservative update, limited piecewise-linear reconstruction, and modal DG. On a periodic axis with two cells, the low-order update evaluates both face contributions from the same donor before adding either to their common neighbor.
 The higher-order step uses SSPRK3 and checks angular closure at Lobatto nodes. A common factor contracts nonconstant modes toward a realizable mean.
 The collision model includes kinetic Compton cooling and pitch-angle relaxation.
 Shell interpolation accounts for residual energy and momentum in the material update. A broad shell still uses a representative energy for reaction rates.

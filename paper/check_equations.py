@@ -30,7 +30,7 @@ def inventory(name="octoII"):
 def index():
     audit = (HERE / "equation_audit.md").read_text()
     rows = re.findall(r"^\| \[(\d+)\]\((.+?)\) \| (.+)$", audit, re.M)
-    assert len(rows) == 210
+    assert len(rows) == 214
     assert [(int(n), link) for n, link, _ in rows] == list(enumerate(inventory(), 1))
     assert all(re.search(r"/blob/[a-f0-9]{40}/.+#L\d+-L\d+", text) for _, _, text in rows)
 
@@ -805,6 +805,60 @@ def mapped_and_stellar():
     x0, xs, x1 = F(1, 2), F(3, 4), F(2, 3)
     assert x0 - x1 - (xs - x1) == F(-1, 4)
 
+
+def grouped_and_tracer_checks():
+    # Band gradients can oppose one another. A common midpoint includes
+    # the cross terms in the kinetic energy, even for a kick from rest.
+    left, right = (F(11), F(4)), (F(5), F(13))
+    dt_area = F(1, 5)
+    for u, v in [(F(0), F(0)), (F(-1, 4), F(3, 4)), (F(-1, 4), F(-1, 3))]:
+        speed = (u + v) / 2
+        flux = [speed * ((l if speed >= 0 else r) + (l+r)/6)
+                for l, r in zip(left, right)]
+        budget = F(0)
+        for vel, volume, rho, sign in [(u, 2, 3, -1), (v, 5, 2, 1)]:
+            kicks = [dt_area * (l-r) / (6*volume) for l, r in zip(left, right)]
+            end = vel + sum(kicks)/rho
+            work = [(vel+end)*k/2 for k in kicks]
+            kinetic = rho*(end**2-vel**2)/2
+            assert sum(work) == kinetic
+            assert kinetic != sum(vel*k + k*k/(2*rho) for k in kicks)
+            budget += volume*(kinetic + sum(sign*dt_area*f/volume-w for f, w in zip(flux, work)))
+        assert budget == 0
+
+    # Band edges 0, 2, 5, infinity. Test both directions including
+    # a large drift and exact zero outer flux.
+    initial = [F(2), F(3), F(7)]
+    for drift, rates in [(3, [1, F(5, 3), 0]), (-3, [0, F(2, 3), 1])]:
+        updated = initial.copy()
+        incoming = 0
+        for i in ([0, 1, 2] if drift > 0 else [2, 1, 0]):
+            q = abs(drift)*rates[i]
+            updated[i] = (initial[i]+incoming)/(1+q)
+            incoming = q*updated[i]
+        assert incoming == 0 and sum(updated) == sum(initial) and min(updated) > 0
+        assert (updated[0] < initial[0]) == (drift > 0)
+        assert (updated[2] > initial[2]) == (drift > 0)
+
+    # Prescribe a final thermal state and recover its initial gas budget.
+    depths, blackbody = [F(2), F(0), F(3)], [F(3), F(4), F(5)]
+    for before in [initial, blackbody]:
+        after = [(e+b*p)/(1+b) for e, b, p in zip(before, depths, blackbody)]
+        h0 = 8 + sum(b*(p-e)/(1+b) for e, b, p in zip(before, depths, blackbody))
+        assert h0 + sum(before) == 8 + sum(after)
+        assert after[1] == before[1]
+        if before == blackbody:
+            assert after == before and h0 == 8
+
+    for cutoff in (1.e8, 2.e8):
+        start = 1.e7 + math.ulp(cutoff)/2
+        end = math.nextafter(cutoff, math.inf)
+        assert (cutoff-start)/(end-start) == 1.
+        direct = (end-cutoff)/(end-start)
+        exact = float((F(end)-F(cutoff))/(F(end)-F(start)))
+        assert direct > 0 and abs(direct-exact) <= math.ulp(exact)
+
+
 if __name__ == "__main__":
     mapped_and_stellar()
     surface_exchange()
@@ -832,4 +886,5 @@ if __name__ == "__main__":
     stellar_checks()
     coupled_checks()
     field_and_binary_checks()
-    print("210 indexed equations and selected independent algebra checks passed.")
+    grouped_and_tracer_checks()
+    print("214 indexed equations and selected independent algebra checks passed.")

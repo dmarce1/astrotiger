@@ -132,7 +132,7 @@ This weak condition leaves pointwise continuity and the free surface approximate
 On $128^3$ cells an equal-mass pair using all stellar zones and fill parameters of 0.96 converged in 32 iterations. The density defect was $\pow{9.50}{-6}$ and the virial error was $\pow{3.07}{-4}$. The full-zone run at 0.95 reached its time limit.
 
 \runin{Following the components}
-In the \physicscode{include/binary_components.hpp}{synchronized binary calculation}, an upwind donor tracer starts at the plane through the inner Lagrange point and follows the accepted mass flux.
+In the \physicscode{include/binary_components.hpp}{synchronized binary calculation}, an upwind donor tracer starts at the plane through the inner Lagrange point and follows the accepted mass flux. The initial polytropic density iteration evaluates $x^{3/2}$ as $x\sqrt{x}$ after taking the positive part of the enthalpy, including in vector lanes outside the stars.
 A majority vote by origin seeds the two components. Four passes update their centers, inertial velocities and orbital rate.
 Each star retains an inner region of one quarter of its Roche radius. Elsewhere the more negative radial component of the effective acceleration selects the star. Gas with neither projection negative belongs to the exterior reservoir.
 The angular momentum on the grid includes orbital motion, both spins and this exterior gas. Only boundary losses count as escape.
