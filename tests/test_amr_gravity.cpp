@@ -238,6 +238,41 @@ KickIntegrals kickIntegrals(Mesh const &mesh, amr::PeriodicGravity<Mesh> const *
     return result;
 }
 
+TEST(AmrGravity, LiveAbelCorrectionConservesEachPatchWithoutCoolingOneHost) {
+    struct Patches {
+        enum { hasTracer = true };
+        bool expanding = true;
+        static bool reacting() { return true; }
+        auto const &scale() const { return *this; }
+        bool enabled() const { return expanding; }
+        size_t size() const { return 3; }
+        bool owns(size_t p) const { return p != 1; }
+        std::array<std::array<std::array<double, 2>, 1>, 4> gas{};
+        auto const &state(size_t p) const {
+            EXPECT_NE(p, 1u);
+            return gas;
+        }
+    } mesh;
+    mesh.gas[3][0] = {1., 3.};
+    // A negative host debit can exceed its entire thermal energy even
+    // when the net correction on its patch is positive. The remote row
+    // must not participate. A second leaf has an independent debit.
+    std::vector<std::vector<double>> work{{-3., 4.}, {}, {1., -1.5}};
+    auto const before = work;
+    mesh.expanding = false;
+    amr::gravity_work::shareCorrection(mesh, work);
+    EXPECT_EQ(work, before);
+    mesh.expanding = true;
+    amr::gravity_work::shareCorrection(mesh, work);
+    EXPECT_EQ(work[0], (std::vector<double>{.25, .75}));
+    EXPECT_TRUE(work[1].empty());
+    EXPECT_EQ(work[2], (std::vector<double>{-.125, -.375}));
+    // Equal and opposite work must not manufacture hot and cold cells.
+    work[0] = {-3., 3.};
+    amr::gravity_work::shareCorrection(mesh, work);
+    EXPECT_EQ(work[0], (std::vector<double>{0., 0.}));
+}
+
 TEST(AmrGravity, RedistributionProtectsColdCellsAndLeavesOtherFieldsAlone) {
     amr::Hydro3D mesh(4, 0);
     mesh.initialize([](auto) { return stationary(1.); });
