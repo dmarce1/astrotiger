@@ -424,6 +424,58 @@ TEST(DustThermal, BothEnergyAndRecoilUseFinalGrainProperties) {
     }
 }
 
+TEST(DustThermal, ReusedWorkspaceTracksTemperatureAndChangingOverlapSize) {
+    // Four bins and eight groups give 256 entries for eight fine dust
+    // cells under one light cell. Nine cells exercise the streaming path.
+    std::array<dust::MaterialTable, 4> tables;
+    for (auto &table : tables) {
+        for (double t : {0., 1.}) {
+            table.temperature.push_back(t * unit());
+            table.cv.push_back(1. / unit());
+            for (int g = 0; g < 8; ++g)
+                table.optics.push_back({0., 0., g == 0 ? t : .5});
+        }
+    }
+    double const u = unit();
+    dust::ThermalModel const model(std::array{sizes[0], sizes[1], sizes[0], sizes[1]},
+        std::array{u, 2 * u, 3 * u, 4 * u, 5 * u, 6 * u, 7 * u, infinity}, tables);
+    dust::ThermalSystem sys(model);
+    double const dt = .1 / model.c();
+    for (std::size_t cells : {1, 8, 9, 8, 1}) {
+        sys.clear();
+        sys.light.assign(8, Light({0., 0., 0., .125}));
+        for (std::size_t j = 0; j < cells; ++j) {
+            sys.overlaps.push_back({j, 0, 1., 1. / cells});
+            for (std::size_t k = 0; k < 4; ++k)
+                sys.dust.push_back({.25, {}, (j + k) % 2 ? .125 : 0.});
+        }
+        auto const initial = sys.dust;
+        sys.solve(dt);
+        // The first group turns on in initially cold grains. Recompute
+        // every exchange at the final temperature without the workspace.
+        std::array<double, 8> debit{};
+        for (std::size_t i = 0; i < sys.dust.size(); ++i) {
+            auto const &grain = sys.dust[i];
+            auto const k = i % model.bins();
+            double const t = model.temperature(grain, k);
+            ASSERT_GT(t, 0.);
+            double heat = 0.;
+            for (std::size_t g = 0; g < model.groups(); ++g) {
+                auto const band = radiation::planckBand(g ? model.upper(g - 1) / t : 0.,
+                    model.upper(g) / t);
+                double const black = model.aR() * std::pow(t, 4) * band.fraction;
+                double const q = dt * model.c() * grain.rho * model.absorption(k, g, t) *
+                    (sys.light[g][3] - black);
+                heat += q;
+                debit[g] += q / cells;
+            }
+            EXPECT_NEAR(grain.thermal - initial[i].thermal, heat, 2.e-13);
+        }
+        for (std::size_t g = 0; g < model.groups(); ++g)
+            EXPECT_NEAR(.125 - sys.light[g][3], debit[g], 2.e-13);
+    }
+}
+
 TEST(DustThermal, ThickVariableGrainsShareBlackbodyEquilibrium) {
     auto const model = varyingLaw();
     dust::ThermalSystem sys(model);
