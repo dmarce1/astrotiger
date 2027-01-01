@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <exception>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -138,15 +139,18 @@ CoupledStep readCoupledCheckpoint(Gas &gas, Light &light, std::string const &pat
     static_assert(noexcept(gas.cancelGasRead()) && noexcept(light.cancelLightRead()));
     if (gas.size() || light.size())
         throw std::logic_error("Active coupled AMR restart destination");
+    std::exception_ptr failure;
     try {
         auto const state = detail::coupledTransfer<false>(gas, light, path, {}, finalTime);
         detail::validateCoupledPhase(gas, light, state);
         return state;
     } catch (...) {
-        light.cancelLightRead();
-        gas.cancelGasRead();
-        throw;
+        failure = std::current_exception();
     }
+    // Owner cancellation can suspend and resume on a different HPX worker.
+    light.cancelLightRead();
+    gas.cancelGasRead();
+    std::rethrow_exception(failure);
 }
 
 }    // namespace amr

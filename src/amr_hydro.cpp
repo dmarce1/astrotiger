@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -364,7 +365,12 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
     }
     // For a monatomic gas the supercomoving Euler equations have no
     // expansion source. Split the drift integral into r equal parts per level.
-    double const cfl = patchTime ? 0. : I::cfl() / rate;
+    double cfl = patchTime ? 0. : I::cfl() / rate;
+    if constexpr (Grid::kReactive) {
+        // Keep coupled gravity and physical-clock intervals unchanged.
+        if (reactions && !scaled && !kick.apply && !kick.accepted && !kick.recordMass && kick.length == 1.)
+            cfl = Grid::reactionCfl(cfl);
+    }
     double dt = std::min(finalTime - time, cfl);
     std::vector<std::uint8_t> bins;
     if constexpr (kAder) {
@@ -427,6 +433,8 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
     bool replayCpu = false;
     while (time + dt > time) {
         double firstKick = 0;
+        std::exception_ptr failure;
+        bool retry = false, replay = false;
         try {
             if (split) {
                 // v_s = a v_pec. Gravity acts over integral dt/a, chemistry
@@ -481,14 +489,25 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
             // No intermediate RK increments or complete ADER predictors
             // were published. Reconstruct from the last synchronization
             // at the same dt before deciding whether a retry is required.
-            restore();
-            replayCpu = true;
-            continue;
+            replay = true;
 #endif
         } catch (typename Grid::InvalidMean const&) {
-            restore();
             if (reactions && ++reactionRetries > 24)
-                throw;
+                failure = std::current_exception();
+            else
+                retry = true;
+        } catch (...) {
+            failure = std::current_exception();
+        }
+        // Restoring can resume on another HPX worker. Leave the handler first.
+        if (failure || replay || retry) {
+            restore();
+            if (failure)
+                std::rethrow_exception(failure);
+            if (replay) {
+                replayCpu = true;
+                continue;
+            }
             drift *= 0.5;
             if (scaled) {
                 interval = scale_.advance(start, 0.5 * interval.supercomoving, cosmology::Clock::supercomoving);
@@ -499,9 +518,6 @@ double HydroImpl<I, D, Model>::advanceImpl(double time, double finalTime, TimeSt
                 dt = drift;
             }
             continue;
-        } catch (...) {
-            restore();
-            throw;
         }
         if (kick.accepted) {
             kick.accepted->interval = interval;

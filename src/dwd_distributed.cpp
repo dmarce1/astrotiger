@@ -230,6 +230,7 @@ Step advance(OrbitMesh &mesh, amr::PeriodicGravity<OrbitMesh> &field, Settings c
     Job job{s.width, s.levels, s.regrid, s.length, constant, time, until, s.fraction,
         getOptions().burn.maxEnergyFraction};
     dist::Result result;
+    std::exception_ptr failure;
     try {
         result = dist::distribute<dwdReactiveInterval_action, 3>(
             mesh.layout(), s.levels, true, coefficients, std::move(job),
@@ -246,10 +247,17 @@ Step advance(OrbitMesh &mesh, amr::PeriodicGravity<OrbitMesh> &field, Settings c
                 });
             }, Boundary{loss, limited});
     } catch (...) {
-        // A late owner failure may follow the new James solve. The gas
-        // remains at its previous epoch until all replies validate.
-        field.restoreIsolated();
-        throw;
+        failure = std::current_exception();
+    }
+    if (failure) {
+        // A late owner failure may follow the new James solve. Restore
+        // outside the handler since the solve can suspend on HPX.
+        try {
+            field.restoreIsolated();
+        } catch (...) {
+            std::fprintf(stderr, "Failed to restore the isolated DWD gravity field\n");
+        }
+        std::rethrow_exception(failure);
     }
     field.refitIsolated(limited);
     return {result, loss[0], loss[1], loss[2]};

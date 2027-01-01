@@ -4,10 +4,35 @@
 #include <array>
 #include <cstddef>
 #include <stdexcept>
+#include <vector>
 
+#include "amr_exchange.hpp"
 #include "dg/dg_nodal.hpp"
 
 namespace amr::relativistic {
+
+inline void markBoundary(std::vector<unsigned char> &flags, std::size_t size, std::size_t index) {
+    if (flags.empty()) flags.resize(size);
+    flags[index] = 1;
+}
+
+// Keep the pending face decision for one predictor. Refined cells inherit
+// their parent flag. A restriction covers a whole family in one even block.
+template <int D>
+void transferBoundaryFlag(std::vector<unsigned char> &to, Region<D> const &box, PointD<D> const &i,
+    int delta, std::vector<unsigned char> const &from, Region<D> const &donor) {
+    if (from.empty()) return;
+    if (delta < 0) {
+        if (from[donor.flatten(parent(i))]) markBoundary(to, box.volume(), box.flatten(i));
+    } else {
+        for (int c = 0; c < (1 << D); ++c) {
+            if (from[donor.flatten(childPoint(i, c))]) {
+                markBoundary(to, box.volume(), box.flatten(i));
+                break;
+            }
+        }
+    }
+}
 
 template <int N>
 struct Transfer {

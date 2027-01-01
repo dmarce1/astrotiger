@@ -15,7 +15,42 @@
 
 namespace {
 
-void seedParticleMigration(char const *source, char const *destination) {
+// The rejection test keeps the mixed-level layout and both heavy particles.
+// A uniform cold gas at rest has a positive pressure but too little thermal
+// energy to pay for gravitational work on the first step.
+void coldGas(H5::H5File &file) {
+    auto const &type = H5::PredType::NATIVE_DOUBLE;
+    double gamma;
+    auto const attr = file.openAttribute("gamma");
+    if (attr.getSpace().getSimpleExtentType() != H5S_SCALAR)
+        throw std::runtime_error("Expected scalar gas gamma");
+    attr.read(type, &gamma);
+    if (!std::isfinite(gamma) || gamma <= 1.) throw std::runtime_error("Invalid gas gamma");
+    auto field = [&](char const *name, double mean) {
+        auto data = file.openDataSet(name);
+        auto space = data.getSpace();
+        hsize_t dims[2];
+        if (data.getDataType() != type || space.getSimpleExtentNdims() != 2 ||
+            space.getSimpleExtentDims(dims) != 2 || !dims[0] || !dims[1])
+            throw std::runtime_error("Expected a modal gas checkpoint");
+        std::vector<double> row(dims[1], mean);
+        hsize_t const slab[] = {1, dims[1]};
+        H5::DataSpace const memory(1, slab + 1);
+        for (hsize_t m = 0; m < dims[0]; ++m) {
+            if (m == 1) std::fill(row.begin(), row.end(), 0.);
+            hsize_t const offset[] = {m, 0};
+            space.selectHyperslab(H5S_SELECT_SET, slab, offset);
+            data.write(row.data(), type, memory, space);
+        }
+    };
+    for (auto name : {"s_x", "s_y", "s_z"}) field(name, 0.);
+    field("rho", 1.);
+    constexpr double energy = 0x1p-40;
+    field("eg", energy);
+    field("tau", std::pow(energy, 1. / gamma));
+}
+
+void seedParticleMigration(char const *source, char const *destination, bool cold) {
     // Never modify the original checkpoint or overwrite another fixture.
     std::filesystem::copy_file(source, destination);
     H5::H5File file(destination, H5F_ACC_RDWR);
@@ -37,6 +72,7 @@ void seedParticleMigration(char const *source, char const *destination) {
         {0.5625, 0.5625, 0.01, 0., 0., -8500., saved[1][6]}};
     data.write(particles, type);
     data.close();
+    if (cold) coldGas(file);
     file.close();
 }
 
@@ -178,8 +214,9 @@ void report(H5::H5File const &a, H5::H5File const &b, bool fftRoundoff) {
 int main(int argc, char const *argv[]) {
     H5::Exception::dontPrint();
     try {
-        if (argc == 4 && std::string(argv[1]) == "--seed-particle-migration") {
-            seedParticleMigration(argv[2], argv[3]);
+        bool const cold = argc == 4 && std::string(argv[1]) == "--seed-cold-migration";
+        if (cold || (argc == 4 && std::string(argv[1]) == "--seed-particle-migration")) {
+            seedParticleMigration(argv[2], argv[3], cold);
             return 0;
         }
         if (argc == 4 && std::string(argv[1]) == "--seed-gas-coarsening") {
@@ -190,7 +227,8 @@ int main(int argc, char const *argv[]) {
         if (argc != 3 && !fftRoundoff) {
             std::cerr << "Usage: compare_patch_fields [--fft-roundoff] SERIAL.chk.h5 OTHER.chk.h5\n"
                          "       compare_patch_fields --seed-gas-coarsening INPUT.chk.h5 NEW.chk.h5\n"
-                         "       compare_patch_fields --seed-particle-migration INPUT.chk.h5 NEW.chk.h5\n";
+                         "       compare_patch_fields --seed-particle-migration INPUT.chk.h5 NEW.chk.h5\n"
+                         "       compare_patch_fields --seed-cold-migration INPUT.chk.h5 NEW.chk.h5\n";
             return 2;
         }
         report(H5::H5File(argv[argc - 2], H5F_ACC_RDONLY),

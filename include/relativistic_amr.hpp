@@ -499,6 +499,7 @@ private:
                 int const first = lookup.locate(previous, level, lo);
                 if (previous[first].level == level) {
                     dest.u.swap(old[first].u);
+                    dest.boundaryFlags = std::move(old[first].boundaryFlags);
                     dest.remapped = std::move(old[first].remapped);
                     continue;
                 }
@@ -518,6 +519,8 @@ private:
                     };
                     if constexpr (N > 1) {
                         remap(p, i, l - level, false, load);
+                        if constexpr (matter)
+                            transferBoundaryFlag(dest.boundaryFlags, box, i, l - level, block.boundaryFlags, donor);
                         if (equilibrium_) remap(p, i, l - level, true, load);
                     } else {
                         auto transferCell = [&](bool reference) {
@@ -692,10 +695,8 @@ private:
                     // Mark both owners from the same interface data without
                     // communicating an additional layer of neighbor flags.
                     for (Cell c : {l, r}) {
-                        if (!owns(c.patch)) continue;
                         auto &b = blocks_[c.patch];
-                        if (b.boundaryFlags.empty()) b.boundaryFlags.resize(b.u.size());
-                        b.boundaryFlags[c.index] = 1;
+                        if (owns(c.patch)) markBoundary(b.boundaryFlags, b.u.size(), c.index);
                     }
                 }
             }
