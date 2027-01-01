@@ -1,7 +1,6 @@
 // Quadrature control volumes with physical, integrated face vectors.
 #pragma once
 
-#include <algorithm>
 #include <array>
 #include <cstddef>
 
@@ -47,26 +46,27 @@ struct Subcells {
             if constexpr (I == D - 1) {
                 visit(s, w);
             } else {
-                std::array<double, 2 * N> edge;
-                int n = 1;
-                edge[0] = -1;
-                for (int j = 1; j < N; ++j) {
-                    if (peer || tile < 0) edge[n++] = cuts[j];
-                    if (owner && tile >= 0) {
-                        double const x = 2 * cuts[j] - ((tile >> I & 1) ? 1. : -1.);
-                        if (x > -1 && x < 1) edge[n++] = x;
-                    }
-                }
-                std::sort(edge.begin(), edge.begin() + n);
-                edge[n++] = 1;
-                for (int j = 1; j < n; ++j) {
-                    double const half = 0.5 * (edge[j] - edge[j - 1]);
-                    if (half == 0) continue;
+                // Both cut lists are ordered. Merge them as we integrate each interval.
+                double left = -1;
+                auto const interval = [&](double right) {
+                    double const half = 0.5 * (right - left);
+                    if (half == 0) return;
                     for (std::size_t k = 0; k < q.nodes.size(); ++k) {
-                        s[I] = edge[j - 1] + half * (1 + q.nodes[k]);
+                        s[I] = left + half * (1 + q.nodes[k]);
                         self.template operator()<I + 1>(self, w * half * q.weights[k]);
                     }
+                    left = right;
+                };
+                int fine = peer || tile < 0 ? 1 : N;
+                if (owner && tile >= 0) {
+                    for (int j = 1; j < N; ++j) {
+                        double const x = 2 * cuts[j] - ((tile >> I & 1) ? 1. : -1.);
+                        if (x <= -1 || x >= 1) continue;
+                        while (fine < N && cuts[fine] < x) interval(cuts[fine++]);
+                        interval(x);
+                    }
                 }
+                while (fine <= N) interval(cuts[fine++]);
             }
         };
         loop.template operator()<0>(loop, 1.);
