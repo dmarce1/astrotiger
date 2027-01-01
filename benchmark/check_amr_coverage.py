@@ -3010,6 +3010,13 @@ def main():
                     report = compare_volume_tube(args, Path(root), name, *params)
                 elif family == "mcfld":
                     report = compare_mc(args, Path(root), name, *params)
+                elif family == "fld_euler":
+                    suite = Path(__file__).resolve().parents[1] / "tests" / "check_fld_euler_cli.py"
+                    result = patches.run([sys.executable, "-B", suite, args.driver,
+                                          "--launcher", args.launcher], Path(root))
+                    report = json.loads(result)
+                    if report.get("localities") != 2 or not report.get("remote_updates"):
+                        raise ValueError("Missing distributed fld_euler evidence")
                 elif family == "fld":
                     report = compare_fld(args, Path(root), name, *params)
                 else:

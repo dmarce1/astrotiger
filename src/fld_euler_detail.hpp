@@ -15,6 +15,8 @@ namespace fld {
 namespace euler_detail {
 namespace dist = amr::distributed;
 
+void splitCube(Layout &layout, int width);
+
 // Finish the local phase before voting. Empty owners must vote too.
 inline void checked(auto const &work) {
     std::exception_ptr error;
