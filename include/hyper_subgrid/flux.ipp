@@ -337,9 +337,9 @@
             // Mass flux is the original momentum in each direction.
             // Reuse five rows of the ordinary flux buffer for all directions.
             State<Row> flux;
-            if constexpr (!patchFlux && interiorWidth > 0 && kDimensionCount > 1 &&
-                std::is_same_v<Motion, std::nullptr_t> &&
-                std::is_same_v<State<V>, EulerStateHLLC<V, kDimensionCount>>) {
+            constexpr bool stationaryEuler = std::is_same_v<Motion, std::nullptr_t> &&
+                std::is_same_v<State<V>, EulerStateHLLC<V, kDimensionCount>>;
+            if constexpr (!patchFlux && interiorWidth > 0 && kDimensionCount > 1 && stationaryEuler) {
                 auto& inverse = flux[0];
                 auto& pressure = flux[1];
                 auto& enthalpy = flux[2];
@@ -385,8 +385,8 @@
                     return;
                 }
             }
-            constexpr bool reuseSpecies = kSpecies && kHelmholtz && kDimensionCount == 3 &&
-                kModeCount == 3 && degree == Degree::total;
+            constexpr bool reuseSpecies = kSpecies && (kHelmholtz || stationaryEuler) &&
+                kDimensionCount == 3 && kModeCount == 3 && degree == Degree::total;
             // Reuse the nonlinear SRHD pressure solve across all directions.
             std::array<V, kSRHD ? kNodeVolume : 0> pressure;
             if constexpr (kSRHD) {
@@ -465,9 +465,9 @@
                     && !deviceSpecies_.active
 #endif
                 ) {
-                    // Helmholtz mass flux is the normal momentum. The gas
-                    // rows are dead, so use them for velocity, synthesis and
-                    // the derivative transform without a second nodal array.
+                    // Both paths use normal momentum as mass flux. After gas
+                    // projection, reuse its rows for velocity, one synthesis
+                    // per species and the three derivative transforms.
                     for (int d = 0; d < kDimensionCount; ++d)
                         for (int q = 0; q < kNodeVolume; ++q)
                             flux[d][q] = nodes[d][q] / nodes[kDimensionCount][q];
