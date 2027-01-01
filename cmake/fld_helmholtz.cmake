@@ -1,7 +1,7 @@
 # Include after the Helmholtz dependency and GTest have been configured.
 # This module provides only the stationary material step, independent of HPX.
 if(OCTOII_HELMHOLTZ)
-  cmake_path(GET CMAKE_CURRENT_LIST_DIR PARENT_PATH fld_helmholtz_root)
+  get_filename_component(fld_helmholtz_root "${CMAKE_CURRENT_LIST_DIR}" DIRECTORY)
   add_library(fld_helmholtz STATIC
     "${fld_helmholtz_root}/src/fld_helmholtz.cpp"
     "${fld_helmholtz_root}/src/opal.cpp"
