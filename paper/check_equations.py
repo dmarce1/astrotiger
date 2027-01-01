@@ -30,7 +30,7 @@ def inventory(name="octoII"):
 def index():
     audit = (HERE / "equation_audit.md").read_text()
     rows = re.findall(r"^\| \[(\d+)\]\((.+?)\) \| (.+)$", audit, re.M)
-    assert len(rows) == 216
+    assert len(rows) == 221
     assert [(int(n), link) for n, link, _ in rows] == list(enumerate(inventory(), 1))
     assert all(re.search(r"/blob/[a-f0-9]{40}/.+#L\d+-L\d+", text) for _, _, text in rows)
 
@@ -900,6 +900,41 @@ def binary_audit_checks():
             assert thermal == 10*boundary**3 + 8*helium
 
 
+def precision_checks():
+    # Spherical volume and the axisymmetric reference in the spherical limit.
+    moment = sum(F((-1)**j * math.comb(6, j), 2*j+3) for j in range(7))
+    assert 3*moment == F(1024, 15015)
+    # Outside a sphere, D=1. Set s=r*t and remove the dimensional factors.
+    potential = sum(F((-1)**j * math.comb(7, j), 2*j+1) for j in range(8))
+    assert 2*potential/7 == 4*moment  # |Phi| r = |g| r^2 = G M
+
+    # Three ordered uniform samples partition the tetrahedral weight.
+    a, b, c = F(1, 8), F(1, 2), F(7, 8)
+    weights = (a, b-a, c-b, 1-c)
+    assert sum(weights) == 1 and min(weights) >= 0
+    for r in (F(1, 5), 1-F(1, 2**60)):
+        left, right = F(2**60), F(25)
+        assert left + r*(right-left) == right + (1-r)*(left-right)
+    assert float(r) == 1 and float(1-r) > 0
+
+    # Both orderings of the thermal escape test. Strict equality stays bound.
+    binding = 2.**55
+    for k, u in ((binding, .5), (.5, binding), (binding, 0.), (8., binding-8.)):
+        assert k+u == binding
+        assert (u > binding-k or k > binding-u) == (F(k)+F(u) > F(binding))
+
+    # Check the stable nickel daughter against high-precision exponentials.
+    from decimal import Decimal, localcontext
+    with localcontext() as ctx:
+        ctx.prec = 80
+        for x in (Decimal("1e-16"), Decimal(".001"), Decimal(".01")):
+            y = x*Decimal("8.76")/Decimal("111.4")
+            exact = 1-(-x).exp()-x*((-y).exp()-(-x).exp())/(x-y)
+            series = x*y*sum((-1)**j * sum(x**(j-k)*y**k for k in range(j+1))
+                             / math.factorial(j+2) for j in range(6))
+            assert abs(series-exact) < Decimal("6e-17")*exact
+
+
 if __name__ == "__main__":
     mapped_and_stellar()
     surface_exchange()
@@ -929,4 +964,5 @@ if __name__ == "__main__":
     field_and_binary_checks()
     grouped_and_tracer_checks()
     binary_audit_checks()
-    print("216 indexed equations and selected independent algebra checks passed.")
+    precision_checks()
+    print("221 indexed equations and selected independent algebra checks passed.")

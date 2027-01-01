@@ -6,7 +6,7 @@ The pressure and enthalpy terms reduce to the optically thick limit of the hyper
 Diffusion retains its variable limiter.
 The method omits both a velocity correction to absorption and the angular dependence of the pressure in thin gas.
 It requires $|\vect v|\ll c$, optically thick gas and negligible frame corrections to the heat source.
-It leaves the stationary multigroup and GPU solvers unchanged.
+The stationary solver retains its separate transport path.
 
 After a gas interval $\Delta t$, including any gas subcycles, take $\vect v_i$ from the accepted cell means.
 For each subface $f$ of area $A_f$ and unit normal $\vect n_f$ pointing from cell $i$ to its neighbor $j$, the \exchangecode{src/fld_euler_mesh.cpp}{face update} uses
@@ -43,7 +43,7 @@ Adjacent owners exchange the three velocity components and $E$ while processing 
 On regridding, radiation uses constant injection and volume averaging with the gas donors.
 The \exchangecode{tests/test_fld_euler.cpp}{tests} include a pressure tube, heating and cooling, rejection and restart.
 In the restart check two HPX localities write through the console and one resumes the calculation.
-The checkpoint streams at most 512 cell rows at a time. The driver advances third-order modal gas with $\gamma=5/3$ on uniform, patch or octree meshes. Gas levels may subcycle. A composite radiation solve follows each accepted coarse interval. Density, gas energy and gray energy jumps across faces trigger refinement. Half the threshold retains existing refinement. A restart at a common endpoint restores all gas modes and the gray mean and retains the absolute regrid schedule across changes of owner count. The moving driver excludes gravity, reactions and CUDA. Section~\ref{sec:bandgas} extends it to multiple groups.
+The checkpoint streams at most 512 cell rows at a time. The driver advances third-order modal gas with $\gamma=5/3$ on uniform, patch or octree meshes. Gas levels may subcycle. A composite radiation solve follows each accepted coarse interval. Density, gas energy and gray energy jumps across faces trigger refinement. Half the threshold retains existing refinement. A restart at a common endpoint restores all gas modes and the gray mean and retains the absolute regrid schedule across changes of owner count. The moving driver excludes gravity and reactions. Sections~\ref{sec:bandgas} and \ref{sec:devicebands} describe multiple groups and CUDA execution.
 
 \subsection{Magnetic Traction on a Rotating Star}\label{sec:surfacestress}
 The \exchangecode{docs/stellar_magnetosphere.md}{stellar surface model} allows the torque exerted by a three-dimensional magnetosphere to change the rotation of each stellar ring.
