@@ -9,10 +9,46 @@
 #include "binary_components.hpp"
 #include "binary_rotation.hpp"
 #include "literature_gravity.hpp"
+#include "smooth_gravity.hpp"
 
 namespace {
 
 using namespace problems::self_gravity;
+
+TEST(LiteratureGravity, TaperedMassAndSphericalLimit) {
+    double const radius = .375, mass = 4 * pi * radius * radius * radius / 3;
+    EXPECT_DOUBLE_EQ(ferrersDensity({}, radius, radius), 15015. / 1024);
+    EXPECT_EQ(ferrersDensity({radius, 0, 0}, radius, radius), 0);
+    for (Vec const &x : std::array<Vec, 5>{{{}, {.125, .25, 0}, {0, 0, radius},
+             {.375, -.25, .5}, {.01, 0, -.125}}}) {
+        auto const ellipsoid = ferrers(x, radius, radius);
+        auto const sphere = smoothSphere(x, radius, mass);
+        EXPECT_NEAR(ellipsoid.phi, sphere.phi, 2e-13);
+        for (int d = 0; d < 3; ++d)
+            EXPECT_NEAR(ellipsoid.g[d], sphere.g[d], 2e-12);
+    }
+}
+
+TEST(LiteratureGravity, FerrersCenterAndExteriorAxis) {
+    double const a = .375, c = a * std::sqrt(1 - .9 * .9), f = a * .9;
+    double const k = 2 * pi * a * a * c * (15015. / 1024);
+    auto const center = ferrers({}, a, c);
+    EXPECT_EQ(center.g, Vec{});
+    EXPECT_NEAR(center.phi, -k * std::atan(f / c) / (7 * f), 1.e-14);
+
+    // At z=f>c, y=f/sqrt(c^2+u) is in [0,1]. Integrate (1-y^2)^n
+    // with and without the denominator (1+y^2) by recurrence.
+    long double i = std::numbers::pi_v<long double> / 4, j = 1;
+    for (int n = 1; n <= 6; ++n) {
+        i = 2 * i - j;
+        j *= 2.L * n / (2 * n + 1);
+    }
+    auto const axis = ferrers({0, 0, f}, a, c);
+    EXPECT_NEAR(axis.phi, -k * (2 * i - j) / (7 * f), 1.e-14);
+    EXPECT_EQ(axis.g[0], 0);
+    EXPECT_EQ(axis.g[1], 0);
+    EXPECT_NEAR(axis.g[2], -2 * k * (j - i) / (f * f), 5.e-14);
+}
 
 TEST(LiteratureGravity, SphericalLimitOfOblateField) {
     auto const center = spheroid({}, 1, 1);

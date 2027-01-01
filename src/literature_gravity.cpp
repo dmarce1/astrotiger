@@ -13,6 +13,7 @@
 #ifdef OCTOII_DISTRIBUTED_GRAVITY
 #include "amr_static_gravity.hpp"
 #endif
+#include "amr_static_sources.hpp"
 #include "gravity.hpp"
 #include "literature_gravity.hpp"
 #include "options.hpp"
@@ -90,36 +91,27 @@ namespace {
             all.print("");
         }
 
-        void binary(std::string_view suffix, Vec const& axis, bool single) {
-            double const r = mesh.h * mesh.n / 8, dv = mesh.h * mesh.h * mesh.h;
-            auto const relative = [&](Vec x, int s) {
-                for (int d = 0; d < 3; ++d)
-                    x[d] -= (s ? -2 : 1) * r * axis[d];
-                return x;
-            };
+        void binary(std::string_view suffix) {
+            double const length = mesh.h * mesh.n, r = length / 8, dv = mesh.h * mesh.h * mesh.h;
+            static_gravity::LiteratureSource const source(std::string(run.name) + std::string(suffix), length);
+            bool const single = source.single();
+            Vec const &axis = source.axis();
             std::vector<std::array<double, 2>> density(mesh.size());
             std::array<double, 2> sum{};
             mesh.each([&](std::size_t p, int i, int j, int k) {
-                Vec const x = mesh.point(i, j, k);
-                for (int s = 0; s < 2; ++s) {
-                    density[p][s] = fraction(relative(x, s), mesh.h, r, r);
+                density[p] = source.density(mesh.point(i, j, k), mesh.h);
+                for (int s = 0; s < 2; ++s)
                     sum[s] += dv * density[p][s];
-                }
             });
+            if (!(sum[0] > 0) || (!single && !(sum[1] > 0)))
+                throw std::invalid_argument("Unresolved binary component");
             auto rho = solver.scalarSource();
             for (std::size_t p = 0; p < density.size(); ++p) {
                 density[p][0] *= 2 / sum[0];
                 density[p][1] *= single ? 0 : 1 / sum[1];
                 rho[p] = density[p][0] + density[p][1];
             }
-            auto const exact = [&](Vec const& x) {
-                Field a = sphere(relative(x, 0), r, 2);
-                Field const b = sphere(relative(x, 1), r, single ? 0 : 1);
-                a.phi += b.phi;
-                for (int d = 0; d < 3; ++d)
-                    a.g[d] += b.g[d];
-                return a;
-            };
+            auto const exact = [&](Vec const& x) { return source.exact(x); };
             std::array<Vec, 2> force{};
             Vec torque{};
             compare(suffix, exact, [&](std::size_t p, Vec const& x, Field const& u, Field const&) {
@@ -148,6 +140,19 @@ namespace {
                     std::sqrt(norm2(force[1])) / expected);
             std::printf(" net_force=%.9g net_torque=%.9g\n", std::sqrt(norm2(sumForce)),
                 std::sqrt(norm2(torque)));
+        }
+
+        void ferrersProfile() {
+            static_gravity::LiteratureSource const source("maclaurin_spheroid_smooth", mesh.h * mesh.n);
+            auto rho = solver.scalarSource();
+            mesh.each([&](std::size_t p, int i, int j, int k) {
+                rho[p] = source.density(mesh.point(i, j, k), mesh.h)[0];
+            });
+            compare("_smooth", [&](Vec const &x) { return source.exact(x); },
+                [&](std::size_t, Vec const &x, Field const &, Field const &) {
+                    return run.output ? source.density(x, mesh.h)[0] : 0.;
+                });
+            std::puts("");
         }
 
         void maclaurin() {
@@ -211,7 +216,9 @@ void runLiteratureGravity(Run const& run) {
     if (opts.run.finalTime != 0 || (run.order != 2 && run.order != 4))
         throw std::invalid_argument("Static gravity requires order 2 or 4 and no final time");
     auto const& mode = opts.run.mode;
-    if (!mode.empty() && mode != "multipole" && mode != "james" &&
+    bool const smooth = mode == "smooth" &&
+        (run.name == "binary_potential" || run.name == "maclaurin_spheroid");
+    if (!mode.empty() && !smooth && mode != "multipole" && mode != "james" &&
         !(mode == "composite" && opts.amr.levels > 0))
         throw std::invalid_argument("Static gravity mode must be james or multipole");
     if (opts.amr.levels > 0) {
@@ -219,7 +226,7 @@ void runLiteratureGravity(Run const& run) {
         // Keep native case order and G = 1. Each comparison is an
         // independent isolated solve with its own physical source.
         auto const solve = [&](std::string const &label) {
-            static_gravity::runAdaptive(opts, label, run.width, 1.);
+            static_gravity::runAdaptive(opts, smooth ? label + "_smooth" : label, run.width, 1.);
         };
         if (run.name == "binary_potential") {
             solve("binary_potential_single");
@@ -247,11 +254,14 @@ void runLiteratureGravity(Run const& run) {
     config.order = run.order;
     Experiment test{run, {run.width, length / run.width}, {run.width, length, config}};
     if (run.name == "binary_potential") {
-        test.binary("_single", {1, 0, 0}, true);
-        test.binary("_oblique", {1. / 3, 2. / 3, 2. / 3}, false);
-        test.binary("", {1, 0, 0}, false);
+        test.binary(smooth ? "_single_smooth" : "_single");
+        test.binary(smooth ? "_oblique_smooth" : "_oblique");
+        test.binary(smooth ? "_smooth" : "");
     } else if (run.name == "maclaurin_spheroid") {
-        test.maclaurin();
+        if (smooth)
+            test.ferrersProfile();
+        else
+            test.maclaurin();
     } else {
         double const a = length / 8;
         test.block("_cube", {a, a, a}, 0);

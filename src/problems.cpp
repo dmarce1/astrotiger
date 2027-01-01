@@ -314,14 +314,16 @@ namespace {
         "james",
 #endif
     };
-    constexpr std::string_view isolatedModes[]{"multipole",
+    constexpr std::string_view profileModes[]{"multipole",
 #ifdef OCTOII_DISTRIBUTED_GRAVITY
         "composite",
 #endif
 #ifdef OCTOII_JAMES
         "james",
 #endif
+        "smooth",
     };
+    constexpr auto isolatedModes = Modes(profileModes).first(std::size(profileModes) - 1);
 
     constexpr Route staticRoute = detail::staticGravityEnabled ? Route::fixedBenchmark : Route::none;
     constexpr Capability staticGravity{"runGravity", gravityModes, staticRoute};
@@ -354,7 +356,8 @@ namespace {
             if (detail::gravityPatches(name))
                 return {"runLiteratureGravity", {}, Route::patches};
             if (detail::staticGravityCase(name))
-                return {"runLiteratureGravity", isolatedModes, staticRoute};
+                return {"runLiteratureGravity", detail::supportsSmoothGravity(name) ?
+                    Modes(profileModes) : isolatedModes, staticRoute};
             if (name == "synchronized_binary")
                 return {"runLiteratureGravity", detail::binary};
             return {"runLiteratureGravity", p.finalTime == 0 ? Modes(isolatedModes) : Modes{}};

@@ -8,6 +8,7 @@
 #include <string_view>
 
 #include "literature_gravity.hpp"
+#include "smooth_gravity.hpp"
 
 namespace problems::static_gravity {
 
@@ -17,7 +18,7 @@ class LiteratureSource {
     enum class Shape { binary, prism, spheroid };
 
     Shape shape_;
-    bool single_ = false;
+    bool single_ = false, smooth_ = false;
     double radius_;
     Vec axis_{1, 0, 0};
     Vec half_{};
@@ -34,14 +35,17 @@ class LiteratureSource {
 
 public:
     LiteratureSource(std::string_view label, double length) : radius_(length / 8) {
+        constexpr std::string_view suffix = "_smooth";
+        smooth_ = label.ends_with(suffix);
+        if (smooth_) label.remove_suffix(suffix.size());
         if (label == "binary_potential" || label == "binary_potential_oblique" ||
             label == "binary_potential_single") {
             shape_ = Shape::binary;
             single_ = label == "binary_potential_single";
             if (label == "binary_potential_oblique")
                 axis_ = {1. / 3, 2. / 3, 2. / 3};
-        } else if (label == "gravity_prism" || label == "gravity_prism_cube" ||
-            label == "gravity_prism_translated") {
+        } else if (!smooth_ && (label == "gravity_prism" || label == "gravity_prism_cube" ||
+            label == "gravity_prism_translated")) {
             shape_ = Shape::prism;
             half_ = {radius_, label == "gravity_prism_cube" ? radius_ : 2 * radius_, radius_};
             if (label == "gravity_prism_translated")
@@ -63,14 +67,19 @@ public:
         return single_;
     }
 
-    // The caller integrates fraction * h^3 over valid leaves on all owners
-    // and normalizes each sphere separately. Other shapes have unit density.
+    // Normalize sampled binary components separately over the physical leaves.
+    // As in the smooth gravity benchmark, sample tapered density at centers.
     std::array<double, 2> density(Vec const &x, double h) const {
-        if (shape_ == Shape::binary)
-            return {self_gravity::fraction(relative(x, 0), h, radius_, radius_),
-                single_ ? 0 : self_gravity::fraction(relative(x, 1), h, radius_, radius_)};
+        if (shape_ == Shape::binary) {
+            auto const weight = [&](Vec const &r) {
+                return smooth_ ? self_gravity::taper(self_gravity::norm2(r) / (radius_ * radius_)) :
+                                 self_gravity::fraction(r, h, radius_, radius_);
+            };
+            return {weight(relative(x, 0)), single_ ? 0 : weight(relative(x, 1))};
+        }
         if (shape_ == Shape::spheroid)
-            return {self_gravity::fraction(x, h, half_[0], half_[2]), 0};
+            return {smooth_ ? self_gravity::ferrersDensity(x, half_[0], half_[2]) :
+                              self_gravity::fraction(x, h, half_[0], half_[2]), 0};
         // All prism faces coincide with cell faces at both resolutions.
         bool const inside = std::abs(x[0] - offset_) < half_[0] && std::abs(x[1]) < half_[1] &&
             std::abs(x[2]) < half_[2];
@@ -79,14 +88,19 @@ public:
 
     Field exact(Vec x) const {
         if (shape_ == Shape::spheroid)
-            return self_gravity::spheroid(x, half_[0], half_[2]);
+            return smooth_ ? self_gravity::ferrers(x, half_[0], half_[2]) :
+                             self_gravity::spheroid(x, half_[0], half_[2]);
         if (shape_ == Shape::prism) {
             x[0] -= offset_;
             return self_gravity::prism(x, half_);
         }
-        Field a = self_gravity::sphere(relative(x, 0), radius_, 2);
+        auto const field = [&](Vec const &r, double mass) {
+            return smooth_ ? self_gravity::smoothSphere(r, radius_, mass) :
+                             self_gravity::sphere(r, radius_, mass);
+        };
+        Field a = field(relative(x, 0), 2);
         if (!single_) {
-            Field const b = self_gravity::sphere(relative(x, 1), radius_, 1);
+            Field const b = field(relative(x, 1), 1);
             a.phi += b.phi;
             for (int d = 0; d < 3; ++d)
                 a.g[d] += b.g[d];
