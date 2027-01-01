@@ -1,0 +1,7 @@
+if(BUILD_TESTING)
+  add_executable(coord_relativity ${CMAKE_CURRENT_LIST_DIR}/../tests/coord_relativity.cpp)
+  target_include_directories(coord_relativity PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../include)
+  target_compile_features(coord_relativity PRIVATE cxx_std_23)
+  target_compile_options(coord_relativity PRIVATE ${CXX_FLAGS} -fno-fast-math -ffp-contract=off)
+  add_test(NAME Coord.Relativity COMMAND coord_relativity)
+endif()

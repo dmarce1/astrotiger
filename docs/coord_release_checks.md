@@ -1,4 +1,26 @@
 # Evidence for the mapped grid release matrix
+
+## Magnetic flux and spacetime charts
+
+After adding `Coord.MHD` and `Coord.Relativity` to the root build,
+all 38 single-locality Release tests and 22 selected sanitized Debug
+tests passed on Sagan. The other two sanitized Debug regrid executables
+matched the previously tested binaries byte for byte. Their earlier
+results remain separate. Both new tests passed again in both builds after
+adding rejection checks for nonfinite shift, invalid lapse or volume,
+indefinite metric and singular or nonfinite area.
+
+* [Magnetic flux](coord_mhd.md) used 910 independent single-edge
+  circulations. Every one preserved the cell balance exactly. A refined
+  ball included 64 split sides. This tests the discrete curl on each fixed
+  forest. Fluid evolution and magnetic transfer between forests remain open.
+* [Relativity](coord_relativity.md) transformed all 58 spatial field
+  gradients and integrated proper and densitized measures separately.
+  In flat spacetime on an annular chart the connection was nonzero and
+  the largest absolute Riemann component was below 4.1e-10. A curved
+  lapse profile supplied an independent nonzero control. These are
+  local chart checks, without a dynamical spacetime update.
+
 ## Adaptive components on Sagan
 
 The joint CPU build at `3e64460c` passed **36 of 36** single-locality
