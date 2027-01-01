@@ -226,8 +226,7 @@ void View::finish(int cycle, bool checkpoint) {
     output_detail::PendingOutput pending(name + ".tmp");
     std::ofstream out;
     out.exceptions(std::ios::badbit | std::ios::failbit);
-    out.open(pending.path, std::ios::binary | std::ios::noreplace);
-    pending.owned = true;
+    pending.open(out, std::ios::binary);
     map_.write(out);
     out.close();
     pending.publish(name);

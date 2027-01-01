@@ -23,8 +23,7 @@ struct Output {
 
     explicit Output(std::string name) : path(std::move(name)), pending(path + ".tmp") {
         file.exceptions(std::ios::badbit | std::ios::failbit);
-        file.open(pending.path, std::ios::noreplace);
-        pending.owned = true;
+        pending.open(file);
         file << std::setprecision(std::numeric_limits<double>::max_digits10);
     }
 

@@ -606,6 +606,7 @@ void run(Options const& options) {
     std::string name = detail::normalize(options.run.problem);
 #ifdef OCTOII_DWD
     if (name == "dwd_merger") {
+        detail::checkInterval(name, options.checkpoint.interval);
         if (!options.run.mode.empty() || options.amr.distributed || options.amr.levels ||
             options.grid.omega.rotating() || options.grid.scale.enabled() ||
             options.hydro.integrator != "rk" || options.hydro.reconstruction != "modal" ||
@@ -743,9 +744,8 @@ void run(Options const& options) {
         if (residentCoupled && (options.amr.batchCycles || options.amr.partition != AmrPartition::level)) {
             throw std::invalid_argument("Coupled AMR requires amr.batchCycles=0 and amr.partition=level");
         }
-        if (residentCoupled && options.hydro.gamma != 5.0 / 3.0) {
-            throw std::invalid_argument("Coupled AMR requires an ideal gas with gamma=5/3");
-        }
+        if (options.hydro.gamma != 5.0 / 3.0)
+            throw std::invalid_argument("Coupled AMR requires --hydro.gamma=5/3");
     } else if (adaptive && cap.route == Route::diffusionDG) {
         detail::checkDiffusionDG(name, options);
     } else if (adaptive && radiation) {
@@ -780,10 +780,11 @@ void run(Options const& options) {
         if ((!options.run.mode.empty() && options.run.mode != "newtonian") ||
             (!planar && !volume) || options.grid.omega.rotating()) {
             throw std::invalid_argument(
-                "Helmholtz requires Newtonian sod, sedov, kelvin_helmholtz or gresho");
+                "Helmholtz requires Newtonian sod, sedov, sod_3d, sedov_3d, kelvin_helmholtz or gresho");
         }
 #endif
     }
+    if (name == "scf" || name == "gravity") detail::checkInterval(name, options.checkpoint.interval);
     if (name == "scf") {
         detail::checkMode(name, options.run.mode, detail::stellar);
         runScf(options);
@@ -935,8 +936,9 @@ void run(Options const& options) {
         }
         bool const snapshots = gravity || boundaryFV || periodicDG || movingFld ||
             (!fixedHydro && p.solve == runHydro) || (!fixedMHD && p.solve == runMHD);
-        if (!snapshots && !resident && p.solve != runMcfld && !request.restart.empty()) {
-            throw std::invalid_argument("Checkpoint restart is unavailable for " + name);
+        if ((!snapshots || fvMHD) && !resident && p.solve != runMcfld) {
+            detail::checkInterval(name, request.checkpointInterval);
+            if (!request.restart.empty()) throw std::invalid_argument("Checkpoint restart is unavailable for " + name);
         }
         if (!snapshots && !literatureHydro && !volumeRad && !star && !blackHole && request.outputEvery) {
             throw std::invalid_argument(

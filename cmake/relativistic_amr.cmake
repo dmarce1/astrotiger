@@ -1,5 +1,5 @@
 # One driver on every HPX locality. No application-level actions are needed.
-add_executable(relativistic_amr src/relativistic_amr.cpp)
+add_executable(relativistic_amr src/relativistic_amr.cpp src/util.cpp)
 target_link_libraries(relativistic_amr PRIVATE amr_parallel fo_ccz4)
 target_compile_options(relativistic_amr PRIVATE ${CXX_FLAGS} -fno-fast-math -ffp-contract=off)
 
@@ -29,10 +29,9 @@ if(BUILD_TESTING)
     --order=1 --end=0.15 --regrid=1 --hpx:threads=1 --hpx:use-process-mask --hpx:bind=none)
   set_tests_properties(RelativisticAMR.MovingWave PROPERTIES TIMEOUT 90 ENVIRONMENT "APEX_DISABLE=1"
     PASS_REGULAR_EXPRESSION "changes=[1-9]")
-  add_test(NAME RelativisticAMR.LargeBox COMMAND relativistic_amr --problem=grhd_tov
+  checked_output(RelativisticAMR.LargeBox 0 "rho_center=0[.]00[01]" relativistic_amr --problem=grhd_tov
     --order=1 --length=200 --levels=3 --end=0.01 --hpx:threads=1 --hpx:use-process-mask --hpx:bind=none)
-  set_tests_properties(RelativisticAMR.LargeBox PROPERTIES TIMEOUT 90 ENVIRONMENT "APEX_DISABLE=1"
-    PASS_REGULAR_EXPRESSION "rho_center=0[.]00[01]")
+  set_tests_properties(RelativisticAMR.LargeBox PROPERTIES TIMEOUT 90 ENVIRONMENT "APEX_DISABLE=1")
   add_test(NAME RelativisticAMR.DG COMMAND check_relativistic_amr --sites=1 --dg
     --hpx:threads=1 --hpx:use-process-mask --hpx:bind=none)
   set_tests_properties(RelativisticAMR.DG PROPERTIES TIMEOUT 360 ENVIRONMENT "APEX_DISABLE=1")

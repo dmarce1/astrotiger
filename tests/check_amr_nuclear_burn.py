@@ -13,7 +13,11 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools import physical_constants as pc
 
 
 WIDTH = 24
@@ -270,7 +274,7 @@ def exercise(runs, layout, mixed=False, apex=False):
     if not mixed:
         # Independent short-time triple-alpha energy scale from tests/test_nuclear.cpp.
         consumed = 1 - xn[nuclei.index(HELIUM)]
-        q = 7.275 * 9.6485332e17 / 12
+        q = 7.275 * pc.MOLAR_ENERGY_PER_MEV / 12
         require(consumed > 0 and xn[nuclei.index(CARBON)] > 0 and
                 float(state["temperature"]) > BASE_T and
                 math.isclose(float(state["delta_e"]) / consumed, q, rel_tol=.05),

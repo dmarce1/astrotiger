@@ -69,9 +69,9 @@ struct Sweep {
     double edge = 0;
     PlanckBand cached{1, 4};
 
-    __device__ PlanckBand integrate(double lower, double upper) {
-        if (lower == upper || upper < 1.e-110 || lower >= 800) return {};
-        if (upper - lower <= maxWidth) return narrow(lower, upper - lower);
+    __device__ PlanckBand integrate(double lower, double upper, double edgeWidth, double temperature) {
+        if (edgeWidth == 0 || upper < 1.e-110 || lower >= 800) return {};
+        if (upper - lower <= maxWidth) return narrow(lower, edgeWidth / temperature);
         auto const lo = lower == edge ? cached : tail(lower);
         edge = upper;
         cached = tail(upper);
@@ -127,7 +127,8 @@ __device__ bool exchange(double *cell, MaterialBand const *bands, std::size_t gr
             double const upper = band.upper / t;
             if (!(upper >= lower)) return false;
             if (band.absorption > 0) {
-                auto const integral = sweep.integrate(lower, upper);
+                double const width = band.upper - (g ? bands[g - 1].upper : 0.);
+                auto const integral = sweep.integrate(lower, upper, width, t);
                 double const k = lightTravel * band.absorption;
                 double const weight = k / (1 + k);
                 double const emission = weight * (blackbody * integral.fraction);
@@ -155,7 +156,8 @@ __device__ bool exchange(double *cell, MaterialBand const *bands, std::size_t gr
                 auto const band = bands[g];
                 double const upper = band.upper / t;
                 if (band.absorption > 0) {
-                    double const fraction = finalBands.integrate(lower, upper).fraction;
+                    double const width = band.upper - (g ? bands[g - 1].upper : 0.);
+                    double const fraction = finalBands.integrate(lower, upper, width, t).fraction;
                     double const k = lightTravel * band.absorption;
                     double const old = cell[g] / units.radUnit;
                     double const next = old / (1 + k) + k / (1 + k) * (blackbody * fraction);

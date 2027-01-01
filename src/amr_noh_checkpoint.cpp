@@ -315,8 +315,8 @@ void writeCheckpoint(LineMesh<Gas> const& mesh, History const& history, int orde
     output_detail::PendingOutput pending(path + ".tmp");
     std::optional<H5::H5File> file;
     console([&] {
-        file.emplace(pending.path, H5F_ACC_EXCL);
-        pending.owned = true;
+        file.emplace(pending.prepare(), H5F_ACC_EXCL);
+        pending.claim();
         History copy = history;
         metadata<true>(*file, mesh.problem, mesh.width, order, copy, mesh.layout, history.time);
     });

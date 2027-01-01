@@ -688,7 +688,9 @@ namespace {
         double rho, double t, double& z, helmholtz::Result& r, Equilibrium& eq) {
         double low = 0, high = h.zbar;
         z = high;
-        for (int i = 0; i < 64; ++i) {
+        // Newton can cycle between the two bracket endpoints. Preserve its
+        // usual path, then force contraction as in invertSaha.
+        for (int i = 0; i < 128; ++i) {
             if (!thermal(table, rho, t, h.abar, z, r)) {
                 return false;
             }
@@ -720,14 +722,16 @@ namespace {
             } else {
                 low = z;
             }
-            double const slope = (1 + dm * eta.d_zbar) * (z / negative) -
-                f.dEta * eta.d_zbar * z / f.value;
-            double const next = z * std::exp(std::log(f.value / negative) / slope);
-            if (next > low && next < high) {
-                z = next;
-            } else {
-                z = low > 0 ? std::sqrt(low) * std::sqrt(high) : 0.5 * high;
+            if (i < 64) {
+                double const slope = (1 + dm * eta.d_zbar) * (z / negative) -
+                    f.dEta * eta.d_zbar * z / f.value;
+                double const next = z * std::exp(std::log(f.value / negative) / slope);
+                if (next > low && next < high) {
+                    z = next;
+                    continue;
+                }
             }
+            z = low > 0 ? std::sqrt(low) * std::sqrt(high) : 0.5 * high;
         }
         return false;
     }

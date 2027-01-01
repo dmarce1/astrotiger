@@ -9,6 +9,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -43,6 +44,34 @@ void console(auto const &work) {
             throw std::runtime_error("FLD Euler checkpoint " + e.getDetailMsg());
         }
     });
+}
+
+// Older files did not record these choices. Check each present attribute
+// before allocating the mesh. A synchronized restart may change subcycling.
+template <bool Write>
+void settings(H5::H5File &file) {
+    auto const check = [&]<class T>(char const *name, T value) {
+        auto const &type = std::is_same_v<T, int> ? H5::PredType::NATIVE_INT : H5::PredType::NATIVE_DOUBLE;
+        if constexpr (Write) {
+            file.createAttribute(name, type, H5::DataSpace(H5S_SCALAR)).write(type, &value);
+        } else if (file.attrExists(name)) {
+            auto const attribute = file.openAttribute(name);
+            T actual;
+            if (attribute.getSpace().getSimpleExtentType() == H5S_SCALAR && attribute.getDataType() == type) {
+                attribute.read(type, &actual);
+                if (actual == value) return;
+            }
+            throw std::runtime_error("Incompatible fld_euler checkpoint " + std::string(name));
+        }
+    };
+    auto const &o = getOptions();
+    check("fu_shu_threshold", o.hydro.fuShuThreshold);
+    check("pressure_switch", o.hydro.dualEnergy.pressureSwitch);
+    check("update_switch", o.hydro.dualEnergy.updateSwitch);
+    check("amr_threshold", o.amr.threshold);
+    check("regrid_interval", o.amr.regridInterval);
+    check("layout_mode", int(o.amr.layout == "octree"));
+    check("block_size", o.amr.blockSize);
 }
 
 template <bool Write>
@@ -182,12 +211,13 @@ void Euler::save(std::string const &path) const {
         m.bands.empty() ? m.absorption : double(s.groups), m.scattering, m.molecularWeight, double(m.fixedMaterial),
         o.tolerance, double(o.maxCycles), o.maxDiffusionLength, c.c, c.aR, c.amu / c.kB};
     require(header.size() == headerSize && steps() < (1ULL << 53));
-    File file;
     output_detail::PendingOutput temp(path + ".part");
+    File file;
     Buffer layout;
     console([&] {
-        file.emplace(temp.path, H5F_ACC_EXCL);
-        temp.owned = true;
+        file.emplace(temp.prepare(), H5F_ACC_EXCL);
+        temp.claim();
+        settings<true>(*file);
         layout.reserve(gas().size() * 7);
         for (auto const &[level, box] : gas().layout()) {
             layout.push_back(level);
@@ -215,7 +245,10 @@ void Euler::save(std::string const &path) const {
 
 std::unique_ptr<Euler> Euler::restore(std::string const &path, bool cuda) {
     File file;
-    console([&] { file.emplace(path, H5F_ACC_RDONLY); });
+    console([&] {
+        file.emplace(path, H5F_ACC_RDONLY);
+        settings<false>(*file);
+    });
     Buffer h(headerSize);
     vectorData<false>(file, "fld_euler", h);
     auto const c = getCodeConstants();

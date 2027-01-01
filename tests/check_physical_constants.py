@@ -50,6 +50,8 @@ SPECS = (
     ("HELIUM4_RELATIVE_MASS", (0,), 1.e-7, r"helium.?4|\bhe4\b"),
     ("NEUTRON_RELATIVE_MASS", (0,), 1.e-5, r"neutron|\bm_?n\b"),
     ("ELECTRON_VOLT", (0, -7, 6), .01, r"erg|electron.?volt|\beV\b|mev"),
+    ("MOLAR_ENERGY_PER_MEV", (0,), .001, r"molar|mev"),
+    ("WAVENUMBER_TO_KELVIN", (0, -2), 1.e-5, r"wavenumber|hc"),
     ("THOMSON_CROSS_SECTION", (0, -4), .01, r"thomson|sigma"),
     ("RADIATION_CONSTANT", (0, -1), .006, r"radiation|\bar\b|\basol\b"),
     ("STEFAN_BOLTZMANN", (0, -3), .006, r"stefan|sigma|\bssol\b"),
@@ -76,6 +78,12 @@ MATCHERS = [
 ]
 
 
+# The eV form is also a common model parameter in tabulated Saha data
+# and calibrated Abel rates. Match an explicit energy or heating formula.
+HYDROGEN_EV = pc.HYDROGEN_IONIZATION / pc.ELECTRON_VOLT
+HEATING = re.compile(r"ionization|ionisation|\b(?:excess|heat)\b|\bthreshold\s*=\s*[\d.]", re.I)
+
+
 def duplicate(token, line):
     raw = token.rstrip("fFlL").replace("'", "").replace("_", "").lower().replace("d", "e")
     try:
@@ -92,16 +100,29 @@ def duplicate(token, line):
             context.search(line) or len(mantissa) >= 4 and abs(value / reference - 1) <= min(tolerance, .0001)
         ):
             return name
+    if abs(value / HYDROGEN_EV - 1) <= .0002 and (HEATING.search(line) or len(mantissa) >= 9):
+        return "HYDROGEN_IONIZATION"
     if len(mantissa) >= 6 and abs(value - pc.PI) < .00001:
         return "PI"
     return None
 
 
 def scan(path):
-    for index, line in enumerate((ROOT / path).read_text(errors="replace").splitlines(), 1):
-        if line.lstrip().startswith(("//", "/*", "* ", "# ", "!")):
+    source = (ROOT / path).read_text(errors="replace")
+    suffix = Path(path).suffix.lower()
+    if suffix in {".f", ".f90", ".dek"}:
+        comment = "!"
+    elif suffix in {".cmake", ".py", ".sh", ".yml", ".yaml"} or Path(path).name == "CMakeLists.txt":
+        comment = "#"
+    else:
+        comment = "//"
+        # Preserve line numbers and keep multiplication or negation at
+        # the start of an expression, including after a block comment.
+        source = re.sub(r"/\*.*?\*/", lambda m: " " + "\n" * m[0].count("\n"), source, flags=re.S)
+    for index, line in enumerate(source.splitlines(), 1):
+        if suffix in {".f", ".dek"} and line.startswith(("*", "c", "C")):
             continue
-        line = line.split("//", 1)[0]
+        line = line.split(comment, 1)[0]
         for match in NUMBER.finditer(line):
             token = match[0]
             if name := duplicate(token, line):

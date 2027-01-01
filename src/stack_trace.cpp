@@ -63,10 +63,30 @@ namespace {
         std::_Exit(128 + signal);
     }
 
+    static_assert(std::atomic<int>::is_always_lock_free);
+    std::atomic<int> original_signal{0};
+
+    void report_timeout(int) noexcept {
+        terminate_with_signal(original_signal.load(std::memory_order_relaxed));
+    }
+
     void report_signal(int signal) noexcept {
         if (reporting.test_and_set()) {
             terminate_with_signal(signal);
         }
+        // A blocked stderr or heap lock can stall the best-effort diagnostic.
+        // Only take over SIGALRM once we are committed to terminating.
+        original_signal.store(signal, std::memory_order_relaxed);
+        struct sigaction timeout{};
+        timeout.sa_handler = report_timeout;
+        sigemptyset(&timeout.sa_mask);
+        if (sigaction(SIGALRM, &timeout, nullptr) != 0)
+            terminate_with_signal(signal);
+        sigset_t unblocked;
+        sigemptyset(&unblocked);
+        sigaddset(&unblocked, SIGALRM);
+        sigprocmask(SIG_UNBLOCK, &unblocked, nullptr);
+        alarm(5);
         // Print the cached process identity even if stack unwinding/symbolization fails.
         // No HPX calls are made from the signal handler.
         write_diagnostic(process_header.data(), process_header_size);

@@ -70,14 +70,14 @@ namespace detail {
             std::size_t total, double finalTime)
           : path(name)
           , pending(writing ? path + ".tmp" : path)
-          , file(pending.path, writing ? H5F_ACC_EXCL : H5F_ACC_RDONLY)
+          , file(pending.prepare(writing), writing ? H5F_ACC_EXCL : H5F_ACC_RDONLY)
           , length(config.length)
           , state(snapshot)
           , size(total)
           , data(open(config, finalTime)) {}
 
         H5::DataSet open(Parameters const &config, double finalTime) {
-            pending.owned = writing;
+            pending.claim(writing);
             auto const attribute = [&]<typename T>(char const *name, T value) {
                 static_assert(std::is_same_v<T, double> || std::is_same_v<T, int>);
                 auto const &type = std::is_same_v<T, double> ? H5::PredType::NATIVE_DOUBLE :

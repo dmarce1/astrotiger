@@ -509,6 +509,20 @@ public:
     }
 
 private:
+    // Allow for sound-speed growth before transport. The first half source
+    // can add half the energy budget. For a general EOS this is an estimate,
+    // so halfSourceStep still checks the actual post-reaction CFL.
+    static double reactionCfl(double cfl) requires(kReactive) {
+        double fraction;
+        if constexpr (kAbel)
+            fraction = getOptions().abel.maxEnergyFraction;
+#ifdef OCTOII_REACTIVE_HYDRO
+        else
+            fraction = getOptions().burn.maxEnergyFraction;
+#endif
+        return cfl / std::sqrt(1. + 0.5 * fraction);
+    }
+
     // Stage zero rebuilds the state from the snapshot even on a retry.
     template <bool useLimiter>
     Type advanceHydroImpl(Type time, Type finalTime, Type *nextCfl) {
@@ -536,7 +550,6 @@ private:
             if constexpr (kModeCount == 4 && std::is_same_v<Integrator, Rk10Stage4<Type>>)
                 dt *= Type(0.45);
         }
-        dt = std::min(dt, finalTime - time);
         // RK recombines from nState_, so preserve just the fields replaced
         // by the first source. ADER predicts from np1State_ and leaves the
         // original gas snapshot intact. Neither transport keeps the old mixture.
@@ -550,12 +563,15 @@ private:
         if constexpr (kReactive) {
             sourceHeat_ = 0.;
             if (reacting()) {
+                if constexpr (!kSource)
+                    dt = reactionCfl(dt);
                 original.emplace();
                 for (size_t f = 0; f < original->thermal.size(); ++f)
                     original->thermal[f] = nState_[kDimensionCount + 1 + f];
                 original->mixture = species_;
             }
         }
+        dt = std::min(dt, finalTime - time);
         Type savedTime = time;
         if constexpr (kSource) {
             savedTime = domain.time;

@@ -104,8 +104,7 @@ ParticleCsv::ParticleCsv(std::string const &base, Snapshot step)
   , pending_(filename_ + ".tmp")
   , step_(step) {
     out_.exceptions(std::ios::badbit | std::ios::failbit);
-    out_.open(pending_.path, std::ios::noreplace);
-    pending_.owned = true;
+    pending_.open(out_);
     out_ << std::setprecision(17) << "id,time,a,mass,x,y,z,px,py,pz\n";
 }
 

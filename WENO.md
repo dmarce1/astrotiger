@@ -44,7 +44,11 @@ retain the requested total-degree or tensor basis, including mixed modes.
   The corrector integrates the numerical flux and sources against the
   constant test function. See [Dumbser et al.](https://arxiv.org/abs/1511.04728).
 * Gas and partial densities use the existing admissibility and conservative
-  species corrections. CT preserves the staggered representation of the
+  species corrections. In the uniform Newtonian RK reconstruction, a
+  density lower bound below the cell mean times the square root of machine
+  epsilon triggers the same fallback to the cell mean used on patches.
+  This prevents unresolved contacts from setting the next step through an
+  artificially large sound speed. CT preserves the staggered representation of the
   magnetic field. GLM uses the reconstructed magnetic field and the existing
   cleaning source.
 * On 2:1 patches, a coarse cell restricts neighboring child averages. A fine

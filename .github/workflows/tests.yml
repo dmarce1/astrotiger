@@ -16,6 +16,23 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  particle_header:
+    name: GCC 14 particle checkpoint header
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-14 libhdf5-dev
+          g++-14 -std=c++23 -Wall -Iinclude -I/usr/include/hdf5/serial -x c++ -fsyntax-only - <<'CPP'
+          #include "dark_matter_dataset.hpp"
+
+          auto const readParticles = &dark_matter::detail::particleDataset<false>;
+          auto const writeParticles = &dark_matter::detail::particleDataset<true>;
+          CPP
+
   cpu:
     name: CPU regression suite
     runs-on: ubuntu-26.04
@@ -82,6 +99,11 @@ jobs:
       - name: Build OctoII and all default tests
         run: /usr/bin/cmake --build /var/tmp/octoii-build
 
+      - name: Compare serial and two-locality checkpoints with two workers per locality
+        run: |
+          /usr/bin/python3 -B benchmark/check_hpx_patches.py /var/tmp/octoii-build/octoII \
+            --launcher "/usr/bin/python3 -B $PWD/tests/hpx_loopback.py" --distributed-threads 2 \
+            --case euler2_rk_sync --case euler3_rk_subcycle
       - name: Run the full CPU suite
         id: tests
         run: |

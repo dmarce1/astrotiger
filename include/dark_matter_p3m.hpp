@@ -93,10 +93,15 @@ inline Vector pairKick(Vector const &translation, Vector g) {
 // local endpoints are updated together. Bin sides are at least the cutoff
 // except on a four-cell mesh. In small boxes visit distinct periodic images,
 // not repeated minimum images, when the cutoff exceeds half a box length.
+template <typename Id = unsigned>
 inline void addPairs(std::size_t count, int n, double length, double constant,
     auto const &point, auto const &addPhi, gravity::Method method = gravity::Method::p3m) {
     using gravity::p3m::radius;
     if (count < 2) return;
+    if constexpr (sizeof(Id) < sizeof(std::size_t)) {
+        if (count > std::numeric_limits<Id>::max())
+            return addPairs<std::size_t>(count, n, length, constant, point, addPhi, method);
+    }
     int const bins = std::max(1, std::min(n / radius, int(std::cbrt(double(count)))));
     double const inverse = n / length;
     // G/h or G/h^2 can overflow before multiplication by a tiny mass.
@@ -166,15 +171,15 @@ inline void addPairs(std::size_t count, int n, double length, double constant,
             }
         }
     }
+    auto const bin = [&](Vector const &x) {
+        auto const cell = [&](double u) { return std::min(bins - 1, int(u * scale)); };
+        return index(cell(x[0]), cell(x[1]), cell(x[2]));
+    };
 #if defined(OCTOII_CUDA) && defined(OCTOII_GRAVITY_FFTW)
     if (device && method != gravity::Method::treepm) {
         // Stable counting sort during staging. Replaying the same bins
         // on download restores ID order without an inverse permutation.
         using astro_cuda::p3m::PairRow;
-        auto const bin = [&](Vector const &x) {
-            auto const cell = [&](double u) { return std::min(bins - 1, int(u * scale)); };
-            return index(cell(x[0]), cell(x[1]), cell(x[2]));
-        };
         std::vector<unsigned> starts(binCount + 1);
         for (std::size_t i = 0; i < count; ++i)
             ++starts[bin(point(i).position)];
@@ -201,7 +206,24 @@ inline void addPairs(std::size_t count, int n, double length, double constant,
         }
     }
 #endif
-    std::vector<std::size_t> head(binCount, count), next(count);
+    // Reserve one contiguous ID range per bin. Prepend each ID only after
+    // visiting its neighbors, so the newest previous ID is still seen first.
+    // This preserves both endpoint updates and the binding-energy sum in
+    // their original order, without copying particles or reordering forces.
+    struct Range { Id first, end; };
+    std::vector<Range> ranges(binCount);
+    if (binCount == 1) {
+        ranges[0].first = ranges[0].end = Id(count);
+    } else {
+        for (std::size_t i = 0; i < count; ++i)
+            ++ranges[bin(point(i).position)].end;
+        Id end = 0;
+        for (auto &range : ranges) {
+            end += range.end;
+            range.first = range.end = end;
+        }
+    }
+    auto ids = std::make_unique_for_overwrite<Id[]>(count);
     struct Neighbor { int bin; double origin, shift; };
     for (std::size_t i = 0; i < count; ++i) {
         auto const a = point(i);
@@ -229,8 +251,9 @@ inline void addPairs(std::size_t count, int n, double length, double constant,
                 for (int w = lo[2]; w <= hi[2]; ++w) {
                     auto const z = neighbor(2, w);
                     bool const shiftSource = u < 0 || v < 0 || w < 0;
-                    for (auto j = head[index(x.bin, y.bin, z.bin)]; j != count; j = next[j]) {
-                        auto const b = point(j);
+                    auto const range = ranges[index(x.bin, y.bin, z.bin)];
+                    for (auto j = range.first; j != range.end; ++j) {
+                        auto const b = point(ids[j]);
                         if (!a.force && !b.force) continue;
                         Vector source = b.position;
                         if (shiftSource) {
@@ -267,9 +290,8 @@ inline void addPairs(std::size_t count, int n, double length, double constant,
                 }
             }
         }
-        auto &first = head[index(cell[0], cell[1], cell[2])];
-        next[i] = first;
-        first = i;
+        auto &range = ranges[index(cell[0], cell[1], cell[2])];
+        ids[--range.first] = Id(i);
     }
 }
 

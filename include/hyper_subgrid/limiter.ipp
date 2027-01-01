@@ -530,10 +530,10 @@
                     auto const lower = lowerBounds<V>(modes);
                     V thermalRoom(kOne);
                     if constexpr (useMomentLimiter) {
-                        // Preserve the uniform finite-volume density safeguard.
-                        theta = reconstructed && !patchFlux
-                            ? findPositivityPreservingTheta(mean, lower)
-                            : hydroScale(mean, lower);
+                        // A WENO stencil across a curved contact can also give
+                        // a negative density control. Keeping it just above zero
+                        // would make the sound speed dominate the next CFL step.
+                        theta = hydroScale(mean, lower);
                     } else {
                         theta = findPositivityPreservingTheta(mean, lower);
                     }

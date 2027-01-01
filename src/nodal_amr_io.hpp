@@ -68,8 +68,8 @@ inline auto transfer(problems::Run const &run, std::string const &filename, chec
     Mesh const *source, Subcells policy) {
     output_detail::PendingOutput pending(writing ? filename + ".tmp" : filename);
     try {
-        H5::H5File file(pending.path, writing ? H5F_ACC_EXCL : H5F_ACC_RDONLY);
-        pending.owned = writing;
+        H5::H5File file(pending.prepare(writing), writing ? H5F_ACC_EXCL : H5F_ACC_RDONLY);
+        pending.claim(writing);
         auto const attribute = [&]<typename T>(char const *name, T value) {
             auto const &type = checkpoint::dataType<T>();
             if constexpr (writing) {

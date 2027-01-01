@@ -1,0 +1,11 @@
+# Check both the process result and the text, even when a banner matches first.
+set(command)
+math(EXPR last "${CMAKE_ARGC} - 1")
+foreach(i RANGE 5 ${last})
+  list(APPEND command "${CMAKE_ARGV${i}}")
+endforeach()
+execute_process(COMMAND ${command} RESULT_VARIABLE status OUTPUT_VARIABLE log ERROR_VARIABLE log)
+message("${log}")
+if(NOT "${status}" STREQUAL "${expected}" OR NOT log MATCHES "${pattern}")
+  message(FATAL_ERROR "Expected status ${expected} and /${pattern}/, got status ${status}")
+endif()

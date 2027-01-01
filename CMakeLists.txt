@@ -220,7 +220,6 @@ set(octoII_header
    include/stellar_composition.hpp
    include/constants.hpp
    include/container_arithmetic.hpp
-   include/definitions.hpp
    include/dg/dg_declarations.hpp
    include/dg/dg_layout.hpp
    include/dg/dg_m1.hpp
@@ -245,7 +244,6 @@ set(octoII_header
    include/hyper_subgrid/limiter.ipp
    include/hyper_subgrid/flux.ipp
    include/euler_moments.hpp
-   include/indent.hpp
    include/matrix.hpp
    include/matrix_core.hpp
    include/constrained_transport.hpp
@@ -281,7 +279,6 @@ set(octoII_header
    src/moment_exchange.hpp
    include/radiation_state.hpp
    include/random.hpp
-   include/real.hpp
    include/riemann_solver.hpp
    include/runge_kutta.hpp
    include/silo_output.hpp
@@ -291,7 +288,6 @@ set(octoII_header
    include/srhd_problems.hpp
    include/srhd_state.hpp
    include/sod_shock_tube.hpp
-   include/symbolic.hpp
    include/transverse_shocks.hpp
    include/util.hpp
 )
@@ -478,11 +474,13 @@ if(BUILD_TESTING)
     if(NOT OCTOII_HELMHOLTZ)
       list(APPEND amr_check_options --skip-helmholtz)
     endif()
-    add_test(NAME AmrDistributed.Checkpoints COMMAND ${Python3_EXECUTABLE}
-      ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_hpx_patches.py $<TARGET_FILE:octoII>
-      --compare $<TARGET_FILE:compare_patch_fields> --threads 1 --launcher "${OCTOII_AMR_LAUNCHER}"
-      ${amr_check_options})
-    set_tests_properties(AmrDistributed.Checkpoints PROPERTIES PROCESSORS 2 TIMEOUT 600)
+    foreach(shard RANGE 1 6)
+      add_test(NAME AmrDistributed.Checkpoints.${shard} COMMAND ${Python3_EXECUTABLE} -B
+        ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/check_hpx_patches.py $<TARGET_FILE:octoII>
+        --compare $<TARGET_FILE:compare_patch_fields> --threads 1 --launcher "${OCTOII_AMR_LAUNCHER}"
+        --shard ${shard} 6 ${amr_check_options})
+      set_tests_properties(AmrDistributed.Checkpoints.${shard} PROPERTIES PROCESSORS 2 TIMEOUT 600)
+    endforeach()
     add_test(NAME AmrDistributed.HydroOverlap COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/benchmark/bench_hydro_overlap.py $<TARGET_FILE:octoII>
       --comparator $<TARGET_FILE:compare_patch_fields> --threads 2 --launcher 2 "${OCTOII_AMR_LAUNCHER}"
@@ -797,8 +795,7 @@ endif()
 # ------------------------------------------------------------------------------
 # OCTOII EXECUTABLE
 # ------------------------------------------------------------------------------
-# Crash diagnostics use Boost.Stacktrace and libbacktrace independently of
-# the C++23 std::stacktrace support library used by real.hpp.
+# Crash diagnostics use Boost.Stacktrace with libbacktrace.
 add_library(octoII_stacktrace STATIC src/stack_trace.cpp include/stack_trace.hpp)
 target_include_directories(octoII_stacktrace PUBLIC "${PROJECT_SOURCE_DIR}/include")
 if(NOT MSVC)
@@ -854,6 +851,11 @@ if(OCTOII_JAMES AND OCTOII_HELMHOLTZ AND OCTOII_NUCLEAR_NETWORK STREQUAL "aprox1
   target_link_libraries(dwd_merger PRIVATE dwd_driver)
 endif()
 include(cmake/amr_spacetime.cmake)
+# PASS_REGULAR_EXPRESSION alone ignores nonzero exit codes.
+function(checked_output name status pattern target)
+  add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} "-Dexpected=${status}" "-Dpattern=${pattern}"
+    -P ${PROJECT_SOURCE_DIR}/tests/check_exit_and_output.cmake $<TARGET_FILE:${target}> ${ARGN})
+endfunction()
 include(cmake/relativistic_amr.cmake)
 include(cmake/rotating_grmhd.cmake)
 include(cmake/amr_noh.cmake)
@@ -900,8 +902,15 @@ include(cmake/fld_euler.cmake)
 
 if(BUILD_TESTING)
   function(problem_test name)
-    add_test(NAME Problems.${name}
-      COMMAND octoII --hpx:threads=1 --hpx:use-process-mask --output.enabled=false ${ARGN})
+    set(defaults --hpx:threads=1 --hpx:use-process-mask --output.enabled=false)
+    cmake_parse_arguments(PARSE_ARGV 1 case "" "EXPECT;REJECT" "")
+    if(DEFINED case_EXPECT)
+      checked_output(Problems.${name} 0 "${case_EXPECT}" octoII ${defaults} ${case_UNPARSED_ARGUMENTS})
+    elseif(DEFINED case_REJECT)
+      checked_output(Problems.${name} 1 "${case_REJECT}" octoII ${defaults} ${case_UNPARSED_ARGUMENTS})
+    else()
+      add_test(NAME Problems.${name} COMMAND octoII ${defaults} ${ARGN})
+    endif()
     set_tests_properties(Problems.${name} PROPERTIES ENVIRONMENT "APEX_DISABLE=1")
   endfunction()
   problem_test(List --run.listProblems)
@@ -1146,8 +1155,7 @@ if(BUILD_TESTING)
   add_executable(ffe_tests tests/test_ffe.cpp)
   target_link_libraries(ffe_tests PRIVATE dg_transforms GTest::gtest_main)
   gtest_discover_tests(ffe_tests)
-  add_test(NAME FfePulsar.Wind COMMAND ffe_pulsar monopole 33 12 3 4 0.4 1 1 1)
-  set_tests_properties(FfePulsar.Wind PROPERTIES PASS_REGULAR_EXPRESSION "michel_outer")
+  checked_output(FfePulsar.Wind 0 "michel_outer" ffe_pulsar monopole 33 12 3 4 0.4 1 1 1)
   add_test(NAME FfePulsar.InvalidSpin COMMAND ffe_pulsar dipole 33 12 3 4 1 1 1 1)
   set_tests_properties(FfePulsar.InvalidSpin PROPERTIES WILL_FAIL TRUE)
 
@@ -1191,24 +1199,21 @@ if(BUILD_TESTING)
   endforeach()
   foreach(case crossing_beams emitting_sphere)
     foreach(rank 1 2 3)
-      problem_test(VolumeP2_${case}_m${rank} --run.problem=${case}_3d_m${rank}
+      problem_test(VolumeP2_${case}_m${rank} EXPECT "space=P2 time_scheme=SSPRK3 modes=10"
+    --run.problem=${case}_3d_m${rank}
         --grid.order=3 --grid.cellsPerAxis=4 --run.finalTime=.16)
-      set_tests_properties(Problems.VolumeP2_${case}_m${rank} PROPERTIES
-        PASS_REGULAR_EXPRESSION "space=P2 time_scheme=SSPRK3 modes=10")
     endforeach()
   endforeach()
   problem_test(VolumeRejectOddP2 --run.problem=crossing_beams_3d_m1 --grid.order=3 --grid.cellsPerAxis=5)
   problem_test(VolumeRejectOtherP2 --run.problem=point_source_3d_m2 --grid.order=3 --grid.cellsPerAxis=4)
   set_tests_properties(Problems.VolumeRejectOddP2 Problems.VolumeRejectOtherP2 PROPERTIES WILL_FAIL TRUE)
-  problem_test(VolumeCanonicalSuffix --run.problem=line_source_m3_3d --grid.cellsPerAxis=4
+  problem_test(VolumeCanonicalSuffix EXPECT "problem=line_source_3d_m3"
+    --run.problem=line_source_m3_3d --grid.cellsPerAxis=4
     --run.finalTime=.03)
-  problem_test(VolumeDefaultMoment --run.problem=point_source_3d --grid.cellsPerAxis=4
+  problem_test(VolumeDefaultMoment EXPECT "problem=point_source_3d_m1"
+    --run.problem=point_source_3d --grid.cellsPerAxis=4
     --run.finalTime=.03)
-  set_tests_properties(Problems.VolumeCanonicalSuffix PROPERTIES PASS_REGULAR_EXPRESSION
-    "problem=line_source_3d_m3")
-  set_tests_properties(Problems.VolumeDefaultMoment PROPERTIES PASS_REGULAR_EXPRESSION
-    "problem=point_source_3d_m1")
-  problem_test(VolumeRejectAMR --run.problem=crossing_beams_3d_m2 --amr.levels=1)
+  problem_test(VolumeRejectAMR REJECT "AMR and ADER require periodic" --run.problem=single_shadow_3d_m4 --amr.levels=1)
   problem_test(VolumeRejectGrid --run.problem=current_sheet_3d --grid.cellsPerAxis=7)
   problem_test(VolumeRejectNohTime --run.problem=noh_3d --run.finalTime=1.6)
   problem_test(Volume_noh_wall --run.problem=noh_wall_3d --grid.cellsPerAxis=8)
@@ -1216,7 +1221,7 @@ if(BUILD_TESTING)
   set_tests_properties(Problems.Volume_noh_wall Problems.Literature_noh_wall PROPERTIES
     PASS_REGULAR_EXPRESSION "rho_l1=.* shock_exact=0[.]2000007.* e_wall=")
   problem_test(LiteratureRejectNohWallTime --run.problem=noh_wall --run.finalTime=3)
-  set_tests_properties(Problems.VolumeRejectAMR Problems.VolumeRejectGrid
+  set_tests_properties(Problems.VolumeRejectGrid
     Problems.VolumeRejectNohTime Problems.LiteratureRejectNohWallTime PROPERTIES WILL_FAIL TRUE)
   set_tests_properties(Problems.List PROPERTIES PASS_REGULAR_EXPRESSION "gaussian_pulse")
   problem_test(Help --help)
@@ -1261,8 +1266,19 @@ if(BUILD_TESTING)
     problem_test(HelmholtzDisabled --hydro.eos=helmholtz --run.finalTime=1e-4)
     set_tests_properties(Problems.HelmholtzDisabled PROPERTIES WILL_FAIL TRUE)
   endif()
-  problem_test(Default --run.finalTime=0.001)
-  set_tests_properties(Problems.Default PROPERTIES PASS_REGULAR_EXPRESSION "problem=sod")
+  problem_test(SodGamma --run.problem=sod --hydro.gamma=1.6666666666666667 --run.finalTime=1e-6)
+  problem_test(SodRejectGamma REJECT "hydro[.]gamma" --run.problem=sod --hydro.gamma=1.4)
+  problem_test(ImplosionRejectGamma REJECT "hydro[.]gamma" --run.problem=implosion --hydro.gamma=1.5)
+  problem_test(CoupledRejectGamma REJECT "hydro[.]gamma" --run.problem=radiation_hydro_3d --hydro.gamma=1.4)
+  problem_test(AdvectedGamma --run.problem=advected_square --hydro.gamma=1.4 --run.finalTime=1e-6)
+  problem_test(SodAderRejectGamma REJECT "hydro[.]gamma" --hydro.integrator=ader --hydro.gamma=1.4)
+  problem_test(ShuOsherRejectInterval REJECT "checkpoint[.]interval" --run.problem=shu_osher --checkpoint.interval=5)
+  problem_test(ShuOsherNoCheckpoint --run.problem=shu_osher --checkpoint.interval=0 --run.finalTime=1e-6)
+  problem_test(AmrCpuAutomatic --run.problem=gaussian_pulse_m2 --amr.levels=1 --amr.subcycle=false
+    --amr.regridInterval=0 --run.finalTime=1e-6)
+  set_property(TEST Problems.AmrCpuAutomatic APPEND PROPERTY ENVIRONMENT "OCTOII_CUDA=auto")
+  problem_test(Default EXPECT "problem=sod"
+    --run.finalTime=0.001)
   if(Python3_Interpreter_FOUND)
     set(lightcone_check ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_lightcone.py
       $<TARGET_FILE:octoII>)
@@ -1389,9 +1405,9 @@ if(BUILD_TESTING)
       --initial.particleCount=37 --gravity.solver=p3m --run.finalTime=.0001)
     problem_test(P3MAmr --run.problem=sedov_3d --grid.cellsPerAxis=8
       --gravity.selfGravity=true --gravity.solver=p3m --run.finalTime=.0001)
-    problem_test(P3MJeans --run.problem=jeans_stable --gravity.solver=p3m
+    problem_test(P3MJeans EXPECT "solver=p3m" --run.problem=jeans_stable --gravity.solver=p3m
       --grid.cellsPerAxis=8 --run.finalTime=.0001)
-    set_tests_properties(Problems.P3MDarkMatter Problems.P3MAmr Problems.P3MJeans
+    set_tests_properties(Problems.P3MDarkMatter Problems.P3MAmr
       PROPERTIES PASS_REGULAR_EXPRESSION "solver=p3m")
     problem_test(P3MMixed --run.problem=sedov_3d --grid.cellsPerAxis=8
       --gravity.darkMatter=true --initial.particleCount=37 --gravity.solver=p3m --run.finalTime=.0001)
@@ -1423,10 +1439,10 @@ if(BUILD_TESTING)
     --initial.particleCount=37 --gravity.solver=fmm --run.finalTime=.0001)
   problem_test(GravityFmmAmr --run.problem=sedov_3d --grid.cellsPerAxis=8
     --gravity.selfGravity=true --gravity.solver=fmm --run.finalTime=.0001)
-  problem_test(GravityFmmJeans --run.problem=jeans_stable --gravity.solver=fmm
+  problem_test(GravityFmmJeans EXPECT "solver=fmm" --run.problem=jeans_stable --gravity.solver=fmm
     --grid.cellsPerAxis=8 --run.finalTime=.0001)
   set_tests_properties(Problems.GravityFmmAmr Problems.GravityFmmDarkMatter
-    Problems.GravityFmmJeans PROPERTIES PASS_REGULAR_EXPRESSION "solver=fmm")
+    PROPERTIES PASS_REGULAR_EXPRESSION "solver=fmm")
   foreach(mass 1e-170 1e170)
     problem_test(GravityPeriodicMass${mass} --run.problem=gravity --run.mode=periodic
       --grid.cellsPerAxis=8 --initial.totalMass=${mass})
@@ -1461,15 +1477,14 @@ if(BUILD_TESTING)
   problem_test(SpeciesNegative --hydro.species=-1)
   problem_test(SpeciesUnsupported --run.problem=gravity --hydro.species=3)
   set_tests_properties(Problems.SpeciesNegative Problems.SpeciesUnsupported PROPERTIES WILL_FAIL TRUE)
-  problem_test(MhdBrioWu --run.problem=brio-wu)
-  set_tests_properties(Problems.MhdBrioWu PROPERTIES
-    PASS_REGULAR_EXPRESSION "mode=mhd hydro[.]gamma=2 solver=hlld ")
-  problem_test(MhdHll --run.problem=brio-wu --hydro.mhdSolver=hll)
-  set_tests_properties(Problems.MhdHll PROPERTIES PASS_REGULAR_EXPRESSION "solver=hll ")
-  problem_test(MhdHlld --run.problem=alfven_wave --hydro.mhdSolver=hlld --run.finalTime=0.005)
-  set_tests_properties(Problems.MhdHlld PROPERTIES PASS_REGULAR_EXPRESSION "solver=hlld cleaning=ct")
-  problem_test(MhdGlm --run.problem=alfven_wave --hydro.mhdCleaning=glm --run.finalTime=0.005)
-  set_tests_properties(Problems.MhdGlm PROPERTIES PASS_REGULAR_EXPRESSION "solver=hlld cleaning=glm")
+  problem_test(MhdBrioWu EXPECT "mode=mhd hydro[.]gamma=2 solver=hlld "
+    --run.problem=brio-wu)
+  problem_test(MhdHll EXPECT "solver=hll "
+    --run.problem=brio-wu --hydro.mhdSolver=hll)
+  problem_test(MhdHlld EXPECT "solver=hlld cleaning=ct"
+    --run.problem=alfven_wave --hydro.mhdSolver=hlld --run.finalTime=0.005)
+  problem_test(MhdGlm EXPECT "solver=hlld cleaning=glm"
+    --run.problem=alfven_wave --hydro.mhdCleaning=glm --run.finalTime=0.005)
   problem_test(MhdInvalidSolver --run.problem=brio_wu --hydro.mhdSolver=hllc)
   problem_test(MhdSolverWithoutMhd --hydro.mhdSolver=hll)
   problem_test(MhdInvalidCleaning --run.problem=alfven_wave --hydro.mhdCleaning=unknown)
@@ -1493,12 +1508,12 @@ if(BUILD_TESTING)
     PROPERTIES WILL_FAIL TRUE)
   problem_test(KelvinHelmholtz --run.problem=kelvin-helmholtz --run.finalTime=0.005)
   problem_test(Gresho --run.problem=gresho --run.finalTime=0.005)
-  problem_test(SrhdSod --run.mode=srhd --run.finalTime=0.005)
-  set_tests_properties(Problems.SrhdSod PROPERTIES PASS_REGULAR_EXPRESSION "hydro[.]srhdSolver=hllc")
-  problem_test(SrhdHll --run.mode=srhd --hydro.srhdSolver=hll --run.finalTime=0.005)
-  set_tests_properties(Problems.SrhdHll PROPERTIES PASS_REGULAR_EXPRESSION "hydro[.]srhdSolver=hll[\r\n]")
-  problem_test(SrhdHllc --run.mode=srhd --hydro.srhdSolver=hllc --run.finalTime=0.005)
-  set_tests_properties(Problems.SrhdHllc PROPERTIES PASS_REGULAR_EXPRESSION "hydro[.]srhdSolver=hllc")
+  problem_test(SrhdSod EXPECT "hydro[.]srhdSolver=hllc"
+    --run.mode=srhd --run.finalTime=0.005)
+  problem_test(SrhdHll EXPECT "hydro[.]srhdSolver=hll[\r\n]"
+    --run.mode=srhd --hydro.srhdSolver=hll --run.finalTime=0.005)
+  problem_test(SrhdHllc EXPECT "hydro[.]srhdSolver=hllc"
+    --run.mode=srhd --hydro.srhdSolver=hllc --run.finalTime=0.005)
   problem_test(SrhdInvalidSolver --run.mode=srhd --hydro.srhdSolver=unknown)
   problem_test(SrhdSolverWithoutSrhd --hydro.srhdSolver=hllc)
   set_tests_properties(Problems.SrhdInvalidSolver Problems.SrhdSolverWithoutSrhd
@@ -1599,12 +1614,13 @@ if(BUILD_TESTING)
     PASS_REGULAR_EXPRESSION "surface_closure=0.46.*surface_exact=0.33")
   problem_test(Literature_ShiftedSphere --run.problem=emitting_sphere_m3 --grid.cellsPerAxis=11)
   problem_test(Literature_StaticEnd --run.problem=gravity_prism --run.finalTime=1)
-  problem_test(Literature_RyuAmr --run.problem=ryu_jones_2a --amr.levels=1)
+  problem_test(Literature_RyuAmrLayout REJECT "ryu_jones_2a AMR requires amr[.]layout=octree"
+    --run.problem=ryu_jones_2a --amr.levels=1)
   problem_test(Literature_InvalidVariant --run.problem=single_shadow --run.mode=opaque)
   set_tests_properties(Problems.Literature_ShiftedSphere Problems.Literature_StaticEnd
-    Problems.Literature_RyuAmr Problems.Literature_InvalidVariant PROPERTIES WILL_FAIL TRUE)
-  problem_test(HeatingAlias --run.problem=ensman-heating --run.finalTime=6000)
-  set_tests_properties(Problems.HeatingAlias PROPERTIES PASS_REGULAR_EXPRESSION "problem=ensman_heating_m1")
+    Problems.Literature_InvalidVariant PROPERTIES WILL_FAIL TRUE)
+  problem_test(HeatingAlias EXPECT "problem=ensman_heating_m1"
+    --run.problem=ensman-heating --run.finalTime=6000)
   problem_test(InvalidCampaign --run.problem=subcritical_shock_m2 --grid.order=2)
   set_tests_properties(Problems.InvalidCampaign PROPERTIES WILL_FAIL TRUE)
   problem_test(GrRad --run.problem=grrad --grid.cellsPerAxis=8)
@@ -1757,15 +1773,13 @@ if(BUILD_TESTING)
     "material_left=3[.][0-9]+ material_right=1e-12")
   problem_test(DiffusionM4 --run.problem=gaussian_diffusion_m4 --grid.cellsPerAxis=8 --radiation.clightRsla=2)
   problem_test(StreamingM4 --run.problem=streaming_wave_m4)
-  problem_test(AmrCoupledFineGas --run.problem=radiation_hydro_3d --grid.cellsPerAxis=4
+  problem_test(AmrCoupledFineGas EXPECT "hydro_cells=512 radiation_cells=64 "
+    --run.problem=radiation_hydro_3d --grid.cellsPerAxis=4
     --amr.levels=1 --amr.threshold=0.02 --amr.radiationLevels=0 --run.finalTime=0.001)
-  set_tests_properties(Problems.AmrCoupledFineGas PROPERTIES PASS_REGULAR_EXPRESSION
-    "hydro_cells=512 radiation_cells=64 ")
-  problem_test(AmrCoupledFineLight --run.problem=radiation_hydro_3d --grid.cellsPerAxis=4
+  problem_test(AmrCoupledFineLight EXPECT "hydro_cells=64 radiation_cells=512 "
+    --run.problem=radiation_hydro_3d --grid.cellsPerAxis=4
     --amr.radiationLevels=1 --amr.radiationThreshold=0.01 --amr.subcycle=true
     --hydro.integrator=ader --run.finalTime=0.001)
-  set_tests_properties(Problems.AmrCoupledFineLight PROPERTIES PASS_REGULAR_EXPRESSION
-    "hydro_cells=64 radiation_cells=512 ")
   problem_test(AmrCoupledBadWidth --run.problem=radiation_hydro_3d --grid.cellsPerAxis=8
     --amr.radiationCellsPerAxis=12)
   set_tests_properties(Problems.AmrCoupledBadWidth PROPERTIES WILL_FAIL TRUE)
@@ -1879,11 +1893,10 @@ if(BUILD_TESTING)
   problem_test(InvalidRsla --run.problem=radiation_front --radiation.clightRsla=0.5)
   set_tests_properties(Problems.InvalidRsla PROPERTIES WILL_FAIL TRUE)
   problem_test(Diffusion --run.problem=radiation_diffusion)
-  problem_test(AmrRotatingSod --run.problem=sod_3d --grid.cellsPerAxis=8 --amr.levels=1
+  problem_test(AmrRotatingSod EXPECT "grid[.]omega=[(]1,-2,2[)]"
+    --run.problem=sod_3d --grid.cellsPerAxis=8 --amr.levels=1
     --grid.omega.x=1 --grid.omega.y=-2 --grid.omega.z=2 --amr.regridInterval=1
     --run.finalTime=0.0001)
-  set_tests_properties(Problems.AmrRotatingSod PROPERTIES PASS_REGULAR_EXPRESSION
-    "grid[.]omega=[(]1,-2,2[)]")
   problem_test(AmrRotatingOctree --run.problem=sedov_3d --grid.cellsPerAxis=12 --amr.levels=1
     --grid.omega.x=1 --grid.omega.y=-2 --grid.omega.z=2 --amr.layout=octree --amr.blockSize=4
     --amr.subcycle=true --hydro.integrator=ader --run.finalTime=0.00001)
@@ -1915,29 +1928,27 @@ if(BUILD_TESTING)
     --grid.scale.hubbleConstant=1 --grid.scale.omegaMatter=1 --grid.scale.omegaLambda=0)
   set_tests_properties(Problems.AmrScaleFriedmann PROPERTIES PASS_REGULAR_EXPRESSION
     "scale_factor=1[.]000009999")
-  foreach(mode srhd gravity distributed)
+  foreach(mode srhd gravity)
     if(mode STREQUAL "srhd")
       set(mixed_mode --run.mode=srhd)
-    elseif(mode STREQUAL "gravity")
-      set(mixed_mode --gravity.selfGravity=true)
     else()
-      set(mixed_mode --amr.distributed=true)
+      set(mixed_mode --gravity.selfGravity=true)
     endif()
     problem_test(AmrScaleInvalid_${mode} --run.problem=sod_3d --grid.scale.rate=1 ${mixed_mode})
     set_tests_properties(Problems.AmrScaleInvalid_${mode} PROPERTIES WILL_FAIL TRUE)
   endforeach()
+  problem_test(AmrScaleMissingLocality REJECT "at least two HPX localities"
+    --run.problem=sod_3d --grid.scale.rate=1 --amr.distributed=true)
   problem_test(AmrScaleUnsupported --run.problem=sod --amr.levels=1 --grid.scale.rate=1)
   problem_test(AmrScaleInvalid --run.problem=sod_3d --grid.scale.hubbleConstant=1
     --grid.scale.omegaMatter=-0.5)
-  problem_test(AmrScaleRotation --run.problem=sod_3d --grid.cellsPerAxis=4 --amr.levels=1
+  problem_test(AmrScaleRotation EXPECT "grid[.]omega[.]clock=physical"
+    --run.problem=sod_3d --grid.cellsPerAxis=4 --amr.levels=1
     --grid.scale.rate=1 --grid.omega.z=1 --run.finalTime=0.0001)
-  set_tests_properties(Problems.AmrScaleRotation PROPERTIES PASS_REGULAR_EXPRESSION
-    "grid[.]omega[.]clock=physical")
-  problem_test(AmrScaleRotationDrift --run.problem=sedov_3d --grid.cellsPerAxis=8 --amr.levels=1
+  problem_test(AmrScaleRotationDrift EXPECT "grid[.]omega[.]clock=supercomoving"
+    --run.problem=sedov_3d --grid.cellsPerAxis=8 --amr.levels=1
     --hydro.integrator=ader --amr.subcycle=true --grid.omega.clock=supercomoving --grid.omega.y=2
     --grid.scale.initial=0.5 --grid.scale.hubbleConstant=1 --run.finalTime=0.00001)
-  set_tests_properties(Problems.AmrScaleRotationDrift PROPERTIES PASS_REGULAR_EXPRESSION
-    "grid[.]omega[.]clock=supercomoving")
   problem_test(AmrInvalidRotationClock --run.problem=sod_3d --grid.omega.clock=invalid)
   problem_test(AmrScaleCollapse --run.problem=sod_3d --grid.scale.rate=-2 --run.finalTime=0.5)
   set_tests_properties(Problems.AmrScaleUnsupported Problems.AmrScaleInvalid Problems.AmrScaleCollapse
@@ -1957,18 +1968,19 @@ if(BUILD_TESTING)
   problem_test(AmrInvalidLayout --run.problem=sod_3d --amr.layout=unknown)
   problem_test(AmrInvalidBlock --run.problem=sod_3d --amr.layout=octree --amr.blockSize=6)
   problem_test(AmrBlockWithoutOctree --run.problem=sod_3d --amr.blockSize=8)
-  problem_test(AmrInvalidPhysics --run.problem=brio_wu --amr.layout=octree)
+  problem_test(AmrBrioMissingLevel REJECT "brio_wu AMR requires .*amr[.]levels=1"
+    --run.problem=brio_wu --amr.layout=octree)
   set_tests_properties(Problems.AmrInvalidLayout Problems.AmrInvalidBlock
-    Problems.AmrBlockWithoutOctree Problems.AmrInvalidPhysics PROPERTIES WILL_FAIL TRUE)
+    Problems.AmrBlockWithoutOctree PROPERTIES WILL_FAIL TRUE)
   problem_test(AmrSod --run.problem=sod --amr.levels=1 --run.finalTime=0.003 --amr.regridInterval=1)
   problem_test(AmrMhdAder --run.problem=alfven_wave --hydro.integrator=ader --amr.layout=octree
     --amr.levels=1 --grid.cellsPerAxis=16 --amr.subcycle=true --run.finalTime=0.0001)
   problem_test(AmrMhdAderGlm --run.problem=alfven_wave_3d --hydro.integrator=ader
     --hydro.mhdCleaning=glm --amr.levels=1 --grid.cellsPerAxis=8 --run.finalTime=0.0001)
   foreach(n RANGE 1 3)
-    problem_test(AmrRadiationM${n} --run.problem=streaming_front_m${n} --grid.cellsPerAxis=16
+    problem_test(AmrRadiationM${n} EXPECT "finest_level=1"
+    --run.problem=streaming_front_m${n} --grid.cellsPerAxis=16
       --amr.levels=1 --amr.layout=octree --amr.blockSize=2 --amr.subcycle=true --run.finalTime=0.01)
-    set_tests_properties(Problems.AmrRadiationM${n} PROPERTIES PASS_REGULAR_EXPRESSION "finest_level=1")
   endforeach()
   problem_test(AmrRadiationScattering --run.problem=gaussian_diffusion_m1 --grid.cellsPerAxis=8
     --amr.levels=1 --amr.layout=octree --amr.blockSize=2 --amr.subcycle=true --run.finalTime=0.01)
@@ -2040,17 +2052,17 @@ if(BUILD_TESTING)
   problem_test(AderUnsupported --run.problem=radiation_front --hydro.integrator=ader)
   problem_test(UnknownIntegrator --run.problem=sod --hydro.integrator=unknown)
   set_tests_properties(Problems.AderUnsupported Problems.UnknownIntegrator PROPERTIES WILL_FAIL TRUE)
-  problem_test(AmrFront --run.problem=radiation_front --grid.cellsPerAxis=64 --amr.levels=2
+  problem_test(AmrFront EXPECT "finest_level=2"
+    --run.problem=radiation_front --grid.cellsPerAxis=64 --amr.levels=2
     --amr.subcycle=true --run.finalTime=0.02 --amr.regridInterval=1)
-  set_tests_properties(Problems.AmrFront PROPERTIES PASS_REGULAR_EXPRESSION "finest_level=2")
   add_test(NAME Problems.AmrRadiationParallel COMMAND ${CMAKE_COMMAND}
     -Ddriver=$<TARGET_FILE:octoII> -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_amr_radiation_parallel.cmake)
   set_tests_properties(Problems.AmrRadiationParallel PROPERTIES ENVIRONMENT "APEX_DISABLE=1" PROCESSORS 2)
   problem_test(AmrMissingLocality --run.problem=sod --amr.levels=1 --amr.distributed=true)
   problem_test(AmrBatchWithoutDistribution --run.problem=sod --amr.levels=1 --amr.batchCycles=2)
-  problem_test(AmrUnsupported --run.problem=marshak --amr.levels=1)
+  problem_test(AmrUnsupported REJECT "AMR and ADER require periodic" --run.problem=evrard --amr.levels=1)
   problem_test(AmrBadWidth --run.problem=sod --amr.levels=1 --grid.cellsPerAxis=33)
-  set_tests_properties(Problems.AmrUnsupported Problems.AmrBadWidth Problems.AmrMissingLocality
+  set_tests_properties(Problems.AmrBadWidth Problems.AmrMissingLocality
     Problems.AmrBatchWithoutDistribution PROPERTIES WILL_FAIL TRUE)
   if(OCTOII_BUILD_MMS)
     problem_test(Mms_coupled_rsla --run.problem=mms --run.mode=coupled --grid.order=2

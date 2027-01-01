@@ -442,8 +442,7 @@ class Grid {
         output_detail::PendingOutput pending(path + ".tmp");
         std::ofstream out;
         out.exceptions(std::ios::badbit | std::ios::failbit);
-        out.open(pending.path, std::ios::noreplace);
-        pending.owned = true;
+        pending.open(out);
         out << std::setprecision(17) << "level,i,j,k";
         for (int m = 0; m < kModeSize<3, O>; ++m) {
             auto const field = [&](char const *key) {

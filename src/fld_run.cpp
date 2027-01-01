@@ -34,7 +34,13 @@ void runFld(Run const &run) {
 #ifdef OCTOII_FLD_CUDA
     // Select once on the console. Dispatch the same backend on every owner,
     // including ranks with fewer cells than the automatic threshold.
-    bool const cuda = astro_cuda::enabled(std::size_t(run.width) * run.width * run.width);
+    auto const *request = std::getenv("OCTOII_CUDA");
+    bool const automatic = request && std::string_view(request) == "auto";
+    bool const cpuOnly = options.radiation.fldPointwiseTarget || options.run.mode == "reflecting" ||
+        !run.restart.empty() || (options.amr.distributed && amr::distributed::sites() < 2) ||
+        (run.output && run.checkpointInterval && run.checkpointInterval != Options::Checkpoint{}.interval);
+    bool const cuda = !(automatic && cpuOnly) &&
+        astro_cuda::enabled(std::size_t(run.width) * run.width * run.width);
 #else
     bool const cuda = false;
     auto const *request = std::getenv("OCTOII_CUDA");

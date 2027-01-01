@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -83,10 +84,7 @@ void output(Hierarchy const &mesh, std::string const &base, int cycle, double ti
     auto const filename = base + "." + std::to_string(cycle) + ".silo";
     output_detail::PendingOutput pending(filename + ".tmp");
     // As for single-block Silo, reserve the path before passing it to DBCreate.
-    if (!std::ofstream(pending.path, std::ios::noreplace)) {
-        throw std::runtime_error("Cannot create temporary AMR snapshot " + pending.path);
-    }
-    pending.owned = true;
+    pending.reserve();
     std::unique_ptr<DBfile, decltype(&DBClose)> file(
         DBCreate(pending.path.c_str(), DB_CLOBBER, DB_LOCAL, "OctoII AMR", DB_HDF5), DBClose);
     std::unique_ptr<DBoptlist, decltype(&DBFreeOptlist)> options(DBMakeOptlist(4), DBFreeOptlist);
@@ -382,10 +380,10 @@ namespace detail {
         using State = typename Hierarchy::State;
         constexpr bool mhd = MagneticHierarchy<Mesh>;
         output_detail::PendingOutput pending(writing ? filename + ".tmp" : filename);
-        auto const& path = pending.path;
+        auto const& path = pending.prepare(writing);
         try {
             H5::H5File file(path, writing ? H5F_ACC_EXCL : H5F_ACC_RDONLY);
-            pending.owned = writing;
+            pending.claim(writing);
             auto const attribute = [&]<typename T>(char const* name, T value) {
                 auto const& type = checkpoint::dataType<T>();
                 if constexpr (writing) {
@@ -586,6 +584,8 @@ namespace detail {
                 require("gamma", State::kGamma);
                 require("pressure_switch", getOptions().hydro.dualEnergy.pressureSwitch);
                 require("update_switch", getOptions().hydro.dualEnergy.updateSwitch);
+                if (writing || file.attrExists("fu_shu_threshold"))
+                    require("fu_shu_threshold", getOptions().hydro.fuShuThreshold);
             }
             if (!writing && !ct && (file.nameExists("ct_background") || file.nameExists("ct_potential")))
                 throw std::runtime_error("Unexpected AMR CT data in " + path);
@@ -970,30 +970,29 @@ checkpoint::Step readCheckpoint(Hierarchy& mesh, std::string const& filename,
     std::optional<int> expectedSpecies = std::nullopt, int *regridOffset = nullptr,
     ProfileClock *profile = nullptr, UV *uv = nullptr) {
     OCTOII_APEX_SCOPE(readTime, "io.amr.read");
-    // Streams load directly into fresh owner stores. Never tear down a live
-    // session if a caller accidentally tries to restart on top of it.
+    // Never cancel an existing session if a restart targets a live owner.
     constexpr bool staged = requires { mesh.cancelGasRead(); };
     if constexpr (staged) {
         static_assert(noexcept(mesh.cancelGasRead()));
         if (mesh.size()) throw std::logic_error("Active AMR gas restart destination");
     }
-    if constexpr (!std::is_void_v<UV>) {
+    if constexpr (!std::is_void_v<UV>)
         if (uv && uv->key()) throw std::logic_error("Active AMR stellar light restart destination");
-    }
     auto *stream = gravity ? gravity->stream : nullptr;
     if (stream && stream->count()) throw std::logic_error("Active AMR particle restart destination");
+    std::exception_ptr failure;
     try {
         return detail::checkpointTransfer<false>(
             mesh, filename, {}, finalTime, gravity, expectedSpecies, regridOffset, nullptr, profile, uv);
     } catch (...) {
-        // A late particle error or final gas check invalidates both streams.
-        if constexpr (!std::is_void_v<UV>) {
-            if (uv) uv->cancelLightRead();
-        }
-        if (stream) stream->cancelRead();
-        if constexpr (staged) mesh.cancelGasRead();
-        throw;
+        failure = std::current_exception();
     }
+    // Cancelling all streams can suspend on HPX. Leave the handler first.
+    if constexpr (!std::is_void_v<UV>)
+        if (uv) uv->cancelLightRead();
+    if (stream) stream->cancelRead();
+    if constexpr (staged) mesh.cancelGasRead();
+    std::rethrow_exception(failure);
 }
 
 }    // namespace amr

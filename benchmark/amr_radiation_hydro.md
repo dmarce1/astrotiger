@@ -73,11 +73,16 @@ the source update comes from the inactive buffers of the two integrators.
 
 The combined time update is first-order operator splitting. The M1
 transport step omits stationary scattering because the implicit source
-already applies it. The coupled driver uses a single HPX locality and
-can schedule independent work across local HPX threads. It supports
-stationary Cartesian coordinates, an ideal gas and gray M1. Distributed
-workers, gravity, rotation, expansion, reactions, checkpoint restart
-and higher radiation moments are outside this driver.
+already applies it. The default driver uses one HPX locality.
+Select `--amr.distributed=true` for resident patches on one or more HPX
+localities. This path writes `radiation_hydro_3d.<step>.chk.h5` when
+output is enabled and the interval is positive. Use
+`--checkpoint.restart=<file>` in distributed mode to resume both meshes.
+A terminal checkpoint defers a due regrid to the continuation.
+
+The driver uses stationary Cartesian coordinates, an ideal gas and
+gray M1. It excludes gravity, rotation, expansion, reactions and higher
+radiation moments.
 
 Run the [coupling regressions](../tests/test_amr_radiation_hydro.cpp) and
 the command-line smoke tests with

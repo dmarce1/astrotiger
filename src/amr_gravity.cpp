@@ -105,8 +105,7 @@ namespace {
         output_detail::PendingOutput pending(path + ".tmp");
         std::ofstream out;
         out.exceptions(std::ios::badbit | std::ios::failbit);
-        out.open(pending.path, std::ios::noreplace);
-        pending.owned = true;
+        pending.open(out);
         out << std::setprecision(17) << "id,creation_time,dynamical_time,metallicity\n";
         auto const write = [&](std::span<star_formation::Birth const> block) {
             for (auto const &star : block)

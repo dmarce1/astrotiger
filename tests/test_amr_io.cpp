@@ -566,6 +566,19 @@ TEST_F(AmrIO, RejectsUnusableTimeAndCycleBeforeReset) {
     EXPECT_EQ(amr::readCheckpoint(restored, filename, 0.125).cycle, last);
 }
 
+TEST_F(AmrIO, RejectsChangedLimiterButAcceptsLegacyCheckpoint) {
+    struct Restore {
+        double old = globalOptions.hydro.fuShuThreshold;
+        ~Restore() { globalOptions.hydro.fuShuThreshold = old; }
+    } restore;
+    globalOptions.hydro.fuShuThreshold = .15;
+    amr::writeCheckpoint(mesh, filename, 7, .125);
+    globalOptions.hydro.fuShuThreshold = 0;
+    EXPECT_THROW(amr::readCheckpoint(mesh, filename), std::runtime_error);
+    H5::H5File(filename, H5F_ACC_RDWR).removeAttr("fu_shu_threshold");
+    EXPECT_EQ(amr::readCheckpoint(mesh, filename).cycle, 7);
+}
+
 TEST_F(AmrIO, FailedWritesKeepThePriorCheckpointAndUnownedFiles) {
     amr::writeCheckpoint(mesh, filename, 7, 0.125);
     EXPECT_THROW(amr::writeCheckpoint(mesh, filename, -1, 0.25), std::runtime_error);

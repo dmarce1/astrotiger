@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <map>
 #include <stdexcept>
@@ -163,6 +164,39 @@ void surfaceTransfer() {
     auto const final = integral(grid);
     for (std::size_t f = 0; f < initial.size(); ++f)
         require(std::abs(initial[f] - final[f]) < 2.e-13, "surface transfer conservation");
+}
+
+void boundaryFlags() {
+    // A linear density ramp only jumps across the periodic x seam. The first
+    // step detects the two columns of troubled cells for the next predictor.
+    auto const initial = [](auto x) {
+        auto const g = fo::minkowski();
+        return valencia::State{g, valencia::fromPrimitive(g, {0.5 + 0.5 * x[0], {}, 0.1}, 5. / 3)};
+    };
+    auto const fine = [](auto, auto const &, int) { return 1; };
+    auto const middle = [](auto x, auto const &, int) { return int(x[0] > 0.25 && x[0] < 0.75); };
+    auto const check = [&](auto start, auto target, bool change, std::size_t inherited, std::size_t next) {
+        Grid<2, valencia::Coupled, 3> grid({8, 1, 2, 1., false, false}, {.fixedMetric = true});
+        grid.initialize(initial, start);
+        constexpr double dt = 1.e-5;
+        grid.step(dt);
+        require(!grid.limited(), "unexpected initial volume flags");
+        require(grid.regrid(target) == change, "unexpected boundary test layout");
+        grid.step(dt);
+        require(grid.limited() == inherited, "lost or duplicated interface flags on regrid");
+        std::vector<double> seam;
+        grid.visit([&](auto x, auto const &u, double, int) {
+            if (x[0] == 0. || x[0] == 1.) seam.push_back(u.fluid[valencia::mass]);
+        });
+        grid.step(dt);
+        require(grid.limited() == inherited + next, "inherited interface flags must expire after one step");
+        return seam;
+    };
+    auto const expected = check(coarse, coarse, false, 16, 16);
+    require(expected.size() == 48 && expected == check(coarse, middle, true, 16, 16),
+        "refining distant blocks changed the interface densities");
+    check(coarse, fine, true, 64, 32);   // All four children inherit each flag.
+    check(fine, coarse, true, 16, 16);   // Either normal child can carry the flag.
 }
 
 void polynomial() {
@@ -365,6 +399,7 @@ void checkRelativisticDg() {
         return grmhd::State{g, grmhd::fromPrimitive(g, grmhd::alfvenWave(x[0], 0, 5. / 3), 5. / 3)};
     };
     if (dist::sites() == 1) {
+        boundaryFlags();
         polynomial();
         surfaceTransfer();
         convergence<Vacuum>([](auto x) { return Vacuum::State{fo::gaugeWave(x, 0, 0.01), {}}; });

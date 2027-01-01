@@ -72,14 +72,19 @@ PlanckBand planckBand(double lower, double upper) {
 }
 
 PlanckBand PlanckBandSweep::integrate(double lower, double upper) {
+    return integrate(lower, upper, lower >= 0 && upper > lower ? upper - lower : 0., 1.);
+}
+
+template <class T>
+PlanckBand PlanckBandSweep::integrate(double lower, double upper, double edgeWidth, T temperature) {
     if (!(lower >= 0 && upper >= lower)) {
         throw std::invalid_argument("Invalid dimensionless Planck band");
     }
-    if (lower == upper || upper < 1e-110 || lower >= 800) {
+    if (edgeWidth == 0 || upper < 1e-110 || lower >= 800) {
         return {};
     }
     if (upper - lower <= maxWidth) {
-        return narrow(lower, upper - lower);
+        return narrow(lower, edgeWidth / temperature);
     }
     // Here the tails can be subnormal. Subtract before rounding to
     // subnormal precision, bypassing any already rounded cached edge.
@@ -96,5 +101,8 @@ PlanckBand PlanckBandSweep::integrate(double lower, double upper) {
     tail_ = hi;
     return {lo.fraction - hi.fraction, lo.derivative - hi.derivative};
 }
+
+template PlanckBand PlanckBandSweep::integrate(double, double, double, double);
+template PlanckBand PlanckBandSweep::integrate(double, double, double, long double);
 
 }    // namespace radiation

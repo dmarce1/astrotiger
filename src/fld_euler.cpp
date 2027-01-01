@@ -243,7 +243,8 @@ void Euler::Impl::thermalGroups(double travel) {
                 auto &t = thermal[g];
                 double const upper = medium.bands[g].upper / temperature;
                 if (t.emit) {
-                    auto const band = sweep.integrate(lower, upper);
+                    double const width = medium.bands[g].upper - (g ? medium.bands[g - 1].upper : 0.);
+                    auto const band = sweep.integrate(lower, upper, width, temperature);
                     t.blackbody = total * band.fraction;
                     residual = std::fma(t.emit, t.blackbody, residual);
                     slope = std::fma(t.emit * total / h, band.derivative, slope);

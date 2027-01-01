@@ -81,11 +81,10 @@ namespace {
 
     void writeProfile(std::string const& path, mcfld::Grid const& grid, mcfld::Config const& c) {
         using namespace mcfld;
+        output_detail::PendingOutput pending(path + ".tmp");
         std::ofstream file;
         file.exceptions(std::ios::badbit | std::ios::failbit);
-        output_detail::PendingOutput pending(path + ".tmp");
-        file.open(pending.path, std::ios::noreplace);
-        pending.owned = true;
+        pending.open(file);
         file << std::setprecision(17)
              << "x,y,z,rho,vx,vy,vz,temperature,gas_energy,E0,radiation_energy,diffusion_fraction";
         if (grid.mesh)

@@ -7,6 +7,7 @@
 
 #include <hpx/hpx_init.hpp>
 
+#include "hpx_worker_traps.hpp"
 #include "relativistic_amr_run.hpp"
 
 namespace {
@@ -25,7 +26,8 @@ int run(po::variables_map &vm) {
             vm["end"].as<double>(), vm["cfl"].as<double>(), vm["perturb"].as<double>(),
             vm["regrid"].as<int>(), name,
             vm.count("omega") ? std::optional(vm["omega"].as<double>()) : std::nullopt};
-        if (r.interval < 0 || !(r.cfl > 0 && r.cfl <= 1 && r.end > 0 && std::isfinite(r.end)) ||
+        if (r.interval < 0 || !std::isfinite(r.end) || !std::isfinite(r.cfl) || !std::isfinite(r.perturb) ||
+            !(r.cfl > 0 && r.cfl <= 1 && r.end > 0) ||
             !(std::abs(r.perturb) < 1) || (wave && (r.mesh.length != 1 || r.perturb != 0)) ||
             (name != "grhd_rotating_star" && vm.count("omega")))
             throw std::invalid_argument("Unsupported AMR parameters");
@@ -65,5 +67,6 @@ int main(int argc, char **argv) {
     hpx::init_params params;
     params.cfg = {"hpx.run_hpx_main!=1", "hpx.stacks.small_size=1048576"};
     params.desc_cmdline = options;
+    octoII::registerWorkerTraps();
     return hpx::init(run, argc, argv, params);
 }

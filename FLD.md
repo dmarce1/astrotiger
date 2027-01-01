@@ -397,6 +397,10 @@ band energies. The callback receives all bands of one cell at a time.
   `output.enabled=false` suppresses all writes.
 * Either HDF5 file can restart the run at a common endpoint. Repeat the
   width, AMR controls and opacities and set a later absolute final time.
+  New checkpoints also check the Fu–Shu threshold, both dual-energy
+  switches, refinement threshold, regrid interval, layout and block size.
+  Repeat these settings manually for older files without the attributes.
+  You may change subcycling at a synchronized restart.
   Restoring skips initialization and retagging. The file stores layout
   and all gas modes in patch order. Gray files keep the version 1
   `gas_gray` rows. Version 2 `gas_groups` rows end with one energy per

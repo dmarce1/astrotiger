@@ -346,14 +346,12 @@ static int exchangeMoments(Moments const& u, std::array<double, 4> const& gas, d
             (change <= roundoff && std::abs(heat - (available + work + gain)) <= 1e-10 * heat);
         // Preserve all previously converging solves, including the cold
         // gas energy update. Only recover a stalled final iteration.
-        if (!converged && iteration == maxIterations && change <= roundoff && k == w) {
-            // In cold, irradiated gas one ulp of E can exceed the tolerance
-            // on heat. For equal opacities the same energy transfer follows
-            // directly from absorption minus emission, before rounding E.
-            double const transfer =
-                (w / denom) * (initial[0] - g + s * gain) - emitted;
-            if (std::abs(transfer - gain) <= roundoff &&
-                std::abs(heat - (available + work + transfer)) <= 1e-10 * heat) {
+        if (!converged && iteration == maxIterations && change <= roundoff) {
+            // One ulp of E can exceed the heat tolerance. Recover the
+            // transfer from the common thermal equation for either opacity
+            // split and still require agreement to radiation roundoff.
+            double const transfer = heat - available - work;
+            if (std::abs(transfer - gain) <= roundoff) {
                 gain = transfer;
                 converged = true;
             }

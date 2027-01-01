@@ -195,7 +195,7 @@ static bool readOptions(int argc, char* argv[], Options &opts) {
         ("hydro.velocityUnit", withDefault(opts.hydro.velocityUnit),
             "velocity unit for Helmholtz and ideal-gas temperature in cm/s")
         ("hydro.gamma", withDefault(opts.hydro.gamma),
-            "gas index (SRHD 1 < gamma <= 2, MHD > 1, Brio-Wu 2) or BSk24 thermal index (default 1.75)")
+            "fixed by the Newtonian problem, SRHD (1,2], MHD > 1, Brio-Wu 2, BSk24 thermal index 1.75")
         ("hydro.starOmega", withDefault(opts.hydro.starOmega), "grhd_rotating_star angular velocity (G=c=M_sun=1)")
         ("hydro.valenciaLimiter", withDefault(opts.hydro.valenciaLimiter),
             "enable local Valencia shock limiting and conservative rescaling")
@@ -579,6 +579,8 @@ static bool readOptions(int argc, char* argv[], Options &opts) {
     }
     auto benchmark = opts.run.problem;
     std::replace(benchmark.begin(), benchmark.end(), '-', '_');
+    if (!values["hydro.gamma"].defaulted())
+        problems::catalog_detail::checkNewtonianGamma(problems::catalog_detail::normalize(benchmark), opts);
     bool const rotatingStar = benchmark == "grhd_rotating_star";
     if (rotatingStar)
         opts.run.problem = benchmark;

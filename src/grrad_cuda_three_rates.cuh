@@ -209,8 +209,13 @@ __device__ inline bool project(Model const &m, double *row, double s, Vector con
     double const r = sqrt(r2);
     double const cosine = clamp(1 - 2 * (1 - x[2]) / (x[0] * x[1]), -1., 1.);
     double const sine = area(x) / (x[0] * x[1]);
-    double const across = sine > 0 ? clamp((e[1] / x[1] - mean - cosine * along) / sine, -r, r) : r;
-    double const normal = sqrt(fmax(0., r2 - across * across));
+    double across = sine > 0 ? clamp((e[1] / x[1] - mean - cosine * along) / sine, -r, r) : r;
+    double normal = sqrt(fmax(0., r2 - across * across));
+    // As in PairBoost, cancellation in a squared projection leaves
+    // O(sqrt(epsilon)) noise. Complete the frame from the resolved axes.
+    double const floor = 0x1p-23 * mean;
+    if (fabs(across) < floor) across = 0.;
+    if (normal < floor) normal = 0.;
     double h[3]{}, u[3]{}, v[3]{}, n[3]{};
     if (m.leptonTransport) {
         for (int d = 0; d < 3; ++d) {
@@ -221,11 +226,11 @@ __device__ inline bool project(Model const &m, double *row, double s, Vector con
             };
             u[d] = axis(a, 0);
             v[d] = sine > 1e-10 ? (axis(b, 1) - cosine * u[d]) / sine :
-                across > 1e-10 * mean ? (h[d] - along * u[d]) / across : 0.;
-            n[d] = normal > 1e-8 * mean ?
+                across != 0 ? (h[d] - along * u[d]) / across : 0.;
+            n[d] = normal > 0 ?
                 (h[d] - along * u[d] - across * v[d]) / normal : 0.;
         }
-        leptons::completeFrame(u, v, n, sine <= 1e-10 && across <= 1e-10 * mean);
+        leptons::completeFrame(u, v, n, sine <= 1e-10 && across == 0);
     }
     Axis const axis(m, s);
     double const norm = axis.integrate<true>(x, [&](Vector const &vel, double wt) {

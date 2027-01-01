@@ -41,6 +41,26 @@ def thread_crash(executable):
         check_trace(result.stderr, 7, "fixture.cpp", "crash_marker_stacktrace_thread", fatal)
 
 
+def blocked(executable):
+    # A full pipe stops the first diagnostic write in the crashing thread.
+    read, write = os.pipe()
+    try:
+        os.set_blocking(write, False)
+        try:
+            while True:
+                os.write(write, b"." * 4096)
+        except BlockingIOError:
+            pass
+        os.set_blocking(write, True)
+        result = subprocess.run([executable, "crash", str(int(signal.SIGABRT))],
+                                stderr=write, timeout=12, check=False)
+        require(result.returncode == -signal.SIGABRT,
+                f"Blocked diagnostic lost original fatal signal: {result.returncode}")
+    finally:
+        os.close(write)
+        os.close(read)
+
+
 def fpe(executable):
     result = subprocess.run([executable, "--hpx:threads=1", "--hpx:use-process-mask", "--hpx:bind=none"],
                             env=dict(os.environ, OCTOII_TEST_STACKTRACE_CRASH="1"),
@@ -127,7 +147,7 @@ def distributed(executable, crash):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("thread-crash", "fpe", "distributed", "distributed-crash"))
+    parser.add_argument("mode", choices=("thread-crash", "blocked", "fpe", "distributed", "distributed-crash"))
     parser.add_argument("executable")
     arguments = parser.parse_args()
     # Children inherit this limit.
@@ -135,6 +155,8 @@ def main():
     executable = os.path.abspath(arguments.executable)
     if arguments.mode == "thread-crash":
         thread_crash(executable)
+    elif arguments.mode == "blocked":
+        blocked(executable)
     elif arguments.mode == "fpe":
         fpe(executable)
     else:

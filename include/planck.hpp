@@ -16,6 +16,11 @@ class PlanckBandSweep {
 public:
     PlanckBand integrate(double lower, double upper);
 
+    // Fixed lab edges. Preserve the physical width before scaling the
+    // endpoints, even if their dimensionless values round to the same x.
+    template <class T>
+    PlanckBand integrate(double lower, double upper, double edgeWidth, T temperature);
+
 private:
     double edge_ = 0;
     PlanckBand tail_{1, 4};
