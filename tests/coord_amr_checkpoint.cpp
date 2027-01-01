@@ -132,6 +132,43 @@ void rejects(auto const &attempt, std::string_view reason) {
     throw std::runtime_error("Expected rejection for " + std::string(reason));
 }
 
+void eventRollback(std::string const &path) {
+    Run::Parameters const p{};
+    Run live(p), reference(p);
+    Run::Op::Scratch work, uninterrupted;
+    while (!reference.finished()) {
+        reference.advance(uninterrupted);
+        if (reference.ledger().splits == live.ledger().splits &&
+            reference.ledger().merges == live.ledger().merges) {
+            live.advance(work);
+            continue;
+        }
+        Run const before = live;
+        auto const field = live.field().data();
+        auto const faces = live.op().faces().data();
+        rejects([&] {
+            live.advance(work, [&](Run::Op const &next) {
+                require(next.size() == reference.op().size(), "wrong candidate layout");
+                throw std::runtime_error("refused candidate grid");
+            });
+        }, "refused candidate grid");
+        identical(before, live);
+        require(field == live.field().data() && faces == live.op().faces().data(),
+            "failed event replaced live storage");
+        Checkpoint::save(path, live);
+        auto resumed = Checkpoint::load(path, p);
+        identical(before, resumed);
+        live.advance(work);
+        Run::Op::Scratch fresh;
+        resumed.advance(fresh);
+        identical(reference, live);
+        identical(reference, resumed);
+        std::cout << "rollback and both retries exact at event=" << live.ledger().event << '\n';
+        return;
+    }
+    throw std::runtime_error("no changed grid to reject");
+}
+
 void replace(H5::H5File &file, char const *name, hsize_t i, hsize_t j, auto value) {
     auto data = file.openDataSet(name);
     auto space = data.getSpace();
@@ -212,6 +249,16 @@ void negative(std::string const &path) {
         hsize_t const dims[]{1, 15};
         file.createDataSet("modes", H5::PredType::NATIVE_DOUBLE, H5::DataSpace(2, dims));
     }, "Incompatible dataset modes");
+    // Both links resolve to the original bytes and would pass the CRC.
+    corrupt([&](auto &file) {
+        file.moveLink("modes", "saved_modes");
+        require(H5Lcreate_external(path.c_str(), "/modes", file.getId(), "modes",
+            H5P_DEFAULT, H5P_DEFAULT) >= 0, "create external dataset link");
+    }, "indirect dataset link");
+    corrupt([](auto &file) {
+        file.moveLink("counts", "saved_counts");
+        file.link("saved_counts", "counts");
+    }, "indirect dataset link");
     fs::copy_file(path, bad, fs::copy_options::overwrite_existing);
     fs::resize_file(bad, fs::file_size(bad) / 2);
     reject("Disk checkpoint read failed");
@@ -233,6 +280,12 @@ void nondefault(std::string const &path) {
     run.advance(first);
     Checkpoint::save(path, run);
     auto changed = p;
+    changed.finish = 5 * std::numeric_limits<double>::denorm_min();
+    require(changed.eventTime(1) > 0 && changed.eventTime(1) == changed.eventTime(2),
+        "expected rounded event collision");
+    rejects([&] { Run invalid(changed); }, "Indistinguishable disk event times");
+    rejects([&] { Checkpoint::load(path, changed); }, "Indistinguishable disk event times");
+    changed = p;
     changed.radius += 0.25;
     rejects([&] { Checkpoint::load(path, changed); }, "disk");
     changed = p;
@@ -253,5 +306,6 @@ int main() {
     auto const path = (tmp.path / "disk.h5").string();
     replay(path);
     negative(path);
+    eventRollback((tmp.path / "retry.h5").string());
     nondefault((tmp.path / "other.h5").string());
 }

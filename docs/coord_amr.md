@@ -225,18 +225,29 @@ candidate and the file close both succeed does a nonthrowing move replace
 the live generation. On success reacquire field and grid references.
 A refused restart leaves those references and their data intact.
 
-The constructor performs two initial tagging rounds. Thereafter each step
-ends no later than the next of eight equally spaced event times. At an event
-it regrids and advances the event index before returning. The saved index
+The constructor requires all eight event times to increase strictly in
+binary64, then performs two initial tagging rounds. Thereafter each step
+ends no later than the next event. At an event the driver regrids before
+publishing the accepted step and its ledger. The saved index
 counts **completed** events. A restart at event $k$ therefore targets
 $(k+1)t_{\rm end}/8$, and event 8 is terminal. The next physical step bound
 is recomputed on the restored layout. RK scratch, mass factors, quadrature
 and mortar lists are rebuilt or reused locally.
 
+The optional inspector in `advance(work, inspectNextGrid)` sees the candidate
+operator before transfer if the layout changes. It may throw to reject that
+grid. On any failed event regrid the driver swaps the previous field back
+from RK scratch. The grid, field storage and ledger remain as they were at
+step entry. The caller can retry the step or save that synchronized state.
+
 ### Version 1 data
 
-All datasets are contiguous and have rank two. Small records have one
-row. The file uses little-endian binary64, 64-bit unsigned counters and
+All datasets are contiguous and have rank two. Each name must be a hard
+link in the root group. The reader checks the
+[link type](https://support.hdfgroup.org/documentation/hdf5/latest/_h5_l__u_g.html)
+before opening each dataset and separately rejects
+[external raw storage](https://portal.hdfgroup.org/documentation/hdf5/latest/_h5_d__u_g.html).
+Small records have one row. The file uses little-endian binary64, 64-bit unsigned counters and
 32-bit unsigned leaf coordinates. The writer opens an exclusive sibling
 `.tmp` file and publishes by rename only after closing it. An existing
 temporary file stays untouched. The checksum detects accidental changes
@@ -294,13 +305,21 @@ leaf identities, mortars, times and ledger. The terminal file occupied
 26,408 bytes in this build. A second problem with a different disk and
 CFL covered multiple leaf batches.
 
-The test rejected 26 damaged files without replacing the live storage.
+The extended test rejected 28 files without replacing the live storage.
 Cases include incompatible versions and settings, a missing tangent
 reversal, wrong translation, invalid counts and event phase, malformed
 Morton order, a wrong dataset shape, truncation, corrupt ledgers,
 a nonfinite final slope, an inadmissible final density, a changed physical
 integral and a one-bit affine slope change invisible to the integral.
-An occupied temporary filename also left the previous file readable.
+The two additional cases used an external link to identical modes and a
+soft link to the original count record. An occupied temporary filename
+also left the previous file readable.
+
+Both build types rejected a schedule whose first two positive event times
+round to the same value. Refusing the new grid at event 2 rolled back the
+whole step. Retrying with the same scratch and restarting from the saved
+pre-event state both reproduced the uninterrupted step, including all
+mode bits, the mesh and the full ledger.
 
 During extraction of the shared driver the first comparison missed the
 intermediate initial mesh observation at widths 8 and 16. Observing both
