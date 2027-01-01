@@ -5,10 +5,12 @@ find_package(Threads REQUIRED)
 add_executable(stacktrace_fixture fixture.cpp)
 target_link_libraries(stacktrace_fixture PRIVATE octoII_stacktrace Threads::Threads)
 
-add_executable(stacktrace_hpx_fixture hpx_fixture.cpp
-  "${PROJECT_SOURCE_DIR}/src/main.cpp" "${PROJECT_SOURCE_DIR}/src/util.cpp")
-target_link_libraries(stacktrace_hpx_fixture PRIVATE
-  HPX::hpx HPX::wrap_main octoII_stacktrace ${OCTOII_STACKTRACE_LIBRARY})
+foreach(fixture hpx_fixture worker_traps)
+  add_executable(stacktrace_${fixture} ${fixture}.cpp
+    "${PROJECT_SOURCE_DIR}/src/main.cpp" "${PROJECT_SOURCE_DIR}/src/util.cpp")
+  target_link_libraries(stacktrace_${fixture} PRIVATE
+    HPX::hpx HPX::wrap_main octoII_stacktrace ${OCTOII_STACKTRACE_LIBRARY})
+endforeach()
 
 # Keep source locations available in the fixtures even for Release builds.
 foreach(target stacktrace_fixture stacktrace_hpx_fixture)
@@ -23,6 +25,12 @@ add_test(NAME Stacktrace.Startup COMMAND stacktrace_hpx_fixture
   --hpx:threads=1 --hpx:use-process-mask --hpx:bind=none)
 set_tests_properties(Stacktrace.Lifecycle Stacktrace.Startup PROPERTIES
   TIMEOUT 30 LABELS stacktrace ENVIRONMENT "APEX_DISABLE=1")
+
+add_test(NAME Stacktrace.WorkerTraps COMMAND stacktrace_worker_traps
+  --hpx:threads=2 --hpx:use-process-mask --hpx:bind=compact)
+set_tests_properties(Stacktrace.WorkerTraps PROPERTIES
+  TIMEOUT 30 PROCESSORS 2 LABELS stacktrace ENVIRONMENT "APEX_DISABLE=1"
+  SKIP_REGULAR_EXPRESSION "Hardware floating-point traps unavailable")
 
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)

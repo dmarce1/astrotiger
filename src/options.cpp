@@ -20,6 +20,7 @@
 #include "amr_time_options.hpp"
 #include "dwd.hpp"
 #include "options.hpp"
+#include "hpx_worker_traps.hpp"
 #include "mhd_options.hpp"
 #include "physical_constants.hpp"
 #include "problem_catalog.hpp"
@@ -32,9 +33,9 @@
 static void setOptions(Options const& opts);
 HPX_PLAIN_ACTION(setOptions);
 
-bool processOptions(int argc, char* argv[]) {
+static bool readOptions(int argc, char* argv[], Options &opts) {
     namespace po = hpx::program_options;
-    Options opts{};
+    octoII::OptionParsingEnvironment const parsing;
     std::string compton, sahaMixture;
     auto const withDefault = [](auto& field) { return po::value(&field)->default_value(field); };
 
@@ -900,6 +901,13 @@ bool processOptions(int argc, char* argv[]) {
         opts.output.interval = 1;
     }
     checkStarFormationOptions(opts, values, benchmark);
+    return true;
+}
+
+bool processOptions(int argc, char* argv[]) {
+    Options opts{};
+    if (!readOptions(argc, argv, opts))
+        return false;
     setOptions(opts);
     return true;
 }

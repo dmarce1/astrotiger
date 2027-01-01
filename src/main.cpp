@@ -15,10 +15,10 @@
 #ifdef OCTOII_CUDA
 #include "fld_startup.hpp"
 #endif
+#include "hpx_worker_traps.hpp"
 #include "options.hpp"
 #include "problems.hpp"
 #include "stack_trace.hpp"
-#include "util.hpp"
 
 int hpx_main(int argc, char* argv[]) {
     try {
@@ -27,7 +27,6 @@ int hpx_main(int argc, char* argv[]) {
             if (options.run.listProblems) {
                 problems::list();
             } else {
-                enableFPE();
                 // Exclude HPX startup, option distribution and shutdown
                 // from matched problem timings. Leave normal CLI output alone.
                 using Clock = std::chrono::steady_clock;
@@ -52,8 +51,9 @@ int main(int argc, char* argv[]) {
 #ifdef OCTOII_CUDA
     auto const fldStartup = fld::gpu::startContext(argc, argv);
 #endif
+    octoII::registerWorkerTraps();
     // HPX sets its own handlers during initialization. The startup callback
-    // also runs on workers that never enter hpx_main.
+    // also runs on worker localities that never enter hpx_main.
     octoII::debug::stacktrace_handler stacktrace;
     hpx::register_startup_function([&stacktrace]() {
         stacktrace.install(hpx::get_locality_id());
