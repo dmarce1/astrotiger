@@ -8,14 +8,15 @@
 #include <string_view>
 #include <vector>
 
-#include "coord/weno.hpp"
-#include "coord_modal_common.hpp"
+#include "coord_weno_step.hpp"
 
 namespace {
 
 using namespace check_modal;
 namespace cw = coord::weno;
 using cf::Index;
+using check_weno::Errors;
+using check_weno::Norm;
 
 using Scalar = cm::Advection<2>::State;
 
@@ -23,33 +24,6 @@ Scalar wave(Point<2> const &x, double t) {
     return {1 + 0.2 * std::sin(2.7 * (x[0] - 0.8 * t) + 0.3) *
         std::cos(2.4 * (x[1] - 0.35 * t) - 0.17)};
 }
-
-struct Norm {
-    long double volume = 0, l1 = 0, l2 = 0;
-    void add(double dv, double e) {
-        volume += dv;
-        l1 += dv * std::abs(e);
-        l2 += dv * e * e;
-    }
-    double one() const { return l1 / volume; }
-    double two() const { return std::sqrt(l2 / volume); }
-};
-
-struct Errors {
-    Norm global, seam;
-    void report(Errors const &previous, double threshold) const {
-        std::cout << " L1=" << global.one() << " L2=" << global.two()
-                  << " seamL1=" << seam.one() << " seamL2=" << seam.two() << std::endl;
-        if (!previous.global.volume) return;
-        std::array const rates{std::log2(previous.global.one() / global.one()),
-            std::log2(previous.global.two() / global.two()),
-            std::log2(previous.seam.one() / seam.one()), std::log2(previous.seam.two() / seam.two())};
-        std::cout << "  rates";
-        for (double p : rates) std::cout << ' ' << p;
-        std::cout << std::endl;
-        for (double p : rates) require(p > threshold, "mapped convergence");
-    }
-};
 
 template <class Op>
 auto band(Op const &op) {
@@ -79,53 +53,15 @@ auto integrals(Op const &op, typename Op::Field const &u) {
     return q;
 }
 
-// Synchronized validation driver. Only the weak constant test contributes to
-// the mean update. Regenerate all higher modes at every RK stage.
 template <class Op>
 Errors evolve(Op const &op, auto const &exact, double end) {
-    using RK = Rk3Stage3<double>;
     using State = typename Op::State;
     auto const seam = band(op);
     auto u = op.project([&](auto const &x) { return exact(x, 0.); });
     auto const initial = integrals(op, u);
-    typename Op::Field stage(op.size());
-    typename Op::Modal::Field modes(op.size()), weak;
-    std::array<long double, Op::fields> outward{};
-    double t = 0, theta = 1;
-    int steps = 0, limited = 0, seamLimited = 0;
-    auto const boundary = [&](auto, auto const &p, double time, auto const &) {
-        return exact(p.x, time);
-    };
-    while (t < end) {
-        double dt = end - t;
-        for (int s = 0; s < RK::stageCount(); ++s) {
-            auto const &v = s ? stage : u;
-            for (Index i = 0; i < op.size(); ++i) {
-                double const a = op.reconstruct(i, v, modes[i]);
-                require(a >= 0, "inadmissible stage");
-                theta = std::min(theta, a);
-                limited += a < 1;
-                seamLimited += a < 1 && seam[i];
-            }
-            auto const balance = op.transport().residual(modes, weak, t + RK::c(s) * dt, boundary);
-            double const rate = balance.rate / (2 * Op::order - 1);
-            if (!s) dt = std::min(dt, 0.35 / rate);
-            require(dt * rate <= 0.65 && t + dt > t, "FV CFL");
-            for (int f = 0; f < Op::fields; ++f)
-                outward[f] += RK::b(s) * dt * balance.boundary[f];
-            double const alpha = !s ? 1 : s == 1 ? 0.25 : RK::b(2);
-            for (Index i = 0; i < op.size(); ++i) {
-                double const ratio = dt / op.cell(i).volume();
-                for (int f = 0; f < Op::fields; ++f) {
-                    double const base = u[i][f];
-                    stage[i][f] = base + alpha * (v[i][f] - base + ratio * weak[i][0][f]);
-                }
-            }
-        }
-        t += dt;
-        stage.swap(u);
-        require(++steps < 1000, "step limit");
-    }
+    check_weno::Ledger<Op> ledger;
+    check_weno::advance(op, u, seam, 0., end, exact, ledger);
+    auto const &[outward, theta, steps, limited, seamLimited] = ledger;
     auto const final = integrals(op, u);
     double budget = 0;
     for (int f = 0; f < Op::fields; ++f) {
@@ -137,15 +73,16 @@ Errors evolve(Op const &op, auto const &exact, double end) {
     constexpr bool gas = Op::fields > 1;
     constexpr int density = gas ? 2 : 0;
     Errors err;
+    typename Op::Modes modes;
     double rhoMin = 1.e30, pMin = 1.e30;
     for (Index i = 0; i < op.size(); ++i) {
-        require(op.reconstruct(i, u, modes[i]) >= 0, "invalid accepted mean");
+        require(op.reconstruct(i, u, modes) >= 0, "invalid accepted mean");
         long double integral = 0, vol = 0;
         auto const box = cf::bounds(op.leaf(i));
         quadrature<2, dg_detail::Rule<10, Quadrature::gaussLegendre>>(
             [&](Point<2> const &s, double w) {
                 auto const g = evaluate(op.root(i), box, s);
-                State const v = Op::Cell::value(modes[i], s);
+                State const v = Op::Cell::value(modes, s);
                 rhoMin = std::min(rhoMin, v[density]);
                 if constexpr (gas) pMin = std::min(pMin, v.getPressure());
                 integral += w * g.J * exact(g.x, end)[density];
@@ -165,7 +102,10 @@ Errors evolve(Op const &op, auto const &exact, double end) {
             for (Index i = 0; i < op.size(); ++i) {
                 if (op.leaf(i).root != 3) continue;
                 auto const s = inverse(op.root(i), cf::bounds(op.leaf(i)), x);
-                if (s) return Op::Cell::value(modes[i], *s).getPressure();
+                if (s) {
+                    require(op.reconstruct(i, u, modes) >= 0, "invalid pressure sample");
+                    return Op::Cell::value(modes, *s).getPressure();
+                }
             }
             throw std::runtime_error("missing shock sample");
         };
