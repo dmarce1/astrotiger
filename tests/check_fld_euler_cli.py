@@ -167,6 +167,13 @@ def main(root):
     patch, _ = run("patch", ["--amr.levels=1", "--amr.subcycle=false",
                               "--amr.layout=patch", "--amr.regridInterval=0"])
     compare_fields(patch.parent / "fld_euler.0.h5", patch, patch)
+    for key, value in (("hydro.fuShuThreshold", 0), ("hydro.dualEnergy.pressureSwitch", .002),
+                       ("hydro.dualEnergy.updateSwitch", .2), ("amr.threshold", .13),
+                       ("amr.regridInterval", 0), ("amr.layout", "patch"), ("amr.blockSize", 4)):
+        changes = [option for option in adaptive if not option.startswith(f"--{key}=")
+                   and not (key == "amr.layout" and option.startswith("--amr.blockSize="))]
+        run("wrong_" + key, [*changes, f"--{key}={value}"], resume=restart,
+            reject="Incompatible fld_euler checkpoint")
     run("wrong_medium", [*adaptive, "--radiation.scattering=60"], resume=restart,
         reject="Incompatible fld_euler checkpoint")
     run("rsla", ["--radiation.clightRsla=2"], reject="full-speed FLD")

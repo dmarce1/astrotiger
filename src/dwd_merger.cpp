@@ -374,8 +374,8 @@ namespace {
         amr::GravityCheckpoint const &gravity) {
         auto const path = (fs::path(s.directory) / "restart.h5").string();
         output_detail::PendingOutput pending(path + ".next");
-        amr::writeCheckpoint(mesh, pending.path, e.cycle, e.time, gravity);
-        pending.owned = true;
+        amr::writeCheckpoint(mesh, pending.prepare(), e.cycle, e.time, gravity);
+        pending.claim();
         metadata<true>(pending.path, s, e, count);
         pending.publish(path);
     }

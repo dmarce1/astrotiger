@@ -16,6 +16,9 @@
 #include <H5Cpp.h>
 #include <gtest/gtest.h>
 #include <silo.h>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "face.hpp"
@@ -24,6 +27,7 @@
 #include "hyper_subgrid.hpp"
 #include "mhd_state.hpp"
 #include "options.hpp"
+#include "pending_output.hpp"
 #include "runge_kutta.hpp"
 #include "silo_output.hpp"
 
@@ -423,6 +427,57 @@ TEST(GridOutput, FailedFrameReplacementPreservesPreviousSnapshot) {
     EXPECT_TRUE(contents(path) == frame);
 }
 
+TEST(GridOutput, RecoverInterruptedWriterWithoutStealingAnActiveOutput) {
+    GridFiles files;
+    using output_detail::PendingOutput;
+    auto const path = files.base + ".csv", tmp = path + ".tmp";
+    std::ofstream(path) << "prior";
+    auto const child = ::fork();
+    ASSERT_GE(child, 0);
+    if (!child) {
+        PendingOutput interrupted(tmp);
+        std::ofstream out;
+        interrupted.open(out);
+        out << "partial" << std::flush;
+        ::_exit(out ? 0 : 1); // deliberately skip destructors
+    }
+    int status;
+    ASSERT_EQ(::waitpid(child, &status, 0), child);
+    ASSERT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    // The sidecar alone is insufficient if a reader still locks the data
+    // or another process has replaced the interrupted file.
+    int const fd = ::open(tmp.c_str(), O_RDWR);
+    ASSERT_GE(fd, 0);
+    EXPECT_EQ(::flock(fd, LOCK_EX | LOCK_NB), 0);
+    EXPECT_THROW(PendingOutput(tmp).reserve(), std::ios_base::failure);
+    EXPECT_EQ(::close(fd), 0);
+    std::filesystem::rename(tmp, tmp + ".saved");
+    std::ofstream(tmp) << "unrelated";
+    EXPECT_THROW(PendingOutput(tmp).reserve(), std::ios_base::failure);
+    std::string preserved;
+    std::ifstream(tmp) >> preserved;
+    EXPECT_EQ(preserved, "unrelated");
+    std::filesystem::rename(tmp + ".saved", tmp);
+    {
+        PendingOutput active(tmp);
+        std::ofstream out;
+        active.open(out);
+        out << "complete";
+        out.close();
+        // Even the gap between data close and rename belongs to this writer.
+        EXPECT_THROW(PendingOutput(tmp).reserve(), std::ios_base::failure);
+        std::string word;
+        std::ifstream(path) >> word;
+        EXPECT_EQ(word, "prior");
+        active.publish(path);
+    }
+    EXPECT_FALSE(std::filesystem::exists(tmp));
+    EXPECT_FALSE(std::filesystem::exists(tmp + ".lock"));
+    std::string word;
+    std::ifstream(path) >> word;
+    EXPECT_EQ(word, "complete");
+}
+
 TEST(GridOutput, CheckpointWritesCleanUpOnlyTheirOwnTemporaryFile) {
     GridFiles files;
     Grid<double, 2, 1> grid;
@@ -448,6 +503,13 @@ TEST(GridOutput, UniformEulerRestartChecksEquationOfStateAndDualEnergySwitches) 
     Grid<double, 2, 2> grid;
     grid.initialize(initSodShockTube<double, 2>);
     grid.writeCheckpoint(path, 4, 0.125);
+    auto &threshold = globalOptions.hydro.fuShuThreshold;
+    double const original = threshold;
+    threshold = original + .15;
+    EXPECT_THROW(grid.readCheckpoint(path), std::runtime_error);
+    threshold = original;
+    H5::H5File(path, H5F_ACC_RDWR).removeAttr("fu_shu_threshold");
+    EXPECT_EQ(grid.readCheckpoint(path).cycle, 4);
     auto& switches = globalOptions.hydro.dualEnergy;
     auto const saved = switches;
     switches.pressureSwitch = 0.01;

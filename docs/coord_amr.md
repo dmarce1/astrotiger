@@ -249,8 +249,13 @@ before opening each dataset and separately rejects
 [external raw storage](https://portal.hdfgroup.org/documentation/hdf5/latest/_h5_d__u_g.html).
 Small records have one row. The file uses little-endian binary64, 64-bit unsigned counters and
 32-bit unsigned leaf coordinates. The writer opens an exclusive sibling
-`.tmp` file and publishes by rename only after closing it. An existing
-temporary file stays untouched. The checksum detects accidental changes
+`.tmp` file and publishes by rename only after closing it. The writer
+holds a separate `.tmp.lock` until publication. After an interrupted write,
+a retry can reclaim the temporary file if both locks are free and the
+recorded identities match. It leaves unknown or busy files untouched.
+If a retry reports a conflict, verify that all writers have stopped, then
+move the temporary file and its lock aside together.
+The checksum detects accidental changes
 to the logical records. It does not authenticate a file.
 
 | Dataset | Stored data |

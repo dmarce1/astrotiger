@@ -21,8 +21,7 @@ public:
         pending_(name_ + ".tmp") {
         if (enabled) {
             out_.exceptions(std::ios::failbit | std::ios::badbit);
-            out_.open(pending_.path, std::ios::noreplace);
-            pending_.owned = true;
+            pending_.open(out_);
         }
     }
 

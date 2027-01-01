@@ -564,8 +564,7 @@ CheckpointTraffic PacketCheckpoint::save(std::string const &path, PacketClock co
     Stream file;
     console([&] {
         file.out.exceptions(std::ios::badbit | std::ios::failbit);
-        file.out.open(pending.path, std::ios::binary | std::ios::noreplace);
-        pending.owned = true;
+        pending.open(file.out, std::ios::binary);
     });
     h.nextID = accepted.nextID;
     h.thermalSteps = accepted.thermalSteps;

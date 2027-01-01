@@ -7,8 +7,11 @@
 #include <fstream>
 #include <iomanip>
 #include <span>
+#include <stdexcept>
+#include <string>
 
 #include "fld_amr.hpp"
+#include "pending_output.hpp"
 
 namespace fld {
 
@@ -17,7 +20,13 @@ struct Profile {
     double length;
     std::size_t groups = 1, patch = 0, used = 0;
 
-    void columns() {
+    void open(output_detail::PendingOutput &pending) {
+        try {
+            pending.open(out);
+        } catch (std::ios_base::failure const &e) {
+            throw std::runtime_error("FLD profile: " + std::string(e.what()));
+        }
+        out.exceptions(std::ios::badbit | std::ios::failbit);
         out << "x,y,z,E,gas_energy";
         for (std::size_t g = 0; g < groups; ++g) out << ",E_g" << g;
         out << ",level,dx\n" << std::setprecision(17);

@@ -570,19 +570,14 @@ GroupStream GroupCheckpoint::save(GroupToken key, std::string const &path,
     console([&] {
         if (!path.empty()) {
             pending.emplace(path + ".tmp");
-            file.emplace(pending->path, H5F_ACC_EXCL);
-            pending->owned = true;
+            file.emplace(pending->prepare(), H5F_ACC_EXCL);
+            pending->claim();
         }
         if (!csv.empty()) {
             text.emplace(csv + ".tmp");
-            auto &out = profile.emplace().out;
-            profile->length = setup.length;
+            profile.emplace().length = setup.length;
             profile->groups = setup.medium.bands.size();
-            out.open(text->path, std::ios::noreplace);
-            require(out.is_open(), "unable to create FLD profile");
-            text->owned = true;
-            out.exceptions(std::ios::badbit | std::ios::failbit);
-            profile->columns();
+            profile->open(*text);
         }
     });
     GroupStream stats;

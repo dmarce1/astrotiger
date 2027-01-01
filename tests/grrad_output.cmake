@@ -49,7 +49,7 @@ run(m1 invalid true 1 "OCTOII_CUDA")
 check_preserved(FALSE)
 
 file(WRITE "${tmp}" "${foreign}")
-run(m1 0 true 1 "octoII:")
+run(m1 0 true 1 "grrad.csv.tmp.*active writer")
 check_preserved(TRUE)
 run(m1 0 false 0 "grrad mode=m1 steps=[1-9]")
 check_preserved(TRUE)
@@ -60,7 +60,7 @@ file(STRINGS "${profile}" rows)
 list(LENGTH rows count)
 list(GET rows 0 header)
 list(GET rows -1 last)
-if(EXISTS "${tmp}" OR NOT count EQUAL 9 OR NOT header STREQUAL "x,E,Fx,Fy,Fz,Pxx"
+if(EXISTS "${tmp}" OR EXISTS "${tmp}.lock" OR NOT count EQUAL 9 OR NOT header STREQUAL "x,E,Fx,Fy,Fz,Pxx"
     OR NOT last MATCHES "^0[.]9375,")
   message(FATAL_ERROR "GR profile was not replaced by a complete eight-cell result")
 endif()

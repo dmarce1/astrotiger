@@ -336,10 +336,7 @@ void writeSiloGrid(std::span<T, extent> first, std::string const &base, int cycl
     output_detail::PendingOutput pending(filename + ".tmp");
     // Reserve the path ourselves. Some Silo HDF5 builds reject
     // DB_NOCLOBBER even when the file does not yet exist.
-    if (!std::ofstream(pending.path, std::ios::noreplace)) {
-        throw std::runtime_error("Cannot create temporary Silo output " + pending.path);
-    }
-    pending.owned = true;
+    pending.reserve();
     std::unique_ptr<DBfile, decltype(&DBClose)> file(
         DBCreate(pending.path.c_str(), DB_CLOBBER, DB_LOCAL, "OctoII", DB_HDF5), DBClose);
     std::unique_ptr<DBoptlist, decltype(&DBFreeOptlist)> options(DBMakeOptlist(3), DBFreeOptlist);

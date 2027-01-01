@@ -442,17 +442,12 @@ GrayStream GrayCheckpoint::save(Token key, std::string const &path,
     std::optional<Profile> profile;
     console([&] {
         if (!path.empty()) {
-            file.emplace(pending.path, H5F_ACC_EXCL);
-            pending.owned = true;
+            file.emplace(pending.prepare(), H5F_ACC_EXCL);
+            pending.claim();
         }
         if (!csv.empty()) {
-            auto &out = profile.emplace().out;
-            profile->length = owner.setup().length;
-            out.open(text.path, std::ios::noreplace);
-            require(out.is_open(), "unable to create FLD profile");
-            text.owned = true;
-            out.exceptions(std::ios::badbit | std::ios::failbit);
-            profile->columns();
+            profile.emplace().length = owner.setup().length;
+            profile->open(text);
         }
     });
     if (!path.empty()) {

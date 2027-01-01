@@ -272,8 +272,8 @@ public:
         validate(run);
         output_detail::PendingOutput pending(path + ".tmp");
         try {
-            H5::H5File file(pending.path, H5F_ACC_EXCL);
-            pending.owned = true;
+            H5::H5File file(pending.prepare(), H5F_ACC_EXCL);
+            pending.claim();
             Archive<true> io{file};
             controls(io, run.params_, run.pressureSwitch_);
             Count count = run.op_.size();

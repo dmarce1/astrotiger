@@ -337,8 +337,7 @@ void Checkpoint::save(std::string const &path, Grid const &grid, Radiation const
 
     output_detail::PendingOutput pending(path + ".tmp");
     Archive<false> io;
-    io.file.open(pending.path, std::ios::binary | std::ios::noreplace);
-    pending.owned = true;
+    pending.open(io.file, std::ios::binary);
     controls(io, c, clock);
     history(io, clock, diagnostics);
     io.row(cells, count);

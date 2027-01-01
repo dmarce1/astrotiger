@@ -376,8 +376,8 @@ public:
             if (links.me) return;
             h.gas = blocks(run.gas().layout(), run.parameters_.gas);
             h.dust = blocks(run.leaves().layout(), run.parameters_.dust);
-            file = std::make_unique<H5::H5File>(temp.path, H5F_ACC_EXCL);
-            temp.owned = true;
+            file = std::make_unique<H5::H5File>(temp.prepare(), H5F_ACC_EXCL);
+            temp.claim();
             header<true>(*file, run.parameters_, h, thermal);
             std::vector<Block>().swap(h.gas);
             std::vector<Block>().swap(h.dust);
