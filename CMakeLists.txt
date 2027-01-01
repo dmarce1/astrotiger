@@ -2093,6 +2093,7 @@ if(BUILD_TESTING)
   target_compile_options(fld_tests PRIVATE
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
   gtest_discover_tests(fld_tests)
+  include(cmake/fld_helmholtz.cmake)
   add_executable(boltzmann_tests tests/test_boltzmann.cpp)
   target_link_libraries(boltzmann_tests PRIVATE cosmology GTest::gtest_main)
   target_compile_options(boltzmann_tests PRIVATE ${CXX_FLAGS}
