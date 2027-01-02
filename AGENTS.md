@@ -5,6 +5,13 @@ requirement. Minimize memory use, memory traffic and instruction count in every
 change. Give memory a slight priority when they conflict. Minimize both bytes
 and messages between localities. Benchmark tradeoffs on the target workload.
 
+## No Fortran
+
+Never use Fortran in OctoII. Do not write, import, generate, compile, link
+or run Fortran code, or require a Fortran compiler. This rule covers the
+solver, dependencies, tools, tests, benchmarks and reference calculations.
+Keep legacy Fortran paths disabled. Use C++ or CUDA C++ for replacements.
+
 ## Physical constants
 
 All physical constants must originate in [PhysicalConstants](include/physical_constants.hpp),
@@ -20,8 +27,9 @@ an `L` suffix, all published digits, and an inline citation giving the
 authoritative edition, URL or DOI, CGS units (Gaussian for electromagnetism)
 and exact or measured status. Derive other constants at compile time in
 `long double` and document the equation. Update the
-[reference table](docs/physical_constants.md) and regenerate the Python and
-Fortran bindings directly from C++ using `tools/generate_physical_constants.py`.
+[reference table](docs/physical_constants.md) and regenerate only the Python
+bindings from C++. The current `tools/generate_physical_constants.py` also
+writes Fortran bindings, so separate the Python output before regenerating.
 Run `python3 -B tests/check_physical_constants.py` and the
 `Physics.ConstantBindings` CTest. A deliberate independent reference assertion
 belongs in the dedicated physical constants verification test with its source.
