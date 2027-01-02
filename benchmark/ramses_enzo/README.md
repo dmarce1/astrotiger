@@ -160,6 +160,7 @@ from each tree, with `driver` set to the same absolute path and `out` to
 a different output directory for each revision, use Bash and GCC as follows.
 
 ```bash
+export TMPDIR=/var/tmp
 mkdir -p "$out"
 # Use the probe's coordinate grid even when comparing a pre-library checkout.
 grid="$(dirname "$driver")/../../data"

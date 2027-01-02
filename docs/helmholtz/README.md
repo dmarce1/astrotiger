@@ -16,9 +16,11 @@ Run these commands from the OctoII root. The standalone build uses the same
 [helmholtz_data](../../data/helmholtz/) library as the solver.
 
 ```sh
-cmake -S src/helmholtz -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
-cmake --build build -j 1
-./build/helmholtz_example 1e8 1e6 12 6
+export TMPDIR=/var/tmp
+build=$(mktemp -d /var/tmp/octoii_helmholtz.XXXXXXXX)
+cmake -S src/helmholtz -B "$build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+cmake --build "$build" -j 1
+"$build/helmholtz_example" 1e8 1e6 12 6
 ```
 
 ```cpp
@@ -41,7 +43,7 @@ With `add_subdirectory(src/helmholtz)`, link against `helmholtz::helmholtz`. Ins
 provides `find_package(helmholtz CONFIG REQUIRED)` and the same target:
 
 ```sh
-cmake --install build --prefix /your/install/prefix
+cmake --install "$build" --prefix /your/install/prefix
 ```
 
 The installed package contains the library, headers, CMake configuration, and
@@ -259,18 +261,22 @@ have not been replaced with a different EOS model.
 Regular tests use only C++ and the preserved upstream data for integrity checks:
 
 ```sh
-cmake -S src/helmholtz -B build -DBUILD_TESTING=ON
-cmake --build build -j 1
-ctest --test-dir build --output-on-failure -j 1
+export TMPDIR=/var/tmp
+build=$(mktemp -d /var/tmp/octoii_helmholtz.XXXXXXXX)
+cmake -S src/helmholtz -B "$build" -DBUILD_TESTING=ON
+cmake --build "$build" -j 1
+ctest --test-dir "$build" --output-on-failure -j 1
 ```
 
 For independent comparison against the original Fortran, enable the optional
 oracle (requires a Fortran compiler and Python 3):
 
 ```sh
-cmake -S src/helmholtz -B build -DBUILD_TESTING=ON -DHELMHOLTZ_FORTRAN_VALIDATION=ON
-cmake --build build -j 1
-ctest --test-dir build --output-on-failure -j 1
+export TMPDIR=/var/tmp
+build=$(mktemp -d /var/tmp/octoii_helmholtz.XXXXXXXX)
+cmake -S src/helmholtz -B "$build" -DBUILD_TESTING=ON -DHELMHOLTZ_FORTRAN_VALIDATION=ON
+cmake --build "$build" -j 1
+ctest --test-dir "$build" --output-on-failure -j 1
 ```
 
 The oracle compiles the upstream routines without the example main program and
