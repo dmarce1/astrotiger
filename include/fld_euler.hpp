@@ -53,6 +53,10 @@ public:
     double time() const;
     std::size_t steps() const;
 
+    // Collective on all owners before changing candidateGas(). Returns the
+    // radiation timestep bound in code units, or infinity for fixed material.
+    double radiationStepLimit() const;
+
     // Advance one accepted gas interval. The gas may subcycle internally.
     // A source, diffusion or acceptance failure rolls back both media.
     EulerStep advance(double stop, amr::TimeStepping stepping = amr::TimeStepping::synchronized,

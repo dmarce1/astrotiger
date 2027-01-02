@@ -57,6 +57,10 @@ std::size_t Euler::ownedCells() const { return impl_->offsets.back(); }
 double Euler::time() const { return impl_->time; }
 std::size_t Euler::steps() const { return impl_->steps; }
 
+double Euler::radiationStepLimit() const {
+    return impl_->medium.fixedMaterial ? std::numeric_limits<double>::infinity() : impl_->stepLimit();
+}
+
 std::span<double const> Euler::radiation(std::size_t p) const {
     auto const &a = impl_->offsets;
     if (p >= gas().size()) throw std::out_of_range("FLD patch index");
