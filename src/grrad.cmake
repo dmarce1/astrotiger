@@ -21,9 +21,11 @@ if(BUILD_TESTING)
   add_executable(grrad_tests
     tests/test_grrad.cpp
     tests/test_grrad_angles.cpp
+    tests/test_grrad_fixed_magnetic_pulse.cpp
     tests/test_grrad_dg.cpp
     tests/test_grrad_diffusion.cpp
     tests/test_grrad_fld.cpp
+    tests/test_grrad_live_metric_first_step.cpp
     tests/test_grrad_spectrum.cpp
     src/pn_cartesian.cpp)
   target_link_libraries(grrad_tests PRIVATE gr_radiation GTest::gtest_main)
