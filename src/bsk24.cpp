@@ -4,21 +4,13 @@
 #include <stdexcept>
 
 #include "bsk24.hpp"
+#include "bsk24_segments.hpp"
 
 namespace valencia {
 namespace {
 
-struct Segment {
-    double rho, ratio, epsilon, slope; // P/rho and d log(P/rho)/d log(rho)
-
-    constexpr double hMinusOne() const {
-        return epsilon + ratio;
-    }
-};
-
-constexpr Segment table[] = {
-#include "bsk24_segments.inc"
-};
+using bsk24::Segment;
+using bsk24::table;
 
 // The surface extension shares the first interval's slope. At interior
 // knots take the right derivative, at the last knot the left derivative.

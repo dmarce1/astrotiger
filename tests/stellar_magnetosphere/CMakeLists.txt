@@ -8,6 +8,8 @@ add_library(stellar_surface STATIC
   ${root}/src/stellar_magnetosphere.cpp
   ${root}/src/grmhd.cpp ${root}/src/valencia.cpp ${root}/src/fo_ccz4.cpp
   ${root}/src/bsk24.cpp ${root}/src/tov.cpp ${root}/src/rotating_star.cpp)
+include("${root}/cmake/bsk24_data.cmake")
+target_link_libraries(stellar_surface PRIVATE bsk24_data)
 target_include_directories(stellar_surface PUBLIC ${root}/include)
 target_compile_features(stellar_surface PUBLIC cxx_std_23)
 target_compile_options(stellar_surface PUBLIC -fno-fast-math -ffp-contract=off)

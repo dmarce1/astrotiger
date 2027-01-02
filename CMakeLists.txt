@@ -306,13 +306,14 @@ target_link_libraries(linear_gr PUBLIC dg_transforms)
 
 add_subdirectory(src/mcfld)
 
+include(cmake/bsk24_data.cmake)
 add_library(fo_ccz4 STATIC src/fo_ccz4.cpp src/fo_ccz4_run.cpp
   src/kerr_schild.cpp src/kerr_schild_run.cpp
   src/schwarzschild_puncture.cpp src/schwarzschild_puncture_run.cpp
   src/valencia.cpp src/valencia_coupled.cpp src/valencia_run.cpp
   src/valencia_atmosphere.cpp src/bsk24.cpp src/tov.cpp src/rotating_star.cpp src/tov_run.cpp
   src/grmhd.cpp src/grmhd_coupled.cpp)
-target_link_libraries(fo_ccz4 PUBLIC dg_transforms)
+target_link_libraries(fo_ccz4 PUBLIC dg_transforms PRIVATE bsk24_data)
 
 add_executable(ffe_pulsar benchmark/ffe/main.cpp)
 target_link_libraries(ffe_pulsar PRIVATE dg_transforms)

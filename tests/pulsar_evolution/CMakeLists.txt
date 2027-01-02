@@ -16,6 +16,8 @@ add_library(pulsar_sources STATIC
     ../../src/valencia.cpp
     ../../src/valencia_atmosphere.cpp
     ../../src/valencia_coupled.cpp)
+include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/bsk24_data.cmake")
+target_link_libraries(pulsar_sources PRIVATE bsk24_data)
 target_include_directories(pulsar_sources PUBLIC ../../include)
 target_compile_features(pulsar_sources PUBLIC cxx_std_23)
 

@@ -1,15 +1,15 @@
 # BSk24 cold neutron-star data
 
-The coefficients in `src/bsk24_segments.inc` come from the zero-temperature,
+The coefficients in [bsk24_data](../src/bsk24_segments.cpp) come from the zero-temperature,
 beta-equilibrated [CompOSE PCP(BSK24) table 253](https://compose.obspm.fr/eos/253).
 The underlying model is described by [Goriely, Chamel & Pearson (2013)](https://doi.org/10.1103/PhysRevC.88.024308)
 and [Pearson et al. (2018)](https://doi.org/10.1093/mnras/sty2413).
 See the [CompOSE data sheet](https://compose.obspm.fr/download/1D/NS/Skyrme/BSK24/eos.pdf)
 and the archive README for the crust updates and full references.
 
-The build uses the checked-in coefficients directly. To regenerate them,
+The `bsk24_data` library stores all four columns as hexadecimal binary64 literals. To regenerate them,
 download [eos.zip](https://compose.obspm.fr/download/1D/NS/Skyrme/BSK24/eos.zip)
-and run `python3 third_party/bsk24/import.py /path/to/eos.zip`. The importer
+and run `python3 tools/bsk24/import.py /path/to/eos.zip`. The importer
 checks SHA-256 digests of the two input files before writing. It uses
 `eos.nb` for baryon number density $n$ and the fourth column of `eos.thermo`
 for $q=P/n$. At the first knot the total energy per baryon is

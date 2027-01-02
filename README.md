@@ -4300,7 +4300,7 @@ short runs do not establish long-term stability.
 
 ### BSk24 neutron stars
 
-Both TOV problems accept a cold [BSk24 crust and core](third_party/bsk24/README.md)
+Both TOV problems accept a cold [BSk24 crust and core](docs/BSK24.md)
 with a gamma-law thermal extension. The original polytrope remains the
 default. For the hybrid EOS, `hydro.gamma` sets $1<\Gamma_{\rm th}\le2$
 and defaults to 1.75. For example,
