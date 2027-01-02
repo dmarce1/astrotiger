@@ -134,7 +134,8 @@ transfer hooks and transactional regridding across these maps.
 ## Validation
 
 Include [the CMake fragment](../cmake/coord_amr.cmake) with `BUILD_TESTING`.
-Build `coord_amr_transfer`, `coord_amr_evolution` and `coord_amr_checkpoint` and run
+Build `coord_amr_transfer`, `coord_amr_evolution`, `coord_amr_checkpoint` and
+`coord_amr_transaction` and run
 `ctest -V -R '^Coord[.]AMR[.]'`. The original transfer and evolution checks used
 base `13dd6fcc`, GCC 15.2 native
 C++23, `-fno-fast-math -ffp-contract=off`. Both tests ran in Release
@@ -334,3 +335,48 @@ An independent scratch comparison against that source also matched
 the initial state and all 479 accepted steps across widths 4, 8 and 16,
 including field bits, leaves, time, splits, merges and accumulated
 boundary and transfer amounts.
+
+## Transaction fixture
+
+[DiskTransaction](../include/coord/amr_transaction.hpp) holds one participant's
+accepted layout, placement, opaque routes, local rows and disk ledger.
+Initialization and v1 load supply a validated endpoint and a fresh, nonzero
+run identity. Keep that object alive across calls to the step driver.
+The driver binds the ticket to the stage and operation when it exchanges
+data. It owns agreement on parameters, peer routes and generation, physical
+validation, draining, voting and the publication barrier.
+
+A trial uses the accepted step and generation plus an increasing attempt
+number. The attempt counter survives a veto. Only a drained numerical failure
+permits a retry at half the failed step, with at most twelve retries.
+A protocol failure retires the stream. A no-op event advances the event
+clock once. A topology or placement change requires a replacement layout
+and advances the generation once on commit.
+
+After constructing and inspecting each private candidate, check every
+participant's ready status against the same ticket and prospective
+generation. A negative vote discards all candidates. After unanimity,
+publish by local nonthrowing swaps, wait for all sites to finish, then
+confirm before admitting readers or another trial. Access is serialized by
+the driver. A lost participant during publication requires recovery from
+the last good checkpoint.
+
+[Coord.AMR.transaction](../tests/coord_amr_transaction.cpp) uses three
+in-process participants, one empty. It reconstructs the old field by leaf
+key and repeats the serial RK and weighted transfer using the uninterrupted
+disk's target geometry. It compares every accepted ledger and all coefficient
+bits through step 64. At step 16 the expected candidate has 113 leaves.
+The test injects missing and duplicate rows, a wrong writer, invalid final
+density, illegal owner, wrong event and split counts and an empty-site
+veto. Separate rejections cover an incomplete merge and an owner reversal.
+Each rejection must preserve the addresses and contents of the accepted
+storage. Additional controls exercise a clean reduced step, retry exhaustion,
+counter overflow, a poisoned stream, signed zeros on moving rows and a
+stale ticket after a serial HDF5 reload.
+
+The test-only row feed and collective decisions are local. The fixture
+does not exercise HPX delivery, process loss or restart across locality
+counts. The [p4est partitioning work](https://doi.org/10.1137/100791634)
+and [AMReX checkpoint example](https://amrex-codes.github.io/amrex/tutorials_html/GuidedTutorials.html)
+inform the placement and uninterrupted comparison respectively. The exact
+trial, vote and rollback contract is specific to this disk demonstration.
