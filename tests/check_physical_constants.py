@@ -17,13 +17,13 @@ from tools import physical_constants as pc
 EXEMPT = {
     "include/physical_constants.hpp",
     "tools/physical_constants.py",
-    "third_party/helmholtz/tests/physical_constants.inc",
+    "tests/helmholtz/physical_constants.inc",
     "tests/check_physical_constants.cpp",
-    "third_party/helmholtz/third_party/timmes/const.dek",
-    "third_party/helmholtz/third_party/timmes/helmholtz.f90",
+    "tests/helmholtz/timmes/const.dek",
+    "tests/helmholtz/timmes/helmholtz.f90",
 }
 TABLES = {"data/bsk24/bsk24_segments.cpp", "src/m34_predict.hpp"}
-DATA_PREFIX = ("data/opal/", "data/tops/", "third_party/helmholtz/src/embedded/")
+DATA_PREFIX = ("data/opal/", "data/tops/", "data/helmholtz/embedded/")
 SUFFIX = {
     ".c", ".cc", ".cpp", ".cu", ".cuh", ".f", ".f90", ".h", ".hh", ".hpp",
     ".ipp", ".in", ".dek", ".cmake", ".py", ".sh", ".yml", ".yaml", ".inc",

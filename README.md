@@ -48,6 +48,11 @@ For gray implicit Monte Carlo coupled to deterministic diffusion, see
 For constant-density burns, see [Nuclear networks](NUCLEAR.md).
 For the helium-triggered white dwarf binary, see [Mehta Double_Det](DWD_MERGER.md).
 
+The [data directory](data/) contains four separately compiled table libraries.
+`bsk24_data` and `helmholtz_data` supply the neutron-star and stellar equations
+of state. `opal_data` and `tops_data` supply the opacity tables. All four use
+hexadecimal C++ literals and require no runtime data files.
+
 OctoII includes the [block floating point library](docs/bfp/README.md) for CPUs and CUDA.
 The [DG benchmark](benchmark/dg_bfp/README.md) uses its header-only `bfp` CMake target.
 Build the [standalone tests and measurements](benchmark/bfp/CMakeLists.txt)
@@ -1127,14 +1132,15 @@ and falls to zero at 0.4. The radial pressure gradient balances rotation.
 #### Helmholtz equation of state
 
 The default build uses the ideal-gas solver. With `OCTOII_HELMHOLTZ=ON` or a
-nuclear network enabled, CMake 3.25 or newer builds the shared
-`helmholtz::helmholtz` target from [the bundled C++23 library](third_party/helmholtz/README.md).
-The source is a verbatim snapshot of
-[dmarce1/helmholtz at c5ada4f](https://github.com/dmarce1/helmholtz/tree/c5ada4f1e10ee5eae159758b404b98187027ca81).
-OctoII needs no separate Helmholtz package, checkout or download.
-The 21 generated files in `third_party/helmholtz/src/embedded/` supply the
-table at runtime. The original `data/helm_table.dat` in that library is for
-validation and regeneration. See the [Timmes attribution and checksums](third_party/helmholtz/THIRD_PARTY_NOTICES.md).
+nuclear network enabled, CMake 3.25 or newer builds
+[OctoII’s Helmholtz EOS](docs/helmholtz/README.md) from `src/helmholtz/`.
+The implementation originated in
+[dmarce1/helmholtz at c5ada4f](https://github.com/dmarce1/helmholtz/tree/c5ada4f1e10ee5eae159758b404b98187027ca81)
+and now uses OctoII’s shared physical constants. No separate checkout or
+package is needed. The `helmholtz::helmholtz` target links `helmholtz_data`,
+which compiles 21 hexadecimal fields from [data/helmholtz/embedded/](data/helmholtz/embedded/).
+The original `data/helmholtz/helm_table.dat` is for validation and regeneration.
+See the [Timmes attribution and checksums](docs/helmholtz/THIRD_PARTY_NOTICES.md).
 
 ```sh
 cmake -S . -B build_helm -DCMAKE_BUILD_TYPE=Release -DOCTOII_HELMHOLTZ=ON
@@ -1149,7 +1155,7 @@ tests. For a standalone check against Timmes' original routines, use a
 Fortran compiler and Python 3 with the following commands.
 
 ```sh
-cmake -S third_party/helmholtz -B build_eos -DCMAKE_BUILD_TYPE=Release \
+cmake -S src/helmholtz -B build_eos -DCMAKE_BUILD_TYPE=Release \
   -DBUILD_TESTING=ON -DHELMHOLTZ_FORTRAN_VALIDATION=ON
 cmake --build build_eos
 ctest --test-dir build_eos --output-on-failure

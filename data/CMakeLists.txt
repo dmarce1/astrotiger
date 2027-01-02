@@ -14,3 +14,5 @@ foreach(target IN ITEMS opal_data tops_data)
   target_compile_features(${target} PRIVATE cxx_std_17)
   target_include_directories(${target} INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}")
 endforeach()
+
+add_subdirectory(helmholtz)

@@ -29,7 +29,7 @@ ctest --test-dir build_19 -R '([.]Nuclear[.]|^Problems[.]Nuclear)' --output-on-f
 ```
 
 The burn holds density fixed and updates temperature using the fully ionized
-[Helmholtz EOS](third_party/helmholtz/README.md). With no overrides it
+[Helmholtz EOS](docs/helmholtz/README.md). With no overrides it
 burns pure `He-4` at 10⁷ g/cm³ and 10⁹ K for 10⁻⁸ s. Supply one isotope or a
 single chemistry mixture by mass, with explicit mass numbers. Use `H-1` for
 free protons and `neutron` for free neutrons where available. The driver

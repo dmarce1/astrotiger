@@ -11,8 +11,12 @@ EOS evaluation itself takes place at runtime.
 
 ## Build and use
 
+Run these commands from the OctoII root. The standalone build uses the same
+[EOS sources](../../src/helmholtz/), [headers](../../include/helmholtz/) and
+[helmholtz_data](../../data/helmholtz/) library as the solver.
+
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+cmake -S src/helmholtz -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
 cmake --build build -j 1
 ./build/helmholtz_example 1e8 1e6 12 6
 ```
@@ -33,7 +37,7 @@ double const dp_drho = state.total.pressure.d_density;
 double const sound_speed = state.response.newtonian_sound_speed; // cm/s, Newtonian hydro
 ```
 
-With `add_subdirectory`, link against `helmholtz::helmholtz`. Installation also
+With `add_subdirectory(src/helmholtz)`, link against `helmholtz::helmholtz`. Installation also
 provides `find_package(helmholtz CONFIG REQUIRED)` and the same target:
 
 ```sh
@@ -255,7 +259,7 @@ have not been replaced with a different EOS model.
 Regular tests use only C++ and the preserved upstream data for integrity checks:
 
 ```sh
-cmake -S . -B build -DBUILD_TESTING=ON
+cmake -S src/helmholtz -B build -DBUILD_TESTING=ON
 cmake --build build -j 1
 ctest --test-dir build --output-on-failure -j 1
 ```
@@ -264,20 +268,20 @@ For independent comparison against the original Fortran, enable the optional
 oracle (requires a Fortran compiler and Python 3):
 
 ```sh
-cmake -S . -B build -DBUILD_TESTING=ON -DHELMHOLTZ_FORTRAN_VALIDATION=ON
+cmake -S src/helmholtz -B build -DBUILD_TESTING=ON -DHELMHOLTZ_FORTRAN_VALIDATION=ON
 cmake --build build -j 1
 ctest --test-dir build --output-on-failure -j 1
 ```
 
 The oracle compiles the upstream routines without the example main program and
-uses OctoII’s generated [CGS constants](../../docs/physical_constants.md). It compares all 126 assigned outputs for 2,264 states spanning the
+uses OctoII’s generated [CGS constants](../physical_constants.md). It compares all 126 assigned outputs for 2,264 states spanning the
 table, four compositions, grid endpoints and adjacent floats, random interiors,
 both Coulomb fits, and the suppression fallback. Embedded and file-loaded paths
 must agree. Separate tests check every embedded double against the original data,
 analytic components, finite-difference derivatives, Maxwell residuals, error
 handling, batching, and concurrent use.
 
-`tools/embed_table.py` reproducibly regenerates the private constants from the
+[tools/embed_table.py](../../tools/embed_table.py) reproducibly regenerates the private constants from the
 checksum-verified original table. This is a maintenance tool, not a build step.
 See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for source attribution and
 checksums. Numerical equivalence tests are not application-level simulation or
@@ -288,8 +292,8 @@ disabled: all four release tests passed. The 285,264 compared EOS outputs agreed
 exactly as parsed binary64 values; all 2,283,561 embedded entries matched the file
 bit for bit. All three C++ tests also passed AddressSanitizer and UndefinedBehaviorSanitizer.
 Leak checking was disabled because LeakSanitizer cannot operate under the execution
-environment's tracing restrictions. A separate source copy without the `data/`
-directory built and installed a shared library, and an independent
+environment's tracing restrictions. A separate source copy without the original `helm_table.dat`
+file built and installed a shared library, and an independent
 `find_package` consumer evaluated the EOS successfully using that installation.
 
 The temperature-inversion test additionally covers energy/entropy round trips,

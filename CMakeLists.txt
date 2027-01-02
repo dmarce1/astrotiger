@@ -590,7 +590,7 @@ if(OCTOII_NUCLEAR_NETWORK AND NOT OCTOII_NUCLEAR_NETWORK MATCHES
 endif()
 
 if(OCTOII_HELMHOLTZ OR OCTOII_NUCLEAR_NETWORK)
-  add_subdirectory(third_party/helmholtz)
+  add_subdirectory(src/helmholtz)
   set_property(TARGET helmholtz_example PROPERTY EXCLUDE_FROM_ALL TRUE)
 endif()
 

@@ -10,7 +10,7 @@ Three calculations address different questions.
   shock speed supplied as input. It cannot establish ignition or select a speed.
 
 The planar calculations share the [network](NUCLEAR.md) and [Helmholtz
-EOS](third_party/helmholtz/README.md) with the mesh. They use their own 1D
+EOS](docs/helmholtz/README.md) with the mesh. They use their own 1D
 integrators. The coarse front tests below do **not** establish physical
 critical radii or demonstrate a merger detonation.
 

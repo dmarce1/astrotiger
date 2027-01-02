@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = ROOT / "include" / "physical_constants.hpp"
 PYTHON = ROOT / "tools" / "physical_constants.py"
-FORTRAN = ROOT / "third_party" / "helmholtz" / "tests" / "physical_constants.inc"
+FORTRAN = ROOT / "tests" / "helmholtz" / "physical_constants.inc"
 
 FORTRAN_NAMES = {
     "pi": "pi",

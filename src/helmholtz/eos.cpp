@@ -1,6 +1,5 @@
 // C++23 translation of F. X. Timmes's helmholtz.f90.
-// Original constants and arithmetic are retained for reference equivalence.
-// See THIRD_PARTY_NOTICES.md and third_party/timmes/ for provenance.
+// See docs/helmholtz/THIRD_PARTY_NOTICES.md and tests/helmholtz/timmes/ for provenance.
 #include <algorithm>
 #include <array>
 #include <cmath>
