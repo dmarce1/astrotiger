@@ -127,7 +127,7 @@ auto snapshot(Euler const &s) {
 void stepLimits() {
     // The second locality has no cells on this layout, but must still
     // participate in the moving-material reduction.
-    Euler::Layout const single{{0, amr::Region<3>(width)}};
+    fld::Layout const single{{0, amr::Region<3>(width)}};
     auto const counters = [](Euler const &s) {
         auto const &gas = s.gas();
         return std::array{s.ownedCells(), gas.payloadBytes(), gas.packets(),
@@ -144,7 +144,7 @@ void stepLimits() {
         require(counts == counters(fixed), "Fixed step limit changed counters");
     }
 
-    auto const moving = [&](Euler::Layout const &grid, bool singlePatch) {
+    auto const moving = [&](fld::Layout const &grid, bool singlePatch) {
         constexpr double velocity = .04;
         Euler s(grid, width, {0., 30., 1.}, material(velocity), pulse);
         auto const before = snapshot(s);
