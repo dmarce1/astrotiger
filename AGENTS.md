@@ -89,20 +89,29 @@ files.
 
 ## Completing OctoII tasks
 
-Until the user changes this instruction, all OctoII conversations and
-agents must follow these steps for every current and future task that changes
-the repository.
+Apply this rule to every OctoII chat, including master, on every prompt.
 
-1. Commit only the completed work on your branch. Reconcile with the latest
-   `main` and verify the combined changes.
-2. Coordinate with the other owners. Under `/tmp/octoII_main_merge.lock`,
-   merge your verified branch into local `main` and immediately fast-forward
-   your branch to the resulting `main` commit.
-3. Push both `main` and your branch to `origin` on GitHub. For example, run
-   `git push --atomic origin main <branch>` with your actual branch name.
-   Verify that both remote branches contain the merged commit and report
-   the result in the shared handoff.
+1. Before ending a prompt that changes repository files, check ownership,
+   the assigned branch and the diff. Stage only your own changes by explicit
+   path or hunk, including new project files. Make small, coherent commits.
+   Push your assigned branch to the matching branch on `origin` before
+   replying. Do this even if the larger task is unfinished. Mark incomplete
+   work as such and keep it on its feature branch. Preserve pinned experiments.
+2. Verify the local, remote-tracking and live GitHub commits agree. Include
+   the branch, commit, paths, checks and remaining limitations in your
+   handoff. Report a blocker promptly if a safe push is impossible. Keep
+   handoffs, private data, logs, build output and unrelated changes out of
+   Git. Read-only prompts require no empty commit or redundant push.
+3. Integrate each independently ready change as it clears review. Do not
+   wait for the full project or campaign. Master coordinates integration.
+   Reconcile with current `main`, verify the combined change and check scope
+   and branch tips again under `/tmp/octoII_main_merge.lock`. Serialize Git
+   updates with this lock. Keep builds and tests outside the lock.
+4. Merge the verified branch into local `main` and immediately fast-forward
+   its worktree to the resulting `main` commit. Push both together with
+   `git push --atomic origin main <branch>`. Verify both local, tracking
+   and live GitHub heads against the merge commit and record the result.
+   For a change made directly on assigned `main`, push and verify `main`.
 
 If a push is rejected, preserve the other work, reconcile and retest as
-needed, then retry. Never force-push. Report any remaining blocker. A task
-with no repository changes needs no empty commit.
+needed, then retry. Never force-push. Report any remaining blocker.
