@@ -135,3 +135,41 @@ use shared mortars for nonconforming quadrilaterals and hexahedra.
 [Kopriva et al.](https://arxiv.org/abs/1809.05206) distinguish volume
 and surface conditions for free-stream preservation. No direct precedent
 was found for this particular combination with OctoII's HPX owner protocol.
+
+## Variable-row disk packet fixture
+
+`Coord.ForestPackets` is an in-process protocol fixture. It uses the same
+linear modal Gauss rules and integer traversal as the disk. It does not
+start HPX, solve Euler, publish a candidate or change the fixed-row
+`Exchange` API. The driver must keep layout spans immutable and alive,
+validate both face plans before migration, agree the complete setup,
+and supply fresh trial identities and a unanimous vote.
+
+The node offset is a prefix sum for one directed peer pair in
+`forest::plan` order. Both rows start at five times this offset in doubles.
+Use the larger actual rule, with the owner breaking ties. Keep node order
+when reflecting the peer argument. The mock flux stands in for a single
+weighted solve. Exchange signs +1 and −1 become −1 and +1 for weak lifts.
+Stage remote rows before replaying the incident list in serial order.
+
+For disk levels [0,0,0,1,0] with the core alone on site 0, the expected
+peer indices are [2,1,7,5,3]. The reversed +Y seam supplies the last two
+tiles. Offsets [0,24,48,72,87,102] give 510 doubles in each direction, or
+8,160 payload bytes per stage. The mixed placement on levels [0,1,0,0,0]
+has 24 and 102 remote nodes solved on the two sites, totaling 10,080 bytes.
+Each nonempty packet also has 13 fixed-width words for the trial, operation,
+sites, extents and numerical status. Setup descriptors are separate.
+
+A migration row contains fifteen doubles in constant, y, x mode order.
+A split source slot names the old parent, with the member selecting the
+new child. A merge destination names the new parent, with the member
+selecting the old child. The fixture moves six rows one way and one back.
+It reverses the transition to check a merge with missing local siblings.
+
+The packet checks assume the agreed plan is immutable. Row order is
+validated at setup and by the sender's ordered offsets. There are no
+per-row identifiers in the payload. A transport adapter must authenticate
+the sender against the expected HPX peer, bound the wait for missing
+traffic, drain outstanding operations, and retire a failed stream.
+`Inbox::finish` checks completeness at that boundary. Numerical rejection
+discards scratch after drainage and is distinct from protocol failure.
