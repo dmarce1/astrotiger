@@ -266,7 +266,7 @@ void negative(std::string const &path) {
     // A conflicting temporary name must preserve both the previous checkpoint
     // and the unrelated temporary file.
     std::ofstream(path + ".tmp") << "reserved";
-    rejects([&] { Checkpoint::save(path, live); }, "Disk checkpoint write failed");
+    rejects([&] { Checkpoint::save(path, live); }, "Cannot reserve temporary output");
     require(fs::file_size(path + ".tmp") == 8, "overwrote conflicting file");
     identical(saved, Checkpoint::load(path, p));
     std::cout << "rejected=" << failures << " with unchanged live storage\n";
