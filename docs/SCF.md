@@ -492,7 +492,7 @@ map. The reported iteration count includes seed preparation.
 
 ## Using and checking a model
 
-Link the `gravity` target and include [scf.hpp](include/scf.hpp).
+Link the `gravity` target and include [scf.hpp](../include/scf.hpp).
 
 ```cpp
 scf::Parameters p;
@@ -523,7 +523,7 @@ The virial error $|2T+W+3\int P\,dV|/|W|$ uses the last Poisson field.
 It measures a separate discretization error. Refine the grid and compare
 both diagnostics before using a model for evolution.
 
-[The tests](tests/test_scf.cpp) recompute the potential from returned
+[The tests](../tests/test_scf.cpp) recompute the potential from returned
 densities, check the rotating Bernoulli integral and compare cell averages and center samples at three
 resolutions against the spherical $n=1$ Lane–Emden solution. The marginal-contact test
 uses [Benvenuto, Blain & Ferrero (2024), Table A4](https://doi.org/10.1093/mnras/stad3851)

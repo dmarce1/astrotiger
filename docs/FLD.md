@@ -29,7 +29,7 @@ group. Defaults are 10 and 30, respectively. For pure transport set
 
 ## Transport
 
-`fld::Solver` in [include/fld.hpp](include/fld.hpp) advances one or more
+`fld::Solver` in [include/fld.hpp](../include/fld.hpp) advances one or more
 group-major energy fields in place. It accepts either a constant extinction
 per group or a full spatial field for each group. The argument
 `lightTravel` is $\hat c\,\Delta t$. Use periodic or reflecting (zero
@@ -75,7 +75,7 @@ describes an opacity floor for FLD. The bound here applies directly to the
 limited transport coefficient.
 
 The existing CPU multigrid V-cycle and trilinear prolongation are shared
-through [src/multigrid.hpp](src/multigrid.hpp). FLD supplies a separate
+through [src/multigrid.hpp](../src/multigrid.hpp). FLD supplies a separate
 red-black smoother and a conservative variable-coefficient operator.
 Restriction averages eight residuals. Coarsening face weights takes the
 four-face mean and divides by four to account for the doubled cell width.
@@ -132,7 +132,7 @@ coarsening, independently for each band and gas. Use `amr.ratio` for the
 refinement factor and `amr.regridInterval` for the number of synchronized
 steps between regrids. Zero disables regridding after initialization.
 
-[`fld::Composite`](include/fld_amr.hpp) accepts one extinction per band,
+[`fld::Composite`](../include/fld_amr.hpp) accepts one extinction per band,
 with each owned cell storing the band energies followed by the gas energy.
 The transport step leaves gas untouched. The driver then applies the same
 material solve as on the uniform grid. The integrated transport equation is
@@ -273,7 +273,7 @@ distributed flags. Measure launch-to-exit time alongside
 problem timer.
 
 For a single Linux node, see the
-[`--local-gpus` example](docs/cuda_localities.md#single-node-launches-with-dedicated-cpu-masks).
+[`--local-gpus` example](cuda_localities.md#single-node-launches-with-dedicated-cpu-masks).
 With two GPUs and one HPX worker per locality, allocate four CPUs in total.
 On one GPU keep your existing launcher and omit both `--local-gpus` and
 `--amr.distributed=true` for an ordinary single-locality run.
@@ -329,7 +329,7 @@ from two localities with the same band and gas checks.
 ## Moving gas with gray or multigroup FLD
 
 Use `--run.problem=fld_euler` for periodic 3D gamma-law gas and gray or multigroup FLD
-on the unit cube. The executable uses the [coupled stepper](include/fld_euler.hpp)
+on the unit cube. The executable uses the [coupled stepper](../include/fld_euler.hpp)
 even when built with testing disabled. Use `--run.problem=fld` for the
 stationary gray and multigroup solvers.
 

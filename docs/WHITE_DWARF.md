@@ -1,7 +1,7 @@
 # White dwarf initial conditions
 
 Use `white_dwarf::solve` for an isolated gas star or a detached synchronous
-pair. The public interface is [white_dwarf.hpp](include/white_dwarf.hpp).
+pair. The public interface is [white_dwarf.hpp](../include/white_dwarf.hpp).
 The [structural SCF runner](SCF.md) retains its original scaling and CSV format.
 The thermal path requires `OCTOII_HELMHOLTZ=ON` and a nuclear network.
 
@@ -18,7 +18,7 @@ cmake --build "$build" --target white_dwarf_tests -j1
 ctest --test-dir "$build" -R '^Scf.WhiteDwarf$' --output-on-failure
 ```
 
-[The example](tests/test_white_dwarf.cpp) writes two **synthetic** MESA tables
+[The example](../tests/test_white_dwarf.cpp) writes two **synthetic** MESA tables
 and exercises both the single-star mesh handoff and the binary solution.
 It uses a 0.62 solar mass C/O star with a 2% helium layer and a hotter
 0.58 solar mass companion with a 0.01% helium layer. These fixtures test
@@ -96,7 +96,7 @@ zone mass logR logRho logT he4 c12 o16
   the whole star down to the innermost zone. Its inner face is zero.
   The maximum sets each physical mass, with the heavier star first.
   The solver infers q and total mass using the [nominal solar mass
-  conversion](docs/physical_constants.md).
+  conversion](physical_constants.md).
 * `logR` or `radius` uses the nominal solar radius, while `logR_cm`
   and `radius_cm` give cm. `logRho` or `rho` is in CGS and `logT`,
   `temperature` or `T` is in K. All logs are base ten. Radius and

@@ -155,7 +155,7 @@ auto const budget = source.advance(grid.photons(i), grid.gas(i), D, mu,
   with no allocations during an ordinary step.
 * Initialize gas with kinetic stress exactly once. Use lab density D,
   molecular weight μ, and proper duration in code units. For the
-  [GR radiation convention](../GRRAD_SPECTRUM.md) remove √γ and use
+  [GR radiation convention](GRRAD_SPECTRUM.md) remove √γ and use
   the Eulerian triad and α Δt when it is the appropriate local frame.
   Transform momentum components and restore densitization on return.
   This routine provides no metric, Lorentz or coordinate transform.
@@ -166,11 +166,11 @@ auto const budget = source.advance(grid.photons(i), grid.gas(i), D, mu,
   distributions, such as pencils with the supplied pitch. The mixed
   model neglects correlations between particle direction and gyrophase.
   It cannot reconstruct a pitch distribution from a finite set of moments.
-* [FFE](../FFE.md) supplies electromagnetic fields in code units with
+* [FFE](FFE.md) supplies electromagnetic fields in code units with
   Gaussian fields divided by √(4π). Restore physical units and transform
   to a magnetic frame before using a field strength here. An FFE current
   or field-line curvature alone does not specify particle density, energy,
-  pitch or actual curvature. [Magnetic conversion](../MAGNETIC_PAIR_PRODUCTION.md)
+  pitch or actual curvature. [Magnetic conversion](MAGNETIC_PAIR_PRODUCTION.md)
   currently produces thermal pairs. It does not populate these kinetic
   shells. This local source implements neither a pair cascade nor a
   self-consistent magnetosphere. No field acceleration, transport,

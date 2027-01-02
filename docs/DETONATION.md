@@ -10,7 +10,7 @@ Three calculations address different questions.
   shock speed supplied as input. It cannot establish ignition or select a speed.
 
 The planar calculations share the [network](NUCLEAR.md) and [Helmholtz
-EOS](docs/helmholtz/README.md) with the mesh. They use their own 1D
+EOS](helmholtz/README.md) with the mesh. They use their own 1D
 integrators. The coarse front tests below do **not** establish physical
 critical radii or demonstrate a merger detonation.
 
@@ -62,7 +62,7 @@ first step if more levels are needed. An empty layout means no change.
 Use the gravity object's regrid so the field follows the new mesh.
 Record the policy with run parameters and enable it again after restart.
 The example uses a synchronized mesh. The
-[Double_Det driver](docs/distributed_reactive_gpu.md) also supports HPX
+[Double_Det driver](distributed_reactive_gpu.md) also supports HPX
 patch owners and guarded aprox13 burning on CUDA. It exchanges pressure
 and velocity before evaluating shock vetoes on remote faces. Owners agree
 on retry decisions before proceeding to the next source or hydro stage.

@@ -43,7 +43,7 @@ The default CSV has 21 evenly spaced samples, including the initial state.
 The `--fields` option writes the final state instead, one row per node in
 radial-major order with colatitude in radians. Components are physical
 orthonormal $(r,\theta,\phi)$ components. The public interface is in
-[ffe_magnetosphere.hpp](include/ffe_magnetosphere.hpp). A single step with accounting looks like this.
+[ffe_magnetosphere.hpp](../include/ffe_magnetosphere.hpp). A single step with accounting looks like this.
 
 ~~~cpp
 ffe::Magnetosphere grid({ffe::Topology::monopole, 1, 1, 0.25, 1}, 5, 129, 32);
@@ -53,13 +53,13 @@ auto const diagnostics = grid.diagnostics();
 ~~~
 
 Use `step(dt)` to omit flux and correction accounting. The independent
-[periodicStep](include/ffe.hpp) advances a Cartesian periodic line using the same
+[periodicStep](../include/ffe.hpp) advances a Cartesian periodic line using the same
 closure and stage repairs. Supply admissible data with uniform $B_x$, equal
 disjoint state and work spans and $0<\Delta t\leq\Delta x/2$.
 
 ## Equations and numerical method
 
-As in [GRMHD](include/grmhd.hpp), $G=c=1$ and the fields are Gaussian fields
+As in [GRMHD](../include/grmhd.hpp), $G=c=1$ and the fields are Gaussian fields
 divided by $\sqrt{4\pi}$. Energy density is $(E^2+B^2)/2$ and Poynting flux
 is $\mathbf E\times\mathbf B$. With $\rho_e=\nabla\cdot\mathbf E$ the equations are
 
@@ -154,7 +154,7 @@ long-time stability or a converged reconnection rate.
 
 ## Analytic checks
 
-The [tests](tests/test_ffe.cpp) propagate a fast wave and a nonlinear charged
+The [tests](../tests/test_ffe.cpp) propagate a fast wave and a nonlinear charged
 Alfvén wave on a periodic line. In the latter, for $a=0.6$, $b=0.8$ and
 $f=0.2\sin(2\pi(x-at))$, the fields are
 $\mathbf E=(-bf,af,0)$ and $\mathbf B=(a,b,f)$. The exact current is
@@ -269,11 +269,11 @@ ffe_oblique [gr|flat [tilt_degrees [Nr Ntheta Nphi Rout end_time Omega mu]]] [--
 Choose $0\le\chi\le180$ degrees, $N_r\ge3$, $N_\theta\ge6$ and even
 $N_\phi\ge6$. The grid includes both radial endpoints and excludes the polar
 axes. The outer radius must exceed the stellar equator. The GR runner builds
-the [uniformly rotating star](include/rotating_star.hpp) at the requested
+the [uniformly rotating star](../include/rotating_star.hpp) at the requested
 $\Omega$ with its default $\Gamma=2$ EOS, central density and equilibrium
 resolution. Units are $G=c=M_\odot=1$. Use a spin supported by the equilibrium
 solver. The default corresponds to the first rotating model tested in
-[test_rotating_star.cpp](tests/test_rotating_star.cpp). Mass, angular
+[test_rotating_star.cpp](../tests/test_rotating_star.cpp). Mass, angular
 momentum, equator, pole, circumferential radius and iteration residual are
 written to standard error. For an existing model, pass it directly to
 `ffe::gr::rotatingMesh` and use its coordinate angular velocity for the
@@ -300,7 +300,7 @@ rotating equilibrium data and a vector potential for pulsar fields.
 a slow-rotation spacetime. [Carrasco, Palenzuela & Reula (2018), §II](https://arxiv.org/pdf/1805.04123#page=4)
 treated a rotating conducting boundary in a Kerr exterior.
 [Pétri (2022)](https://arxiv.org/abs/2112.07950) studied the effect of
-spheroidal shapes in flat space. Here the [mesh adapter](include/ffe_metric.hpp)
+spheroidal shapes in flat space. Here the [mesh adapter](../include/ffe_metric.hpp)
 uses `RotatingStar::sample` for both the actual surface and the spacetime.
 No fitted Kerr spin, exterior Schwarzschild approximation or ellipsoidal
 surface ansatz is required for the stellar run.
@@ -347,7 +347,7 @@ let $\mathbf D,\mathbf B$ be Eulerian fields (the stored electric field is
 called `e` in `Fields`), and define
 $\mathcal E=\alpha\mathbf D+\boldsymbol\beta\times\mathbf B$,
 $\mathcal H=\alpha\mathbf B-\boldsymbol\beta\times\mathbf D$.
-The [solver](include/ffe_gr.hpp) advances
+The [solver](../include/ffe_gr.hpp) advances
 
 $$
 \partial_t\mathbf B=-\mathrm{curl}\,\mathcal E,\quad
@@ -405,7 +405,7 @@ Poynting momentum. Only this latter loss enters the energy residual.
 
 ### Validation scope
 
-[Tests](tests/test_ffe_gr.cpp) compare the sampled surface to density values
+[Tests](../tests/test_ffe_gr.cpp) compare the sampled surface to density values
 on either side, reconstruct metric factors on the orthogonal meridian and
 check magnetic-flux advection, constraints, torque and energy on a rotating
 star. A separate curved control uses the stationary Michel wind in

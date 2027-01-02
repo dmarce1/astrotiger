@@ -40,7 +40,7 @@ class Pipeline(unittest.TestCase):
                 np.testing.assert_allclose(r[:, 3], 1.e8)
                 np.testing.assert_allclose(r[:, 6], 1.e7)
                 self.assertAlmostEqual(r[0, 7] / 1.e9, 1., places=10)
-                # NUCLEAR.md reference, first 10 ns of actual aprox13 burn.
+                # docs/NUCLEAR.md reference, first 10 ns of actual aprox13 burn.
                 self.assertAlmostEqual(r[1, 7] - r[0, 7], 105339., delta=3.)
                 self.assertAlmostEqual((r[1, 8]-r[0, 8])/7.77745e12, 1., delta=2.e-5)
                 self.assertAlmostEqual(r[2, 9]/4.e16, -.25-i/128)

@@ -27,7 +27,7 @@ have separate discretizations. Unsupported problem selections report an error.
 
 ## Spatial and temporal discretization
 
-The [reconstruction](include/weno.hpp) fits polynomials to **cell averages**.
+The [reconstruction](../include/weno.hpp) fits polynomials to **cell averages**.
 One [CWENO polynomial](https://arxiv.org/abs/1607.07319) covers the entire cell,
 so predictor, source and face evaluations share a reconstruction. We use
 [CWENOZ indicators](https://arxiv.org/abs/1811.08688) through order seven,
@@ -76,7 +76,7 @@ ctest --test-dir build --output-on-failure -R '^CudaWeno'
 OCTOII_CUDA=1 ./build/weno_tests
 ```
 
-The [CUDA kernel](src/cuda_weno.cu) reconstructs total-degree P1 and P2
+The [CUDA kernel](../src/cuda_weno.cu) reconstructs total-degree P1 and P2
 polynomials from double-precision averages in one to three dimensions.
 It reads periodic neighbors directly or accepts a one-cell halo prepared
 on the host. Each axis pair supplies one P2 mixed mode, with the later

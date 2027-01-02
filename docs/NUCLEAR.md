@@ -1,6 +1,6 @@
 # Nuclear reaction networks
 
-The OctoII adapters supply the same [CGS constants](docs/physical_constants.md)
+The OctoII adapters supply the same [CGS constants](physical_constants.md)
 to the CPU and CUDA paths, including the generated net90 Fortran module and
 the Microphysics constants interface. Reaction fits, partition functions,
 binding energies and weak-rate tables retain their provider data.
@@ -29,7 +29,7 @@ ctest --test-dir build_19 -R '([.]Nuclear[.]|^Problems[.]Nuclear)' --output-on-f
 ```
 
 The burn holds density fixed and updates temperature using the fully ionized
-[Helmholtz EOS](docs/helmholtz/README.md). With no overrides it
+[Helmholtz EOS](helmholtz/README.md). With no overrides it
 burns pure `He-4` at 10⁷ g/cm³ and 10⁹ K for 10⁻⁸ s. Supply one isotope or a
 single chemistry mixture by mass, with explicit mass numbers. Use `H-1` for
 free protons and `neutron` for free neutrons where available. The driver
@@ -144,7 +144,7 @@ ctest --test-dir "$build" -R '^(ReactingHydro[.]Split|Problems[.]NuclearGravity)
 For a burn, the unit cube has side `hydro.velocityUnit * burn.timeUnit`
 in cm, and `G_code = G_cgs * hydro.densityUnit * burn.timeUnit^2`.
 Gravity is weak on the short clock above. The two-level test in
-[`test_nuclear_hydro.cpp`](tests/test_nuclear_hydro.cpp) uses a larger
+[`test_nuclear_hydro.cpp`](../tests/test_nuclear_hydro.cpp) uses a larger
 dimensionless coupling to resolve the force, subcycles across a coarse–fine
 interface, coarsens the mesh and checks a restarted step. With burning off,
 Sod and Sedov retain the original dimensionless `G = 1`.
@@ -186,7 +186,7 @@ each CUDA thread advances an independent state. The device recovers
 temperature with the same Helmholtz table, integrates the coupled system,
 and recovers the final temperature from the new composition and energy.
 The four Microphysics networks call the device version of the same VODE
-burner. For `net90`, the [generator](src/nuclear/prepare_gpu90.py) extracts
+burner. For `net90`, the [generator](../src/nuclear/prepare_gpu90.py) extracts
 the rate coefficients, capture table, reaction terms and Jacobian from
 the same pinned sources as the Fortran backend. The CUDA solver stores the
 dense border and nonzero band of the Newton matrix. It checks the generated
@@ -204,7 +204,7 @@ solver scratch. The choice of CPU or GPU can change across restarts.
 
 ## Calling the library
 
-Link `astro_nuclear` and include [nuclear.hpp](include/nuclear.hpp).
+Link `astro_nuclear` and include [nuclear.hpp](../include/nuclear.hpp).
 `nuclear::isotopes()` returns the provider's evolved nuclei as
 `chemistry::Nuclide` values. Intermediate species in effective rates occupy
 no slots. `nuclear::fuel(chemistry::Composition::parse("He-4"))` expands a
@@ -255,7 +255,7 @@ temperature change to 1% and the duration to 2 ms, retrying with a smaller
 step on nonconvergence. Calls into Fortran are serialized per process because
 the solver shares mutable module state.
 
-[The net90 build adapter](src/nuclear/prepare_net90.py) embeds the original
+[The net90 build adapter](../src/nuclear/prepare_net90.py) embeds the original
 binary table and makes targeted changes to a build-tree copy of the solver.
 It returns failures to the caller, initializes Newton work arrays, separates
 aliased solver arguments and fixes a skipped elimination row. It includes
@@ -273,5 +273,5 @@ used by hydro, even when `OCTOII_HELMHOLTZ=OFF`.
 For offline builds set either
 `FETCHCONTENT_SOURCE_DIR_NET90` or both `FETCHCONTENT_SOURCE_DIR_MICROPHYSICS`
 and `FETCHCONTENT_SOURCE_DIR_AMREX_HEADERS` to the corresponding pinned source
-trees in [the build file](src/nuclear/CMakeLists.txt). No rate downloads or
+trees in [the build file](../src/nuclear/CMakeLists.txt). No rate downloads or
 external data files are needed at runtime.

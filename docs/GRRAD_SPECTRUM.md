@@ -47,7 +47,7 @@ and source update.
 [Anninos and Fragile](https://doi.org/10.3847/1538-4357/abab9c)
 separate frequency shifts from the implicit material solve in multigroup
 GR radiation hydrodynamics. Here `exchangeSpectrum` and `spectrumRate`
-use the project's [angle-dependent full Compton kernel](README.md#fully-relativistic-angle-dependent-comptonization)
+use the project's [angle-dependent full Compton kernel](../README.md#fully-relativistic-angle-dependent-comptonization)
 in a local orthonormal laboratory. These adapters require
 `radiation::Compton::full` and use unit propagation speed. The other
 multigroup modes evolve Newtonian material. Construct the solver once per
@@ -124,7 +124,7 @@ E = w W² − p                    S_i = w W² v_i
 Here ρ_b is proper baryonic density, w is proper enthalpy density, and
 the stored momentum is √γ S_i. One new scalar Q per cell suffices because
 charge neutrality fixes n₋. Both D and Q use the same local Lax–Friedrichs
-flux and wave bound. The [mixture recovery](include/grrad_pair.hpp)
+flux and wave bound. The [mixture recovery](../include/grrad_pair.hpp)
 temporarily substitutes D + 2bQ and τ − 2bQ in the Γ-law inversion. This
 preserves E, gives the total pressure and frozen-composition sound speed,
 and returns baryonic density in `primitive.rho`. Use the original gas array
@@ -154,7 +154,7 @@ for (int step = 0; step < steps; ++step) {
 
 The first-order step transports space and frequency, optionally updates the
 metric, then converts the transported Q/D to z in each new Eulerian frame.
-The [full collision solve](README.md#electronpositron-production-and-annihilation)
+The [full collision solve](../README.md#electronpositron-production-and-annihilation)
 uses α Δt and the same temperature and velocity for Compton scattering,
 creation and annihilation. It returns Q = D z with D held fixed. The
 opposite radiation four-momentum increment already includes the change in
@@ -193,7 +193,7 @@ The pair-free overload retains the original five material fields.
 
 ## CUDA batches
 
-The [CUDA exchange interface](include/grrad_cuda_exchange.hpp) accepts host
+The [CUDA exchange interface](../include/grrad_cuda_exchange.hpp) accepts host
 spans with the same packed cell, band, moment order as `Transport`. Unlike
 the single-cell spectral interface, all input and output moments carry √γ.
 Fluxes are coordinate covectors. All buffers must be disjoint. One failed
@@ -206,7 +206,7 @@ cell rejects the batch before any caller-owned state changes.
   [Sądowski et al., section 3.3](https://arxiv.org/pdf/1311.5900#page=5)
   eliminate the companion four-momentum by conservation. The device uses
   the CPU solver's one-sided finite differences, line search, and the
-  [GRMHD recovery](src/grmhd.cpp) with the cold-gas cancellation treatment
+  [GRMHD recovery](../src/grmhd.cpp) with the cold-gas cancellation treatment
   described by [Kastaun et al.](https://arxiv.org/abs/2005.01821).
   The host applies the opposite packed radiation increment to gas momentum
   and τ. Neither baryon mass nor the magnetic and cleaning fields change.
@@ -228,7 +228,7 @@ cell rejects the batch before any caller-owned state changes.
 
 ## HPX localities and GPU dispatch
 
-The [parallel exchange interface](include/grrad_parallel_spectrum.hpp) takes
+The [parallel exchange interface](../include/grrad_parallel_spectrum.hpp) takes
 a `grrad::Parallel` domain as its first argument. Use the same global mesh,
 band grid, model and timestep on every HPX locality. Each site passes only
 the cells and packed radiation it owns. The example above becomes

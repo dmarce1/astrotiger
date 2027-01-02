@@ -1,5 +1,5 @@
 // Local one-photon pair creation in a prescribed, purely magnetic field.
-// See MAGNETIC_PAIR_PRODUCTION.md for the rate domain and operator splitting.
+// See docs/MAGNETIC_PAIR_PRODUCTION.md for the rate domain and operator splitting.
 #pragma once
 
 #include <algorithm>

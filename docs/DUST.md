@@ -5,7 +5,7 @@ Only the gas has pressure. Each grain size has a thermal energy field
 for [multigroup heating and cooling](#grain-temperatures-and-multigroup-m1).
 All sizes occupy one dust
 mesh that can be finer or coarser than the gas. Radiation is optional and
-has its own mesh. The [local solver](include/dust.hpp) uses the RK or ADER
+has its own mesh. The [local solver](../include/dust.hpp) uses the RK or ADER
 gas driver on a periodic unit cube. Transport and drag are split to first
 order in time.
 
@@ -84,8 +84,8 @@ the same gas object and call `solver.advanceWith(coupled, t, end)` in place
 of `solver.advance(t, end)`. The driver advances gas once and handles its
 own radiation cycles. Dust transport and drag use the accepted physical
 interval. The gas and radiation grids retain their
-[existing refinement rules](benchmark/amr_radiation_hydro.md).
-[Three-grid tests](tests/test_dust_radiation.cpp) use gas/dust/M1 widths
+[existing refinement rules](../benchmark/amr_radiation_hydro.md).
+[Three-grid tests](../tests/test_dust_radiation.cpp) use gas/dust/M1 widths
 4/8/2 and 8/2/4, including gas regridding. In this
 mode radiation acts on the gas and grains couple to gas through drag.
 For direct radiation forces use the driver below.
@@ -109,7 +109,7 @@ The program reports each bin velocity, the gas velocity and the integrated
 momentum and energy errors. The two-locality test uses the configured
 HPX launcher.
 
-The [local driver](include/dust_radiation.hpp) accepts a runtime array
+The [local driver](../include/dust_radiation.hpp) accepts a runtime array
 of optics in the same order as the grains. The fields are scattering
 efficiency, scattering asymmetry and absorption efficiency. Supply
 gas-only opacities to avoid counting grain extinction twice.
@@ -143,7 +143,7 @@ isolate just the radiation–grain exchange.
 
 ### Source equations and limits
 
-The [pressure kernel](include/dust_radiation_pressure.hpp) uses the
+The [pressure kernel](../include/dust_radiation_pressure.hpp) uses the
 cross section in [McKinnon et al., Eq. 12](https://arxiv.org/pdf/1912.02825#page=3).
 The pressure opacity per unit mass of size $i$ is
 
@@ -196,7 +196,7 @@ of bin count. There is no common finest grid.
 
 ## Grain temperatures and multigroup M1
 
-Build the [closed-box example](benchmark/dust_thermal.cpp) and the checks.
+Build the [closed-box example](../benchmark/dust_thermal.cpp) and the checks.
 
 ~~~sh
 cmake --build . --target dust_thermal_demo dust_thermal_tests check_dust_thermal_owners
@@ -250,7 +250,7 @@ to band efficiencies using the intended spectrum and units.
 ### Solver interface
 
 Link the CMake target `dust_thermal`. Use
-[the thermal driver](include/dust_thermal_hydro.hpp) as follows.
+[the thermal driver](../include/dust_thermal_hydro.hpp) as follows.
 
 ~~~cpp
 dust::ThermalModel model(sizes, upper, tables, ratio);
@@ -302,7 +302,7 @@ or split operations are outside that transaction.
 
 Each bin advects its own thermal energy density $U_i=\rho_i e_i(T_i)$.
 Vacuum has zero energy. For a nonempty cell the
-[material law](include/dust_material.hpp) integrates the specific heat,
+[material law](../include/dust_material.hpp) integrates the specific heat,
 
 $$
 e_i(T) = \int_0^T c_{v,i}(x)\,dx .
@@ -317,7 +317,7 @@ For constant heat capacity this reduces to $e_i=c_{v,i}T_i$.
 Following
 [Muley et al. (2026), §2](https://arxiv.org/pdf/2609.30252#page=3),
 each bin has a separate energy balance. The frequency discretization uses
-band-integrated [Planck energies and slopes](include/planck.hpp) like the
+band-integrated [Planck energies and slopes](../include/planck.hpp) like the
 thermal sources in [CASTRO III, §3](https://doi.org/10.1088/0067-0049/204/1/7).
 
 For group $g$ the absorption opacity is
@@ -339,7 +339,7 @@ E'_g=E^*_g-\frac{1}{R}\left\langle\sum_i Q_{ig}\right\rangle_r .
 $$
 
 Both averages use the physical intersection volume divided by the
-receiving cell volume. The [source](src/dust_thermal.cpp) eliminates
+receiving cell volume. The [source](../src/dust_thermal.cpp) eliminates
 $E'_g$ analytically for each trial set of grain energies. At each trial it
 evaluates the absorption, scattering and asymmetry at the new grain
 temperature. It recomputes attenuation, impulse and work from the original
@@ -361,7 +361,7 @@ $R\sum_g E_g$ and material momentum plus $(R/c)\sum_g\mathbf H_g$ are
 conserved by the exchange.
 
 For a gas molecular weight $\mu$ and accommodation $0\le\alpha\le1$,
-[collisions](include/dust_collisions.hpp) add
+[collisions](../include/dust_collisions.hpp) add
 $(3\alpha/2)[k_B/(\mu m_u)](\rho_i/t_{s,i})(T_g-T_i)$ to the dust heating
 rate. The gas receives the opposite transfer. The speed in the Epstein
 time is frozen during this simultaneous implicit solve. With variable
@@ -377,7 +377,7 @@ heating, Doppler redistribution and grain destruction.
 
 ### HPX source and restart
 
-[The resident source](include/amr_dust_thermal.hpp) accepts
+[The resident source](../include/amr_dust_thermal.hpp) accepts
 `dust::exchangeThermal(links, plan, dust, s, light, r, model, dt)`.
 Construct the aligned AMR coupling plan using the first light band and
 the dust hierarchy, and refresh the plan after either regrids. The
@@ -385,7 +385,7 @@ coarse owner solves each complete overlap including all split pieces.
 One request and one reply per remote peer suffice for all groups, with
 no network iteration. Follow the source with the independent gas–dust
 drag operation. Gas–grain thermal accommodation currently runs in the
-local driver. See the [manufactured owner test](tests/test_dust_thermal_owners.cpp).
+local driver. See the [manufactured owner test](../tests/test_dust_thermal_owners.cpp).
 
 Each owner may arrange its grain slots independently. Apply the same
 permutation to the cell states, grain sizes, heat laws and optical rows
@@ -412,9 +412,9 @@ material order when restarting or migrating via the gas–dust driver.
 
 ## Sublimation and condensation
 
-[PhaseHydro](include/dust_phase_hydro.hpp) adds reversible mass exchange
+[PhaseHydro](../include/dust_phase_hydro.hpp) adds reversible mass exchange
 for one condensable material to the local gas, dust and M1 driver. The
-[tests](tests/test_dust_phase.cpp) include a complete three-mesh example.
+[tests](../tests/test_dust_phase.cpp) include a complete three-mesh example.
 Build `dust_thermal_tests` and run it with `--gtest_filter=DustPhase.*`.
 
 ~~~cpp
@@ -469,7 +469,7 @@ size or leave it empty for bare grains. A bare population reaching zero
 loses its seeds. Vapor can grow surviving cores but cannot nucleate
 new grains. Number, mass and energy are transported with the same donor.
 
-The [coupled source](src/dust_phase.cpp) uses the surface law of
+The [coupled source](../src/dust_phase.cpp) uses the surface law of
 [Booth et al., equations 7–9](https://arxiv.org/pdf/2204.13117#page=3).
 For vapor pressure $P_v=\rho_v R_v T_g$ and
 $P_s(T)=P_0\exp[B(1/T_0-1/T)]$, the radius rate is
@@ -501,9 +501,9 @@ The resident HPX and checkpoint paths do not yet store the seed field.
 
 ## Multiple condensates and homogeneous nucleation
 
-Use [MixtureHydro](include/dust_phase_hydro.hpp) for a local calculation
+Use [MixtureHydro](../include/dust_phase_hydro.hpp) for a local calculation
 with an independent gas mesh, one shared dust mesh, and an optional
-multigroup radiation hierarchy. The [mixture tests](tests/test_dust_phase_mixture.ipp)
+multigroup radiation hierarchy. The [mixture tests](../tests/test_dust_phase_mixture.ipp)
 exercise nonnested layouts, including reordered gas species.
 Run `dust_thermal_tests --gtest_filter=DustMixture.*`.
 
@@ -537,7 +537,7 @@ nucleation multiplier disables spontaneous formation for that species
 while still allowing deposition on other grains.
 
 In C++, `PhaseMixture::materials` sets the runtime count. Each
-[Condensate](include/dust_phase_mixture.hpp) accepts a constant or
+[Condensate](../include/dust_phase_mixture.hpp) accepts a constant or
 tabulated `HeatCapacity`. Supply one distinct gas species index per
 material. For example, starting with gas initialized to four species
 and an empty dust mesh, this model nucleates from species 3 and coats
@@ -569,7 +569,7 @@ format yet.
 
 ### Coupled equations
 
-The [source](src/dust_phase_mixture.ipp) uses a common temperature and
+The [source](../src/dust_phase_mixture.ipp) uses a common temperature and
 velocity per population. Radius follows from additive solid volumes.
 Each vapor sees the full accessible surface of the compact grain.
 The model does not resolve the order of layers or chemical reactions.
@@ -613,7 +613,7 @@ strictly increasing.
 
 ## Transport and drag
 
-The [finite-volume step](include/dust_transport.hpp) uses
+The [finite-volume step](../include/dust_transport.hpp) uses
 [Paardekooper & Mellema, §§2.2–3.1, Eqs. 9, 12 and 17](https://arxiv.org/pdf/astro-ph/0603132#page=3).
 An expanding interface has zero flux. For converging streams the sign
 of the square-root-density weighted velocity selects the donor. A
@@ -681,7 +681,7 @@ supersonic corrections, grain collisions, growth and destruction.
 
 ## Simultaneous drag across sizes
 
-The [shared source kernel](include/dust_drag.hpp) uses the same frozen
+The [shared source kernel](../include/dust_drag.hpp) uses the same frozen
 gas state for all bins. With gas coarser than or coincident with dust,
 the index $l$ in the preceding elimination runs over every overlapping
 cell **and** size. Each bin has its own $b_l$. The gas is advanced once
@@ -707,7 +707,7 @@ material density, with ties by occurrence in the local table. The
 cell-specific ordering used for sums never changes those identities.
 The radiation and grain-temperature sources additionally distinguish
 equal-size populations by their optical and thermal properties.
-The [permutation checks](benchmark/amr_dust_slip/README.md#grain-order-sensitivity)
+The [permutation checks](../benchmark/amr_dust_slip/README.md#grain-order-sensitivity)
 compare the evolved fields after undoing the caller's permutation.
 
 With coarse dust, every gas leaf $i$ overlaps every size $k$. For the
@@ -762,7 +762,7 @@ linear law. It does not model collisions or mass exchange between bins.
 
 ## Distributed adaptive meshes
 
-The [HPX pilot](include/amr_dust_run.hpp) advances gas and dust on
+The [HPX pilot](../include/amr_dust_run.hpp) advances gas and dust on
 independent periodic octrees. Set `DustParameters::grain` to the first
 size and `additionalGrains` to the rest in order. For a lower-level
 `LeafMesh`, pass the count after the owner-reversal flag. Access
@@ -787,10 +787,10 @@ its own order. Each owner maps file slots directly to resident slots
 when packing or unpacking whole records. A v3 record has density and
 three momenta. A v4 record also carries thermal energy. This preserves
 the on-disk formats and adds no peer messages or payload. The
-[adaptive checks](benchmark/amr_dust_slip/README.md) describe how to
+[adaptive checks](../benchmark/amr_dust_slip/README.md) describe how to
 register the optional HPX targets.
 
-For [resident HPX radiation pressure](include/amr_dust_radiation.hpp),
+For [resident HPX radiation pressure](../include/amr_dust_radiation.hpp),
 build a separate `amr::distributed::CouplingPlan(dust, s, light, r)` on
 the resident leaf dust and M1 meshes. Pass their current stamps and a
 `dust::RadiationPressure(sizes, optics, R)` to
@@ -798,7 +798,7 @@ the resident leaf dust and M1 meshes. Pass their current stamps and a
 Then call `OwnerDrag::exchange` with the independent gas–dust plan at the
 same interval. Both pairs follow the existing aligned AMR ratio rule.
 Rebuild the corresponding plan after either endpoint regrids. The
-[owner tests](tests/test_dust_radiation_owners.cpp) show both operations.
+[owner tests](../tests/test_dust_radiation_owners.cpp) show both operations.
 
 The fine owner sends a volume-weighted flux vector or five opacity
 moments per tile. The coarse owner combines every fragment in plan order
@@ -810,7 +810,7 @@ The adaptive gas–dust pilot still has its own clock and checkpoints.
 
 ## Heated box check
 
-The [box tests](tests/test_dust.cpp) follow the homogeneous slip problem
+The [box tests](../tests/test_dust.cpp) follow the homogeneous slip problem
 of [Laibe & Price](https://arxiv.org/abs/1106.1736) and also check a
 temperature-dependent rate. With both densities equal to one, slip $w$
 and gas thermal energy density $e$, conservation gives

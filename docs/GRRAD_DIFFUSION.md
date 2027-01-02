@@ -1,7 +1,7 @@
 # Relativistic gray diffusion and packet transport
 
-[grrad_diffusion.hpp](include/grrad_diffusion.hpp) uses the same ADM data,
-Eulerian orthonormal frame and geometrized units as [grrad.hpp](include/grrad.hpp).
+[grrad_diffusion.hpp](../include/grrad_diffusion.hpp) uses the same ADM data,
+Eulerian orthonormal frame and geometrized units as [grrad.hpp](../include/grrad.hpp).
 A material velocity is a three-velocity measured by the normal observer.
 Extinctions are inverse proper lengths. The routines take ordinary physical
 energy densities and include the metric volume element only where indicated.
@@ -125,7 +125,7 @@ emitted four-momentum.
 
 ## Coupling a thick cell and streaming packets
 
-The planar `HybridFace` match extends the [existing MCFLD half currents](include/mcfld/moving_interface.hpp).
+The planar `HybridFace` match extends the [existing MCFLD half currents](../include/mcfld/moving_interface.hpp).
 [Densmore](https://doi.org/10.1016/j.anucene.2005.11.007) compares
 transport–diffusion interface prescriptions.
 [Wollaeger et al.](https://arxiv.org/abs/1306.5700) include moving media
@@ -182,7 +182,7 @@ interface replay or hydrodynamic predictor of the original
 
 ## CUDA packet transport and closure batches
 
-[grrad_cuda_packets.hpp](include/grrad_cuda_packets.hpp) exposes
+[grrad_cuda_packets.hpp](../include/grrad_cuda_packets.hpp) exposes
 `grrad::gpu::advancePacket` and `grrad::gpu::advanceHybrid` with the serial
 signatures. The driver selects these entry points for the CUDA packet
 and hybrid runs. `advancePackets` accepts independent scattering optical
@@ -213,6 +213,6 @@ The CUDA kernels retain explicit fused multiply-adds in the trajectory
 updates and avoid implicit contraction elsewhere. Sampled trigonometric
 functions and attenuation exponentials run on the host to preserve the
 serial math-library choices. See the [CUDA floating-point guide](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/mathematical-functions.html).
-[GrRadCudaPackets](tests/test_grrad_cuda_packets.cpp) checks exact equality
+[GrRadCudaPackets](../tests/test_grrad_cuda_packets.cpp) checks exact equality
 against serial results, including the random engine state and event log.
 The tests skip when no usable device is available.

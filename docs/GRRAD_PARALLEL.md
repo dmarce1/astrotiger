@@ -29,7 +29,7 @@ HPX and CUDA model used by [Diehl et al.](https://arxiv.org/abs/2107.10987).
 
 ## Layout and communication
 
-The [execution API](include/grrad_parallel.hpp) links through
+The [execution API](../include/grrad_parallel.hpp) links through
 `grrad_execution`. Either call `grrad::runParallel` once from the console
 or run one matching sequence of `grrad::Parallel` operations per locality.
 All sites must agree on mesh shape, orders, bands, solver controls and
@@ -234,7 +234,7 @@ transported shells the gas recovery subtracts their lab four-momentum
 and restores the updated contribution after convergence. The device never
 retries a failed solve on the CPU.
 
-[Periodic shell streaming](include/grrad_cuda_lepton_stream.hpp) is a
+[Periodic shell streaming](../include/grrad_cuda_lepton_stream.hpp) is a
 separate Cartesian finite-volume step. Call
 `grrad::gpu::streamLeptons<dimensions, rank>` once per free speed shell
 with its own Courant number. The M1 step uses the analytic Levermore
@@ -265,9 +265,9 @@ cmake --build build --target grrad_cuda_tests
 ctest --test-dir build -R '^GrRad' --output-on-failure
 ```
 
-The [parallel checks](tests/grrad_parallel.cpp) exercise uneven slabs,
+The [parallel checks](../tests/grrad_parallel.cpp) exercise uneven slabs,
 finite-volume gas and gravity, DG pressure and CFL, periodic and closed
-diffusion, failure votes and [local collisions](tests/grrad_parallel_spectrum.cpp).
+diffusion, failure votes and [local collisions](../tests/grrad_parallel_spectrum.cpp).
 Every profile is compared with a reference and repeated byte for byte.
 Distributed MCFLD uses a CPU reference with the same site count. The
 deterministic examples use the serial driver. The CUDA unit tests also

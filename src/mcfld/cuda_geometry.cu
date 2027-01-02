@@ -1,5 +1,5 @@
 // The bounded Cartesian specialization of cut_cell.cpp keeps its corner,
-// plane, triangulation and first-seen vertex order. See MCFLD.md.
+// plane, triangulation and first-seen vertex order. See docs/MCFLD.md.
 #include <algorithm>
 #include <cmath>
 #include <cstddef>

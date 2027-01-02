@@ -47,7 +47,7 @@ benchmark input files.
 The metric signature is $(-,+,+,+)$, with
 $K_{ij}=-\mathcal L_n\gamma_{ij}/2$. The lower triangular factor $L$ of
 $\gamma=LL^T$ maps an orthonormal vector to a coordinate covector. See
-[grrad.hpp](include/grrad.hpp) for the four conversions. The FO-CCZ4
+[grrad.hpp](../include/grrad.hpp) for the four conversions. The FO-CCZ4
 conversion uses the physical determinant even at unprojected stages.
 `boost(m,v)` is an active boost, so the fluid sees `boost(m,-v)`. Velocities
 in `Material` are local components. Valencia primitives have coordinate
@@ -106,7 +106,7 @@ of the frame and the angular projection.
 
 ## Integrating a step
 
-* Construct one [Transport](include/grrad_transport.hpp) per worker. The
+* Construct one [Transport](../include/grrad_transport.hpp) per worker. The
   constructor takes the angular degree, a Boolean selecting PN, and the
   number of polar ordinates. Use `isotropic`, `beam`, `pack`, or `packSlab`
   to initialize each band. `packSlab` accepts axial powers for Mn and
@@ -121,7 +121,7 @@ of the frame and the angular projection.
   avoiding dissipation at rest in zero shift. The code checks the spatial and spectral
   transport CFL. Explicit interactions, geometric sources and realizability
   can require a smaller step. Discard trial output on failure.
-* [Nodal](include/grrad_dg.hpp) supplies the spatial residual at the stage
+* [Nodal](../include/grrad_dg.hpp) supplies the spatial residual at the stage
   time on elements with one to four Lobatto nodes along each axis. The
   strong form scatters the differentiation columns and the two endpoint
   corrections while the local closure is available. One node gives the
@@ -155,7 +155,7 @@ of the frame and the angular projection.
   a gamma-law fluid without pairs. A gray calculation has no frequency
   boundary flux.
 * [Diffusion and packets](GRRAD_DIFFUSION.md) use proper distances
-  and the fluid tetrad. The dedicated [implicit diffusion solver](include/grrad_fld.hpp)
+  and the fluid tetrad. The dedicated [implicit diffusion solver](../include/grrad_fld.hpp)
   is for stationary material, zero shift and static orthogonal coordinates.
   Its backward Euler step freezes the limiter and advances
   $Y=\alpha^4 J$ in the conservative equation for

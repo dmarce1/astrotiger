@@ -9,7 +9,7 @@ projection into the
 [synchronized regrids](coord_amr.md) between steps. The mapped reference has
 no production dispatch, tensor or higher-order selection, ADER, subcycling,
 distributed backend, GPU path or timing qualification. The
-[Cartesian WENO implementation](../WENO.md) is unchanged.
+[Cartesian WENO implementation](WENO.md) is unchanged.
 
 ## Polynomial and stencil
 

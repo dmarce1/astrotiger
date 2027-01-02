@@ -153,7 +153,7 @@ replacement rule below.
   and momentum use material plus R times the photon contributions.
 
 Bound states and three-photon reactions are rejected in separate mode.
-[Magnetic conversion](../MAGNETIC_PAIR_PRODUCTION.md) remains a thermal
+[Magnetic conversion](MAGNETIC_PAIR_PRODUCTION.md) remains a thermal
 source. It cannot inject kinetic bins. Do not run both models on the
 same pair content. This path has no field acceleration or feedback,
 GR or CUDA evolution, stellar equilibrium, distributed grid, checkpoint

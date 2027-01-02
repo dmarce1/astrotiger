@@ -49,7 +49,7 @@ for these uncertainties and the H⁻ detachment fit. H₂⁺ dissociative
 recombination uses [Hassaine et al., Eq. 10 and Table 2](https://arxiv.org/pdf/2507.14602#page=6)
 for the vibrational ground state with a thermal rotational population.
 
-The temperature bounds in [the rate evaluator](src/abel_rates.cpp) matter.
+The temperature bounds in [the rate evaluator](../src/abel_rates.cpp) matter.
 For example, the Hassaine fit is used up to 4000 K, the Martin fit from
 500 to 45000 K, and the Faure hydrogen fits from 10 to 10000 K. The code
 joins fits smoothly to fallback expressions outside their intervals.
@@ -97,7 +97,7 @@ the cooling function. The ideal gas EOS still uses constant gamma.
   are attenuated. HD uses the same energy per dissociation as H₂.
   This is a local column estimate with a prescribed external spectrum.
 
-The standalone API is in [abel_modern.hpp](include/abel_modern.hpp).
+The standalone API is in [abel_modern.hpp](../include/abel_modern.hpp).
 Use `abel::modern::Densities` in particles per cm³ with the original nine
 indices followed by `D`, `Dp` and `HD`. Pass this state to
 `abel::modern::advanceThermal` with internal energy density in erg cm⁻³.
@@ -108,7 +108,7 @@ field and `abel::modern::thermalRates` for the signed heat budget.
 
 [Abel, Anninos, Zhang & Norman (1997)](https://doi.org/10.1016/S1384-1076(97)00010-9)
 describe low-density primordial gas, roughly below 10⁴ particles per cm³.
-The [chemistry library](include/abel.hpp) implements their full network from
+The [chemistry library](../include/abel.hpp) implements their full network from
 [Appendix A, Tables 1–4](https://arxiv.org/pdf/astro-ph/9608040#page=24).
 It tracks H, H⁺, H⁻, H₂, H₂⁺, He, He⁺, He²⁺ and electrons. All 19 two-body
 channels and all nine photoreactions have separate coefficients. Both H⁻
@@ -294,9 +294,9 @@ bounds the work per call.
 
 Build `octoII`, `octoII_tests` and `abel_hydro_tests`, then run
 `ctest --test-dir build -R '^(Abel|Problems[.]Abel)' --output-on-failure`.
-[Hydro tests](tests/test_abel_hydro.cpp) cover pressure feedback, retries,
+[Hydro tests](../tests/test_abel_hydro.cpp) cover pressure feedback, retries,
 AMR subcycling, option serialization and checkpoint continuation.
-[The chemistry tests](tests/test_abel.cpp) check each reaction, rate
+[The chemistry tests](../tests/test_abel.cpp) check each reaction, rate
 fits, photo thresholds, field ordering and analytic solutions.
 Independent [SciPy Radau](https://docs.scipy.org/doc/scipy/reference/generated/scipy.integrate.Radau.html)
 integrations provide two reference states, a fixed 300 K parcel and a
@@ -304,7 +304,7 @@ helium gas cooling from 100,000 K to 54,667.929 K over 3 × 10¹⁰ s.
 
 ## Grackle comparison
 
-The optional [comparison test](tests/test_abel_grackle.cpp) evolves each
+The optional [comparison test](../tests/test_abel_grackle.cpp) evolves each
 parcel in OctoII and through Grackle's local C API. Use a double
 precision [Grackle 3.4.1](https://github.com/grackle-project/grackle/releases/tag/grackle-3.4.1)
 installation. The reference run used the release archive with SHA-256

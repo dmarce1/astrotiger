@@ -1,6 +1,6 @@
 # One-photon magnetic pair production
 
-[`magnetic_pair_production.hpp`](include/magnetic_pair_production.hpp) supplies an
+[`magnetic_pair_production.hpp`](../include/magnetic_pair_production.hpp) supplies an
 optional local CPU step for γ → e⁻ + e⁺ in a prescribed field. Call it on
 the same thermal pair state as [multigroup exchange](GRRAD_SPECTRUM.md).
 Existing runs have no new source, state, checkpoint fields or communication.
@@ -95,7 +95,7 @@ satisfies (εs)² ≥ 4.
 
 ## Checks
 
-[`tests/test_magnetic_pair_production.cpp`](tests/test_magnetic_pair_production.cpp)
+[`tests/test_magnetic_pair_production.cpp`](../tests/test_magnetic_pair_production.cpp)
 compares rates against the factored expression in Eqs. 2–5 using the
 paper's rounded normalization. It integrates optical depth for a fixed
 field strength and curvature radius 10⁷ cm over 5 × 10⁵ cm, with

@@ -170,17 +170,17 @@ The deepest **occupied** level sets the shortest interval. The solver
 synchronizes after each root step. It does not batch multiple cycles.
 Set `amr.subcycle=false` to advance all leaves together.
 
-* Each [gas half-step](src/mcfld/hydro.cpp) recurses through the hierarchy.
+* Each [gas half-step](../src/mcfld/hydro.cpp) recurses through the hierarchy.
   A coarse predictor supplies intermediate boundary values to the two fine
   steps. Only the fine stages contribute to the accepted coarse–fine flux.
   Their area- and time-weighted fluxes also update the coarse cell.
-* [Packets](src/mcfld/radiation.cpp) can cross many levels in one flight.
+* [Packets](../src/mcfld/radiation.cpp) can cross many levels in one flight.
   All packets, thin-cell emission and exchange, and hybrid leakage share
   the finest clock. The transport mask stays fixed until synchronization.
   Fully diffusive leaves use the local level interval for emission and
   absorption. Both fragments of a cut leaf share the finest clock because
   they exchange energy with the same material reservoir.
-* Each [diffusion face](src/mcfld/diffusion.cpp) advances on the finer of
+* Each [diffusion face](../src/mcfld/diffusion.cpp) advances on the finer of
   its two clocks. Both rows receive the same time-integrated conductance.
   A coarse cell can therefore receive interface energy between its local
   source updates. Failed radiation attempts roll back the entire interval
@@ -211,15 +211,15 @@ rebuilds an equal-leaf-count partition. Choose `amr.partition=level`
 (default), `domain` (Cartesian order) or `morton` (interleaved coordinates).
 The choice affects the number of cross-owner faces and packet migrations.
 
-* [Packet owners](src/mcfld/distributed.cpp) cache local geometry and face
+* [Packet owners](../src/mcfld/distributed.cpp) cache local geometry and face
   neighbors, follow batches to their first owner crossing, and return sparse
   tallies and unfinished histories to the coordinator for routing. A packet
   carries its random state, remaining flight time and census index.
   [AREPO-MCRT](https://doi.org/10.3847/1538-4357/abc47e) also groups photon
   transfers by destination.
-* [Gas face owners](src/mcfld/hpx_hydro.cpp) evaluate batches of Riemann
+* [Gas face owners](../src/mcfld/hpx_hydro.cpp) evaluate batches of Riemann
   problems. The coordinator applies the resulting fluxes and pressure work.
-* [Diffusion owners](src/mcfld/distributed_diffusion.cpp) store their matrix
+* [Diffusion owners](../src/mcfld/distributed_diffusion.cpp) store their matrix
   rows and Krylov vectors. They fetch unique neighboring values per peer
   and exchange scalar reductions through HPX. The coordinator checks the
   returned solution against the assembled matrix.
@@ -244,7 +244,7 @@ solved nonempty CUDA row blocks in a single diffusion solve. Both counts
 are zero for single-locality runs and CPU runs. They count HPX owners,
 so two owners on one device can both contribute.
 
-The [CUDA worker](src/mcfld/cuda_transport.cpp) keeps geometry on the
+The [CUDA worker](../src/mcfld/cuda_transport.cpp) keeps geometry on the
 device until the mesh changes. It uploads material once per replay and
 returns a packet at its first crossing into a neighbor's streaming leaf,
 after applying any periodic wrap. Its remaining time, event count, random
@@ -253,7 +253,7 @@ neighbor deposits energy there while the reflected packet stays local.
 [Shift](https://www.sciencedirect.com/science/article/pii/S0306454921005636)
 also partitions Monte Carlo histories by domain.
 
-Each [diffusion owner](src/mcfld/cuda_diffusion.cu) keeps its matrix and
+Each [diffusion owner](../src/mcfld/cuda_diffusion.cu) keeps its matrix and
 vectors on the device throughout a solve. As in
 [GPU HPCG](https://developer.nvidia.com/blog/optimizing-high-performance-conjugate-gradient-benchmark-gpus/),
 the matrix product uses neighboring vector entries. Here HPX transports
@@ -302,7 +302,7 @@ The original incident weight and direction follow migrating histories
 when analog tails are enabled. The checkpoint stores the physical state.
 The next transport rebuilds the device views after restart or a regrid.
 
-The [CUDA diffusion solver](src/mcfld/cuda_diffusion.cu) applies a sparse
+The [CUDA diffusion solver](../src/mcfld/cuda_diffusion.cu) applies a sparse
 matrix in compressed row storage and uses Jacobi-preconditioned conjugate
 gradients. It combines matrix application and the first stage of the inner
 product, and combines solution and residual updates with the residual
@@ -318,7 +318,7 @@ is sized per batch. The packet limit applies on both backends.
 
 ## Numerical method
 
-The [public C++ interface](include/mcfld/core.hpp) exposes `Config`, `Grid`,
+The [public C++ interface](../include/mcfld/core.hpp) exposes `Config`, `Grid`,
 `Radiation` and `Diagnostics`. Fill gas, radiation and prescribed mass
 opacities or call `initializeProblem`. Initialize the packet census once with
 `Radiation::initialize`. Use `advanceStep` for gas and radiation together,
@@ -329,7 +329,7 @@ duration in seconds.
 * The gas half-steps use primitive MUSCL reconstruction, Rusanov fluxes and
   SSP RK2. Diffusion pressure, advection and compression use the comoving
   field. The full radiation step owns the current at a streaming interface.
-* The [packet solver](src/mcfld/transport.cpp) uses continuous absorption,
+* The [packet solver](../src/mcfld/transport.cpp) uses continuous absorption,
   isotropic physical and effective scattering and a centered Fleck factor.
   For volumetric heat capacity ρcᵥ, β = 4aT³/(ρcᵥ) and
   f = 1/(1 + αβcσₐΔt). The effective absorption is fσₐ. Material exchange
@@ -341,7 +341,7 @@ duration in seconds.
   gradient solve checks its true residual. For cut cells the unknown is
   scaled by the square root of the diffusion volume relative to the
   root-cell volume to preserve symmetry across level changes.
-* The [moving P1/Marshak match](include/mcfld/moving_interface.hpp) uses
+* The [moving P1/Marshak match](../include/mcfld/moving_interface.hpp) uses
   boosted half currents. At rest, for cell optical thickness τ, the transmitted
   fraction is p = 8/(3τ + 4) and the outward leakage speed is q = 2c/(3τ + 4).
   An isotropic field balances because pc/4 = q. By default, the residual weight
@@ -457,22 +457,22 @@ cmake --build build --target mcfld_tests octoII
 ctest --test-dir build --output-on-failure -R '^(Mcfld(Amr|Mesh|Regrid|Clock|Subcycle)?[.]|Problems[.]Mcfld|AmrDistributed[.]Mcfld)'
 ```
 
-The [octree](tests/test_mcfld_mesh.cpp), [coarse–fine](tests/test_mcfld_amr.cpp)
-and [regridding](tests/test_mcfld_regrid.cpp) tests check 2:1 balance,
+The [octree](../tests/test_mcfld_mesh.cpp), [coarse–fine](../tests/test_mcfld_amr.cpp)
+and [regridding](../tests/test_mcfld_regrid.cpp) tests check 2:1 balance,
 unequal-volume diffusion, gas conservation and photon ownership.
-[Hydro](tests/test_mcfld_hydro_subcycle.cpp) and
-[radiation](tests/test_mcfld_clock.cpp) tests check level clocks and
+[Hydro](../tests/test_mcfld_hydro_subcycle.cpp) and
+[radiation](../tests/test_mcfld_clock.cpp) tests check level clocks and
 coarse–fine synchronization. Configure `OCTOII_AMR_LAUNCHER` for the
-[HPX comparison](benchmark/check_mcfld_hpx.py), or run it directly with
+[HPX comparison](../benchmark/check_mcfld_hpx.py), or run it directly with
 `python3 benchmark/check_mcfld_hpx.py ./build/octoII --launcher hpxrun.py`.
 It compares the leaf fields, mesh, counters and energy budget against one
 locality for each partition policy. With a CUDA build and a GPU visible
 on every locality, add `--cuda` to compare distributed CUDA with both
 serial CPU and serial CUDA. The corresponding CTest is
-`AmrDistributed.McfldCuda`. The [device tests](tests/test_mcfld_cuda.cpp)
+`AmrDistributed.McfldCuda`. The [device tests](../tests/test_mcfld_cuda.cpp)
 also exercise the event limit and reflection at an off-owner interface.
 
-The [solver regressions](tests/test_mcfld.cpp) include the 4³ comparison,
+The [solver regressions](../tests/test_mcfld.cpp) include the 4³ comparison,
 vacuum rays, variable-opacity diffusion, equilibrium, timed packet arrival,
 material recoil, a planar half-cell, switching and rollback. In the two-step
 comparison with seed 42, the original CPU solver recorded 1,024 surviving

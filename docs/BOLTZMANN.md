@@ -2,7 +2,7 @@
 
 The `cosmology` library includes the CPU solver from CosmicTiger
 `62522bf3d9bdf7c77ceccef51226c3263fbb14a3`. Include
-[`boltzmann.hpp`](include/boltzmann.hpp) and link the `cosmology` target.
+[`boltzmann.hpp`](../include/boltzmann.hpp) and link the `cosmology` target.
 The example samples the signed CDM and baryon density contrasts at redshifts
 49 and 0 for one comoving wavenumber.
 
@@ -48,7 +48,7 @@ the absolute constraint terms.
 CosmicTiger's native H/He background uses the RECFAST 1.5.2 effective atom
 with hydrogen switch 1 and helium switch 6. See
 [Wong, Moss and Scott (2008)](https://arxiv.org/abs/0711.1357) and the
-[RECFAST attribution and terms](src/eb/recombination.cpp).
+[RECFAST attribution and terms](../src/eb/recombination.cpp).
 The background tabulates Thomson scattering and baryon sound speed on a
 uniform ln a grid. The perturbation solver evolves photons, polarization
 and massless neutrinos together with the metric and matter using the
@@ -84,7 +84,7 @@ and the explicit wave mode are unchanged.
 
 Set the flat background with `lpt.hubble`, `lpt.omegaB`, `lpt.omegaC`,
 `lpt.heliumMassFraction`, `lpt.cmbTemperature` and `lpt.nEff`. The defaults
-are in [BoltzmannParameters](include/boltzmann.hpp). The driver derives
+are in [BoltzmannParameters](../include/boltzmann.hpp). The driver derives
 H₀, radiation, total matter and Λ from that same background. The box mass
 is 3 H₀² (Ωc + Ωb) L³ / (8πG). Only `grid.scale.initial` may be set among
 the scale options. Omit `initial.totalMass`. To restart, repeat the box,
@@ -92,7 +92,7 @@ gravity and background settings and supply `--checkpoint.restart=dark_matter.1.c
 The checkpoint supplies the particles and epoch. Restart skips the EB solver
 and all Fourier work, even in builds without FFTW3.
 
-The [generator](include/lpt.hpp) in the `lpt` target adapts CosmicTiger's
+The [generator](../include/lpt.hpp) in the `lpt` target adapts CosmicTiger's
 `src/cosmology/initialize.cpp`, `cosmictiger/cosmology/linear_power.hpp`
 and `cosmictiger/cosmology/lpt.hpp` at the revision above. This port samples
 one total matter field on the Fourier lattice. The standalone solver keeps
@@ -124,7 +124,7 @@ wavenumber integrations on the local HPX workers.
 
 ## Gas and dark matter
 
-The [coupled driver](README.md#shared-2lpt-start-for-amr-gas-and-dark-matter)
+The [coupled driver](../README.md#shared-2lpt-start-for-amr-gas-and-dark-matter)
 uses the single-species initialization described in the
 [Nyx guide](https://amrex-astro.github.io/Nyx/docs_html/ICs.html). Both
 components trace the same total-matter realization. For each mass element
@@ -187,7 +187,7 @@ A fresh distributed run with output disabled needs no particle I/O buffer.
 
 Configure with `OCTOII_DISTRIBUTED_2LPT=ON` for multi-locality starts.
 The default build still uses local FFTW3. The distributed build uses the
-[pinned HPX 2 FFTW3 submodule](hpxfft) for both local and distributed
+[pinned HPX 2 FFTW3 submodule](../hpxfft) for both local and distributed
 transforms. It shares a single build with `OCTOII_BUILD_PHYSICS_MMS`.
 Use double precision and HPX 2 with networking enabled, the MPI parcelport
 enabled, the TCP parcelport disabled and allocator caching disabled
@@ -223,7 +223,7 @@ Lagrangian x slabs in global row order. Particle i has stable ID
 `block.firstId + i`. Displacement can move a particle outside its original
 slab. An Eulerian mesh consumer must assign owners from wrapped positions.
 
-For [distributed standalone evolution](README.md#standalone-dark-matter-on-hpx-localities),
+For [distributed standalone evolution](../README.md#standalone-dark-matter-on-hpx-localities),
 add `--amr.distributed=true` to the two-locality example above. Each
 worker keeps its own initial block, evolves it and routes cloud-in-cell
 queries to the field owners. The console streams output in lattice order.
@@ -246,7 +246,7 @@ cmake --build build --target boltzmann_tests
 ctest --test-dir build -R '^Boltzmann\.' --output-on-failure
 ```
 
-[The tests](tests/test_boltzmann.cpp) check the native CosmicTiger transfers
+[The tests](../tests/test_boltzmann.cpp) check the native CosmicTiger transfers
 and the signed CAMB 1.6.5 reference values from CosmicTiger's
 `tests/boltzmann.cpp` at k = 0.1 Mpc⁻¹. The convergence test compares
 the default hierarchy (ℓ = 64, relative tolerance 10⁻⁶) to ℓ = 128 at

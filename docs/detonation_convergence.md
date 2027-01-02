@@ -9,7 +9,7 @@ but compares an accelerating wave to equilibrium.
 These tests ask whether a finite thermal perturbation continues into initially
 stationary fuel, and which measurements survive changes in the discretization.
 They do not set a physical ignition radius or classify a binary merger.
-[DETONATION.md](../DETONATION.md) defines the initial profiles, boundary
+[DETONATION.md](DETONATION.md) defines the initial profiles, boundary
 conditions, guard and finite-distance test. The relaxation models for the
 binary have no measured impact mixture or velocity history. The optional
 90/5/5 He/C/O case is a prescribed sensitivity experiment.
@@ -103,7 +103,7 @@ residuals. No sonic continuation or replacement speed is imposed.
 ## Reproduction
 
 Use a fresh standalone build per network, with the pinned dependencies
-listed in [NUCLEAR.md](../NUCLEAR.md) and an appropriate mathlib path.
+listed in [NUCLEAR.md](NUCLEAR.md) and an appropriate mathlib path.
 The groups are independent and serial. Each writes CSV to stdout and
 the literal planar arguments to stderr.
 

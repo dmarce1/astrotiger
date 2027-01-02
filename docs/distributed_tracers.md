@@ -3,7 +3,7 @@
 Use [DistributedTracers](../include/distributed_tracers.hpp) inside an HPX
 owner driver. The [reacting adapter](../include/distributed_tracers_hydro.hpp)
 accepts the same cell means and cgs conventions as the
-[local recorder](../SUPERNOVA.md). It requires isolated gravity at the
+[local recorder](SUPERNOVA.md). It requires isolated gravity at the
 accepted time, stationary nonrotating coordinates, a matching species map
 and a global patch index on each locality. Pass `keepIndex=true` to the
 partitioned `HydroImpl` constructor. Only the owner supplies each patch's

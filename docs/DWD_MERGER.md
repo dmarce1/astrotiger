@@ -9,12 +9,12 @@ the detached binary, earlier than the start of the FLASH calculation.
 
 ## Build and run
 
-Use the [normal dependencies](README.md), FFTW3, HPX, and the
+Use the [normal dependencies](../README.md), FFTW3, HPX, and the
 [pinned nuclear source](NUCLEAR.md). The focused executable and the
 `octoII --run.problem=dwd_merger` entry call the same evolution function.
 The focused executable avoids building unrelated problems. The example
 below runs on one HPX locality. For multiple localities or GPU execution,
-see [distributed evolution](docs/distributed_reactive_gpu.md). The driver
+see [distributed evolution](distributed_reactive_gpu.md). The driver
 partitions the mesh using the HPX locality count. Set `OCTOII_CUDA=1` on
 each worker with a CUDA build and an assigned visible GPU.
 Pass the input with `--run.configFile`. Explicit options override file values.
@@ -35,14 +35,14 @@ cfg=benchmark/dwd_merger
 "$exe" --hpx:threads=1 --run.configFile="$cfg/smoke.ini" --dwd.directory=sample
 ```
 
-[smoke.ini](benchmark/dwd_merger/smoke.ini) solves the real 64³ equilibrium,
+[smoke.ini](../benchmark/dwd_merger/smoke.ini) solves the real 64³ equilibrium,
 then conservatively restricts mass, momentum, isotope masses and ρT onto a
 tiny mixed-level mesh. It recomputes the degenerate energy at the restricted
 state to avoid interpreting unresolved density variance as heat. Its short
 trajectory tests coupling and restart only. Never use this mesh to assess
 Roche overflow, contraction rate, ignition, or ejecta.
 
-[**Double_Det.ini**](benchmark/dwd_merger/Double_Det.ini) requests the
+[**Double_Det.ini**](../benchmark/dwd_merger/Double_Det.ini) requests the
 resolution study target. Check capacity before launching. For example,
 first reduce the resolution and limit the number of accepted steps.
 
@@ -80,7 +80,7 @@ also use layered hydrostatic models. [Pakmor et al. (2021)](https://doi.org/10.1
 describe damping and orbital driving. No close precedent was found for this
 exact combination of radial relaxation, binary SCF, reactive DG and James gravity.
 
-* The [generator](src/dwd_profiles.cpp) solves radial hydrostatic balance in
+* The [generator](../src/dwd_profiles.cpp) solves radial hydrostatic balance in
   120 fixed-mass C/O and 24 helium zones per star. The pressure force at
   each shell face balances Gm/r², with zero exterior pressure. For the
   staggered mass coordinate see [Paxton et al. (2011), §6.2](https://arxiv.org/pdf/1009.1622#page=40).
@@ -108,7 +108,7 @@ Code density and velocity units are 10⁶ g/cm³ and 10⁸ cm/s. With side
 length L cm the time unit is L/10⁸ s, so G in the solver is
 6.67430 × 10⁻⁸ × 10⁶ × (L/10⁸)². The subcycled RK DG hydro uses the
 [Helmholtz aprox13 coupling](NUCLEAR.md), isolated James multigrid gravity
-and conservative face work. The [diode](src/amr_hydro_diode.ipp) disconnects
+and conservative face work. The [diode](../src/amr_hydro_diode.ipp) disconnects
 opposite faces and admits outward flux only. An inward state exerts normal
 pressure. See the [FLASH boundary conditions](https://flash.rochester.edu/site/flashcode/user_support/flash_ug_devel/node58.html).
 Other problems retain their original boundary conditions.
@@ -133,7 +133,7 @@ discuss positivity about cell averages with source terms. The half-energy
 budget is an OctoII choice. Test surface temperatures under changes in
 resolution and timestep.
 
-The [orbit update](src/dwd_orbit.cpp) partitions stellar gas above 1 g/cm³
+The [orbit update](../src/dwd_orbit.cpp) partitions stellar gas above 1 g/cm³
 using the effective acceleration and predicted centers, following
 [Marcello et al., §4.2.1](https://doi.org/10.1093/mnras/stab937). At each
 synchronized endpoint it measures both masses, centers, velocities and
@@ -275,7 +275,7 @@ export OCTOII_MICROPHYSICS="$build/_deps/microphysics-src"
 python3 -B -m tools.supernova.double_det sample --freeze-cold > candidates.csv
 ```
 
-[The scanner](tools/supernova/double_det.py) uses the measured centers,
+[The scanner](../tools/supernova/double_det.py) uses the measured centers,
 thermodynamic histories and fixed-Ye sn160 replay. It reports the first
 ≥20% consumption over up to five intervals per tracer per fuel, with
 initial fuel ≥1%, T ≥0.3 GK for helium, and T ≥1.5 GK, ρ ≥10⁶ g/cm³ and

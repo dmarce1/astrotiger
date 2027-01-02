@@ -40,13 +40,13 @@ select an existing directory or `-DOCTOII_COMPILER_TMPDIR=` to inherit
 the environment. The build directory stays in place.
 
 For optional GPU builds, solver coverage and CPU comparison tests, see
-[CUDA solvers](CUDA.md). See [local and Slurm launches](docs/cuda_localities.md) for HPX placement per GPU.
+[CUDA solvers](docs/CUDA.md). See [local and Slurm launches](docs/cuda_localities.md) for HPX placement per GPU.
 
 For gray implicit Monte Carlo coupled to deterministic diffusion, see
-[MCFLD](MCFLD.md) or run `./build/octoII --run.problem=mcfld`.
+[MCFLD](docs/MCFLD.md) or run `./build/octoII --run.problem=mcfld`.
 
-For constant-density burns, see [Nuclear networks](NUCLEAR.md).
-For the helium-triggered white dwarf binary, see [Mehta Double_Det](DWD_MERGER.md).
+For constant-density burns, see [Nuclear networks](docs/NUCLEAR.md).
+For the helium-triggered white dwarf binary, see [Mehta Double_Det](docs/DWD_MERGER.md).
 
 The [data directory](data/) contains four separately compiled table libraries.
 `bsk24_data` and `helmholtz_data` supply the neutron-star and stellar equations
@@ -366,12 +366,12 @@ AMR output, restart and compatibility checks.
 
 #### Primordial reactions
 
-Enable [primordial chemistry and heating and cooling](ABEL.md) with
+Enable [primordial chemistry and heating and cooling](docs/ABEL.md) with
 `--abel.hydro=true` for Newtonian ideal-gas hydro. The default modern model
 transports eleven H, He and D species including HD and infers free electrons.
 Select `--abel.model=abel97` for the original nine-species network.
 The driver reports signed `abel_heat` and includes it in the energy
-balance. Both models support [3D self-gravity and expansion](ABEL.md#self-gravity-and-expansion)
+balance. Both models support [3D self-gravity and expansion](docs/ABEL.md#self-gravity-and-expansion)
 on a periodic gas mesh. The external photon flux defaults to zero. The C++ library
 also supports standalone parcels and fixed-temperature chemistry.
 
@@ -477,7 +477,7 @@ each request once, before the numerical loop.
 
 ### Newtonian gravity
 
-Use [stellar SCF](SCF.md) to build a single star or synchronized binary
+Use [stellar SCF](docs/SCF.md) to build a single star or synchronized binary
 with polytropic or bipolytropic structure. For example,
 `./build/octoII --run.problem=scf --run.mode=binary --scf.contact=0.25`
 constructs a binary with a common envelope and writes `scf_binary.csv`.
@@ -633,7 +633,7 @@ derivatives require multigrid. See [the local MrCharlie comparison](benchmark/gr
 for accuracy, memory use and the separate cost of kernel setup.
 
 Enable `OCTOII_DISTRIBUTED_GRAVITY=ON` for [distributed FFT gravity](include/distributed_fft.hpp).
-Use the same [HPX 2 and hpxfft prerequisites](BOLTZMANN.md#distributed-generation-with-hpxfft)
+Use the same [HPX 2 and hpxfft prerequisites](docs/BOLTZMANN.md#distributed-generation-with-hpxfft)
 as distributed 2LPT. The two options can be enabled independently.
 
 ```sh
@@ -905,14 +905,14 @@ The [checkpoint](include/dark_matter_io.hpp) supplies all masses and phase
 coordinates, the cycle, physical time and signed expansion state. A restart
 rebuilds the field. `output.enabled=false` suppresses both file types.
 
-For [past light-cone views](LIGHTCONE.md), add `--lightcone.enabled=true`.
+For [past light-cone views](docs/LIGHTCONE.md), add `--lightcone.enabled=true`.
 Local and distributed drifts project particle mass onto CosmicTiger-compatible
 HEALPix maps for a comoving observer at the box origin. Set
 `--lightcone.observerTime` to the eventual observation time when restarting
 a run with a later endpoint.
 
 Add `--rockstar.enabled=true` to `dark_matter` or `cosmology_3d` to write
-[ROCKSTAR halo catalogues](ROCKSTAR.md) at each particle snapshot. The
+[ROCKSTAR halo catalogues](docs/ROCKSTAR.md) at each particle snapshot. The
 finder reports bound halos, subhalos, exclusive particle IDs and descendant
 overlaps, using equal-mass dark matter and the current expansion epoch.
 
@@ -924,7 +924,7 @@ on a uniform periodic mesh with multigrid, [FFT](#fourier-gravity) or P³M.
 Higher-order and FMM runs use the local solver. Enable
 `OCTOII_DISTRIBUTED_GRAVITY` for FFT or P³M.
 For fresh distributed `2lpt` starts enable
-[`OCTOII_DISTRIBUTED_2LPT`](BOLTZMANN.md#distributed-generation-with-hpxfft).
+[`OCTOII_DISTRIBUTED_2LPT`](docs/BOLTZMANN.md#distributed-generation-with-hpxfft).
 
 ```sh
 mpiexec -n 2 ./build-lpt/octoII --hpx:localities=2 --hpx:threads=1 \
@@ -957,7 +957,7 @@ Use `cosmology_3d` for a single 2LPT realization split into an ideal gas
 and collisionless particles. The problem enables both components and
 periodic self-gravity automatically. Its default octree layout distributes
 the base mesh even before refinement. Build with
-[`OCTOII_DISTRIBUTED_2LPT=ON`](BOLTZMANN.md#distributed-generation-with-hpxfft)
+[`OCTOII_DISTRIBUTED_2LPT=ON`](docs/BOLTZMANN.md#distributed-generation-with-hpxfft)
 for a fresh start across HPX localities.
 
 ```sh
@@ -973,9 +973,9 @@ The input length is comoving in Mpc. By default the solver holds the epoch
 fixed and evolves physical positions and peculiar velocities in a periodic
 box of side `a × grid.boxLength` (2 Mpc here). Elapsed time is in Mpc/c.
 Add `--lpt.live=true` to evolve both components in the expanding 2LPT
-background. Add `--abel.hydro=true` for [primordial chemistry and cooling](ABEL.md#live-expansion-from-2lpt).
+background. Add `--abel.hydro=true` for [primordial chemistry and cooling](docs/ABEL.md#live-expansion-from-2lpt).
 Keep both options on restart.
-See the [mass split and thermal initialization](BOLTZMANN.md#gas-and-dark-matter).
+See the [mass split and thermal initialization](docs/BOLTZMANN.md#gas-and-dark-matter).
 Distributed starts deposit the gas on x slabs without gathering the
 particle lattice on locality zero. Slab owners send the conserved means
 directly to the owners of the initial gas patches.
@@ -1075,7 +1075,7 @@ contribution to mean momentum is $\sum_i m_i p_i/L^3$.
 
 The default spatial discretization is modal DG. Select [nodal DG with cubic
 density bounds](#nodal-euler) with `--hydro.reconstruction=nodal` or
-[finite-volume WENO](WENO.md) with `--hydro.reconstruction=weno`.
+[finite-volume WENO](docs/WENO.md) with `--hydro.reconstruction=weno`.
 
 In uniform reacting gas without an additional source, and in unscaled
 uncoupled AMR gas, the first reaction half step can increase the sound
@@ -2089,13 +2089,13 @@ for fluxes, the CFL bound, diagnostic definitions and reference runs.
 
 ### Radiation profiles
 
-For [implicit gray or multigroup flux-limited diffusion](FLD.md) on a
+For [implicit gray or multigroup flux-limited diffusion](docs/FLD.md) on a
 periodic 3D cube, run `./build/octoII --run.problem=radiation_fld`.
 Use `--radiation.groupEdges=2,5` for three bands. Add `--amr.levels=1`
 to refine and `--amr.distributed=true` on multiple HPX localities.
 Adaptive CPU multigroup FLD accepts `--run.mode=periodic` (default) or
 `--run.mode=reflecting` for zero normal flux. See [FLD restart and mesh
-options](FLD.md#adaptive-meshes-and-multiple-hpx-localities).
+options](docs/FLD.md#adaptive-meshes-and-multiple-hpx-localities).
 For periodic runs in CUDA builds, set `OCTOII_CUDA=1` on each locality
 for GPU transport and material coupling on uniform or adaptive meshes.
 
@@ -2929,7 +2929,7 @@ reference retains its original transport scheme.
 Use `--run.problem=grrad` for the periodic curved-space pulse. The default
 is M1. For example, `--run.mode=m3 --grid.cellsPerAxis=32` runs the
 higher-moment gas and radiation update. With output enabled the final
-profile is in `grrad.csv`. The [GR radiation guide](GRRAD.md) covers the
+profile is in `grrad.csv`. The [GR radiation guide](docs/GRRAD.md) covers the
 standalone `grrad` target, angular and frequency groups, implicit diffusion,
 Monte Carlo, DG, and the Valencia and FO-CCZ4 coupling interfaces.
 
@@ -3154,7 +3154,7 @@ refines the gas while keeping radiation uniform. The gray source uses
 volume quadrature on the finer cell at every overlap. Physical boundary
 examples, multigroup problems and MMS keep their existing solvers.
 
-[Dust](DUST.md) advances a runtime list of grain sizes on one periodic
+[Dust](docs/DUST.md) advances a runtime list of grain sizes on one periodic
 finite-volume grid. All sizes exchange momentum with the gas in a single
 implicit Epstein solve. Drag heats the gas. Run `dust_hydro 4 8 0.001 2 0.05 8`
 for eight sizes, or pass the existing Euler and M1 driver to
@@ -3263,7 +3263,7 @@ constant physical spin the endpoint rates are exact, and the interior
 weights reproduce the physical angle swept during the step. This keeps a
 coarse step and its fine steps consistent at their shared face. The ADER
 corrector averages the product of the rate and momentum. The [CUDA
-backend](CUDA.md) uses the same coefficients for both rotation clocks.
+backend](docs/CUDA.md) uses the same coefficients for both rotation clocks.
 
 The initial state callback receives comoving coordinates and returns physical
 density, peculiar momentum and energy excluding the Hubble flow. The prescribed
@@ -3341,8 +3341,8 @@ Both sides use the same flux integral to conserve the interface update.
 ### Temporal subcycling
 
 Refined hydro, self-gravity, MHD, radiation transport and coupled gas–M1
-default to $r$ fine steps per parent step. [MCFLD](MCFLD.md#time-subcycling)
-uses two. Implicit [FLD](FLD.md) always advances all leaves together.
+default to $r$ fine steps per parent step. [MCFLD](docs/MCFLD.md#time-subcycling)
+uses two. Implicit [FLD](docs/FLD.md) always advances all leaves together.
 Use `--amr.subcycle=false` for a
 common CFL step. Unrefined runs keep their synchronized stepping. MCFLD
 counts from the root level. Other solvers count only occupied levels.
@@ -5072,7 +5072,7 @@ scattering coefficient are inverse code lengths. The other choices are
 `kGaussianOpacities` and `kMarshakOpacities`. The Marshak benchmark
 prescribes stationary matter and linear emission.
 
-For [OPAL and TOPS stellar opacities](OPAL.md), use
+For [OPAL and TOPS stellar opacities](docs/OPAL.md), use
 `opalOpacities(rho, e, mu, gamma, X, Z)` or pass an EOS temperature in K
 to `opalOpacities(rho, temperatureK, X, Z)`. OPAL supplies total Rosseland
 extinction and LANL TOPS supplies Planck absorption for the same 126

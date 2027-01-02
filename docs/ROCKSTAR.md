@@ -20,7 +20,7 @@ and simulation units see [2LPT initial conditions](BOLTZMANN.md).
 
 This CPU implementation adapts the snapshot finder in
 CosmicTiger (source revision `62522bf3d`, `src/analysis/rockstar*.cpp`)
-under the [Boost Software License](LICENSE_1_0.txt). It follows
+under the [Boost Software License](../LICENSE_1_0.txt). It follows
 [Behroozi, Wechsler & Wu (2013), §§ III.1–III.5 and Appendix B](https://arxiv.org/html/1110.4372v3).
 
 * Periodic spatial friends-of-friends (FOF) uses a strict link shorter
@@ -122,7 +122,7 @@ runs must fit that working set on the console. The analysis uses CPU
 code even when the evolution uses an accelerator. A single spatial group
 and the number of halos each have a 32-bit indexing limit.
 
-The [finder](include/rockstar.hpp) can also analyze a caller's ordered
+The [finder](../include/rockstar.hpp) can also analyze a caller's ordered
 particle span or compact block without file I/O. The CSV format differs
 from CosmicTiger's native binary records. Light-cone crossings are outside
 the snapshot interface. SO masses are limited to the outer FOF candidate

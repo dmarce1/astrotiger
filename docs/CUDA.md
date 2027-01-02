@@ -1,6 +1,6 @@
 # CUDA solvers
 
-CUDA targets that consume [PhysicalConstants](include/physical_constants.hpp)
+CUDA targets that consume [PhysicalConstants](../include/physical_constants.hpp)
 use C++20. Request `float` or `double` in device code. The immediate functions
 evaluate using host `long double` and embed the converted value in device code.
 `Physics.CudaConstants` checks host and device parity when a GPU is available.
@@ -59,7 +59,7 @@ OCTOII_CUDA=1 ctest --test-dir build_gpu -R '^AmrGravity\.' --output-on-failure
 | --- | --- | --- |
 | Gravity | Second- and fourth-order multigrid, colored smoothing, mean or adjoint restriction, prolongation, residual reduction and coarse solves | Source assembly, exterior boundary data, James FFT, periodic gauge and output |
 | Local periodic Euler–Poisson | Gas and particle deposition, multigrid, joint kicks, RK or ADER transport, entropy, conservative work, tagging and conservative remap | Scalar scheduling, construction of boxes and connectivity, output and checkpoints |
-| [Distributed Euler–Poisson](benchmark/cuda_distributed_gravity.md) | Slab multigrid, gas and particle coupling, both kicks, face work, heat transfers and synchronized remapping | HPX routing, ordered reductions, mesh connectivity, endpoint assembly and species projection |
+| [Distributed Euler–Poisson](../benchmark/cuda_distributed_gravity.md) | Slab multigrid, gas and particle coupling, both kicks, face work, heat transfers and synchronized remapping | HPX routing, ordered reductions, mesh connectivity, endpoint assembly and species projection |
 | Euler and relativistic hydro | Order-three DG volume, same-level and coarse–fine faces, SSPRK3 interpolation and reflux for 2D and 3D Euler (including rotation) and 2D relativistic HLL and HLLC, slope limiting and positivity | Mesh changes, timestep choice, subcycle scheduling and fallback moment restoration |
 | ADER | Local order-three Euler predictor, rotating-basis momentum source, predictor limiting, volume and face corrections including coarse–fine space-time traces, local single-fluid subcycle entropy and moment correction | Other prescribed sources and unsupported predictor configurations |
 | Ideal MHD | 2D orders two and three and 3D order three, synchronized and subcycled RK and ADER, magnetic curl, wave bounds, volume derivatives, electric moments, HLL and HLLD faces, GLM damping, CT sharing, linear slope limiting and positivity | Stage scheduling, distributed work, rejected steps and final CT curl for diagnostics |
@@ -122,7 +122,7 @@ step, a rejected update or a source kick.
   the GPU restores the saved input before replay through the checked
   solver. Rotation, scaling, split sources, recorded mass fluxes, WENO,
   multiple species and distributed subcycles retain their existing
-  routes. See the [full-node comparison](benchmark/cuda_hydro/ader_entropy.md).
+  routes. See the [full-node comparison](../benchmark/cuda_hydro/ader_entropy.md).
 * **2D Euler warp packing.** On compute capabilities 6.1 and 8.6, synchronized
   RK and ADER entropy updates assign one 16-point cell to each half-warp.
   Each cell independently updates or retains its tracer. An unpaired final
@@ -132,8 +132,8 @@ step, a rejected update or a source kick.
   In the SM61 and SM80 builds, the predictor reuses time-independent
   fluxes on the first Picard sweep and keeps the quadrature sum in its
   original order.
-  See the [P400 results](benchmark/cuda_hydro/ader_pascal.md) and the
-  [A100 profile and full-node speedups](benchmark/cuda_hydro/ader_ampere.md).
+  See the [P400 results](../benchmark/cuda_hydro/ader_pascal.md) and the
+  [A100 profile and full-node speedups](../benchmark/cuda_hydro/ader_ampere.md).
 * **ADER prediction and packing.** The order-three space-time predictor
   uses one lane per output coefficient for the time integral. Each source
   is scaled once. Contributions from the lower neighbor, weak final
@@ -149,7 +149,7 @@ step, a rejected update or a source kick.
   The upload reuses the previous endpoint scratch when it fits. A dense
   edit falls back to a full upload. Each patch retains its original order
   of summation, including the final global moment correction. See the
-  [full-node measurements](benchmark/cuda_hydro/ader_subcycle.md).
+  [full-node measurements](../benchmark/cuda_hydro/ader_subcycle.md).
 * **MHD.** Both integrators keep a complete local mesh, its
   boundary plan and two state buffers on the GPU across every fine tick.
   A warm step uploads the current coefficients and returns the wave
@@ -264,7 +264,7 @@ batch. The subcycle endpoint packet reuses this space. Larger batches,
 directional launches. Small batches can reserve the extra plane before
 partitioning or mass recording is selected.
 
-The [hydro launch study](benchmark/cuda_hydro/README.md) compares
+The [hydro launch study](../benchmark/cuda_hydro/README.md) compares
 complete steps, device memory, launch counts and transfers.
 
 ## Coarse–fine hydro interfaces
@@ -297,7 +297,7 @@ also separates flux evaluation from projection to avoid competing writes.
 
 ## Distributed patch hydro
 
-Use a CUDA build with the [distributed HPX launcher](benchmark/amr_distributed.md).
+Use a CUDA build with the [distributed HPX launcher](../benchmark/amr_distributed.md).
 Bind each process to its intended visible GPU. For example, on a system
 with one GPU per node and one HPX locality per node, run
 
@@ -332,7 +332,7 @@ owner after a successful GPU step. The host retains timestep selection,
 stage scheduling, global moment restoration and entropy synchronization.
 Helmholtz and 3D SRHD remain CPU paths.
 
-The [distributed CUDA check](benchmark/check_cuda_patches.py) verifies
+The [distributed CUDA check](../benchmark/check_cuda_patches.py) verifies
 device use on each owner and compares the diagnostics and checkpoint
 payloads of local and distributed GPU solves. With the test targets
 built, run

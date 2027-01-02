@@ -16,7 +16,7 @@ conductive opacity, or frequency groups.
 
 ## Choosing an interface
 
-Include [opacities.hpp](include/opacities.hpp). For mass coefficients in
+Include [opacities.hpp](../include/opacities.hpp). For mass coefficients in
 cm²/g, pass density in g/cm³ and temperature in K.
 
 ```cpp
@@ -57,7 +57,7 @@ unchanged. Select OPAL explicitly at the call site.
 
 ## Electron scattering
 
-The [scattering generator](tools/tops/scattering.py) uses the mean number
+The [scattering generator](../tools/tops/scattering.py) uses the mean number
 of free electrons per atom, `No. Free`, in the archived raw responses
 ([LANL, §5, Table 2](https://digital.library.unt.edu/ark%3A/67531/metadc690872/m1/4/)).
 For element mass fractions `X_i` and atomic weights `A_i`, it computes
@@ -149,14 +149,14 @@ domain.
 
 ## Reproducing the tables
 
-The [opal_data](data/opal/) and [tops_data](data/tops/) static libraries
+The [opal_data](../data/opal/) and [tops_data](../data/tops/) static libraries
 compile the tables once. The generated C++ sources use hexadecimal literals
 for the packed integers and binary64 coordinates. A normal build needs no
 external data files.
 
 [GN93hz, dated 10/03/95](https://github.com/amrvac/amrvac/blob/bc9a72d29990551f9eaa7d6a4b0af26b433d1220/src/tables/OPAL_tables/GN93hz)
 is the original OPAL data file mirrored by AMRVAC. Only numerical data are
-used. The [converter](tools/opal/generate.py) checks the source digest, groups
+used. The [converter](../tools/opal/generate.py) checks the source digest, groups
 the tables by Z and stores each three-decimal logarithm as an exact signed
 16-bit integer in units of 0.001. The 167,580 slots take 335,160 bytes
 before composition metadata. The tables are read-only and require no file
@@ -185,7 +185,7 @@ python3 tools/tops/scattering.py TOPS_GN93_Planck.zip
 git diff --exit-code -- data/tops
 ```
 
-The [converter](tools/tops/generate.py) checks the CSV digest, table
+The [converter](../tools/tops/generate.py) checks the CSV digest, table
 numbers, mass fractions and grid. It converts keV to kelvin using the
 exact SI ratio of 1.602176634e−16 J/keV to 1.380649e−23 J/K. The scattering generator checks the archive digest and
 matches each raw temperature, density, mixture and valid Planck value to
@@ -196,6 +196,6 @@ Rounding the log opacity to 1e−8 changes a valid node by at most 1.16e−8 in 
 terms. This bound covers storage only. Interpolation and the physical
 model introduce separate uncertainties.
 
-[The tests](tests/test_opal.cpp) cover reference values, interpolation,
+[The tests](../tests/test_opal.cpp) cover reference values, interpolation,
 unsupported cells, the code-unit conversions and a conservative implicit
 radiation exchange step.

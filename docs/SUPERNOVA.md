@@ -13,7 +13,7 @@ It does not predict the outcome of that binary from its two masses.
 
 ## Run the example
 
-With NumPy, SciPy and the [pinned Microphysics tree](tools/supernova/NETWORK.md)
+With NumPy, SciPy and the [pinned Microphysics tree](../tools/supernova/NETWORK.md)
 available, run from the repository root. Choose a fresh output directory.
 
 ```sh
@@ -23,7 +23,7 @@ out=$(mktemp -d /var/tmp/octoii_supernova.XXXXXXXX)
 python3 -B -m tools.supernova.example "$out/shells" --artis
 ```
 
-The [fixture](tools/supernova/example.py) prescribes three ejecta shells
+The [fixture](../tools/supernova/example.py) prescribes three ejecta shells
 containing 0.65, 0.45 and 0.25 solar masses with peak temperatures of
 5, 3.4 and 1 GK, plus a bound 0.05 solar mass remnant. Initial mass fractions
 are equal parts C-12 and O-16. Each expanding trajectory samples the rms
@@ -39,13 +39,13 @@ solution. The shell edges are 0, 6,000, 10,000 and 15,000 km/s.
 | `co56.csv` | Escaping unscattered Co-56 847 keV line photons per second in 2 keV bins from 740 to 956 keV, extended as needed to cover the fastest shell containing Ni-56 or Co-56 |
 | `artis/` | Optional 1D model and abundance files, before external spectral synthesis |
 
-The [network](tools/supernova/NETWORK.md) uses the strong and electromagnetic
-REACLIB rates in the pinned sn160 source. The [transport model](tools/supernova/TRANSPORT.md)
+The [network](../tools/supernova/NETWORK.md) uses the strong and electromagnetic
+REACLIB rates in the pinned sn160 source. The [transport model](../tools/supernova/TRANSPORT.md)
 evolves a Ni-56 → Co-56 → Fe-56 chain, solves grey gamma transfer, then
 evolves trapped radiation with diffusion and expansion work. The deposition
 column includes trapped positrons. The luminosity column measures the
 diffusive output. The Co line is a separate diagnostic of the decay power.
-The [ARTIS workflow](tools/supernova/ARTIS.md) gives a detailed external
+The [ARTIS workflow](../tools/supernova/ARTIS.md) gives a detailed external
 alternative with atomic data. Optical line spectra require this additional
 step. The exporter alone produces no spectra.
 
@@ -169,7 +169,7 @@ the remnant before comparing inventories.
 
 Following [Röpke (2005), §2](https://www.aanda.org/articles/aa/pdf/2005/12/aa1700.pdf),
 check velocity proportional to radius and small energy corrections to
-ballistic motion. The [remapper](tools/supernova/ejecta.py) tests the
+ballistic motion. The [remapper](../tools/supernova/ejecta.py) tests the
 final age t against the latest available positive age s ≤ 0.9 t. A tracer
 is mechanically unbound if |v|²/2 + Φ > 0, using the full specific
 potential relative to infinity. Positive-energy inward flow is rejected.

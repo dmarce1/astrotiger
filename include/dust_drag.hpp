@@ -282,7 +282,7 @@ namespace drag_detail {
 
     // The fine gas drag weights factor as P_i Q_k times a common rate.
     // The two weighted target velocities therefore need only two reductions.
-    // See DUST.md for the elimination and the nonnegative energy budget.
+    // See docs/DUST.md for the elimination and the nonnegative energy budget.
     inline void dustCell(Rates const& rates, auto const& get, auto const& put, auto const& visit) {
         std::vector<std::size_t> scratch;
         auto const order = rates.order(get, scratch);
