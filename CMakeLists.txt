@@ -307,7 +307,7 @@ target_link_libraries(linear_gr PUBLIC dg_transforms)
 add_subdirectory(src/mcfld)
 
 include(cmake/bfp.cmake)
-include(cmake/bsk24_data.cmake)
+add_subdirectory(data EXCLUDE_FROM_ALL)
 add_library(fo_ccz4 STATIC src/fo_ccz4.cpp src/fo_ccz4_run.cpp
   src/kerr_schild.cpp src/kerr_schild_run.cpp
   src/schwarzschild_puncture.cpp src/schwarzschild_puncture_run.cpp
@@ -838,6 +838,7 @@ add_hpx_executable(
     ${octoII_header}
 )
 set_target_properties(octoII PROPERTIES ENABLE_EXPORTS ON)
+target_link_libraries(octoII PRIVATE opal_data tops_data)
 if(BUILD_TESTING AND UNIX)
   add_subdirectory(tests/stacktrace)
 endif()
@@ -2318,7 +2319,7 @@ if(BUILD_TESTING)
     src/random.cpp
     src/constants.cpp
   )
-  target_link_libraries(octoII_tests PRIVATE gr_radiation gravity dark_matter amr_hydro HPX::hpx grid_io ${OCTOII_STACKTRACE_LIBRARY})
+  target_link_libraries(octoII_tests PRIVATE opal_data tops_data gr_radiation gravity dark_matter amr_hydro HPX::hpx grid_io ${OCTOII_STACKTRACE_LIBRARY})
   if(OCTOII_BUILD_MMS)
     target_sources(octoII_tests PRIVATE tests/test_mms.cpp tests/test_imex.cpp)
     target_link_libraries(octoII_tests PRIVATE mms_problem mms_order_1)

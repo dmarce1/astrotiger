@@ -1,6 +1,6 @@
 # BSk24 cold neutron-star data
 
-The coefficients in [bsk24_data](../src/bsk24_segments.cpp) come from the zero-temperature,
+The coefficients in [bsk24_data](../data/bsk24/bsk24_segments.cpp) come from the zero-temperature,
 beta-equilibrated [CompOSE PCP(BSK24) table 253](https://compose.obspm.fr/eos/253).
 The underlying model is described by [Goriely, Chamel & Pearson (2013)](https://doi.org/10.1103/PhysRevC.88.024308)
 and [Pearson et al. (2018)](https://doi.org/10.1093/mnras/sty2413).

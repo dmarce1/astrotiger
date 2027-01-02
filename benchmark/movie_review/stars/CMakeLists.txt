@@ -16,7 +16,7 @@ add_executable(bsk24_orbit adaptive.cpp
     ${root}/src/tov.cpp ${root}/src/bsk24.cpp ${root}/src/valencia.cpp
     ${root}/src/valencia_coupled.cpp ${root}/src/valencia_atmosphere.cpp
     ${root}/src/grmhd.cpp)
-include("${root}/cmake/bsk24_data.cmake")
+add_subdirectory("${root}/data/bsk24" bsk24_data)
 target_link_libraries(bsk24_orbit PRIVATE bsk24_data)
 target_include_directories(bsk24_orbit PRIVATE ${root}/src ${root}/include)
 target_link_libraries(bsk24_orbit PRIVATE HPX::hpx)

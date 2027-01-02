@@ -67,4 +67,4 @@ constexpr Segment table[] = {
 
 
 if __name__ == "__main__":
-    write_table(list(coefficients(sys.argv[1])), Path(__file__).resolve().parents[2] / "src/bsk24_segments.cpp")
+    write_table(list(coefficients(sys.argv[1])), Path(__file__).resolve().parents[2] / "data" / "bsk24" / "bsk24_segments.cpp")
