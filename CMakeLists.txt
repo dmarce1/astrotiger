@@ -306,6 +306,7 @@ target_link_libraries(linear_gr PUBLIC dg_transforms)
 
 add_subdirectory(src/mcfld)
 
+include(cmake/bfp.cmake)
 include(cmake/bsk24_data.cmake)
 add_library(fo_ccz4 STATIC src/fo_ccz4.cpp src/fo_ccz4_run.cpp
   src/kerr_schild.cpp src/kerr_schild_run.cpp

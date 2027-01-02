@@ -78,7 +78,7 @@ describes the possible false dependence. This placement affected both
 256-bit builds. It does not explain why only one slowed down in an earlier
 run, a difference that disappeared on repetition.
 
-The [benchmark allocator](../bench/buffer.hpp) places **every array base
+The [benchmark allocator](../../benchmark/bfp/buffer.hpp) places **every array base
 at offset zero modulo 4,096**. The two source pairs, the two inputs and
 output for each format, and the five destinations for each of two unpack
 operations give 29 checks at each width. The data within each array are
@@ -88,7 +88,7 @@ path. The checks run in release builds, outside the timed loops.
 
 The [earlier comparison](https://github.com/dmarce1/bfp/blob/073a3f946cc9ec1dd806b2e8d0d1c9d14ebba10a/docs/hybrid.md)
 introduced per-sample warmup to limit carryover from AVX frequency
-transitions. The [timer](../bench/cpu_timer.hpp) still repeats the exact
+transitions. The [timer](../../benchmark/bfp/cpu_timer.hpp) still repeats the exact
 calibrated batch for at least 6 ms immediately before measuring a batch
 targeting 2 ms. The five formats each occupy each position twice across
 five forward and five reverse rotations.
@@ -104,7 +104,7 @@ the machine. Host and sibling activity below use differences in Linux
 At width N each block array contains `floor(4096/N)` complete blocks.
 Native arrays hold `N * floor(4096/N)` values. This measures repeated passes over a small working
 set. These results need not carry over to different offsets, streaming
-arrays or short, mixed workloads. [Inputs](../bench/formats.hpp) are
+arrays or short, mixed workloads. [Inputs](../../benchmark/bfp/formats.hpp) are
 deterministic and exactly representable in all five formats. Native
 arithmetic uses normal C++ promotions. The scalar factors are compile-time
 constants. Native same-format conversions are copies. BFP conversions
@@ -242,7 +242,7 @@ division and scalar operations. The original type remains the default.
 
 ## Run order and machine activity
 
-Each build ran first, second and third once on CPU 18. Round 1 is the [original aligned measurement](https://github.com/dmarce1/bfp/tree/beeb9fa309040e9e528f20b765bcc6d653161ac1/docs). The two additional rounds used the same executables, verified against the SHA-256 values below. The [median script](../bench/median.py) rejects incomplete or duplicate cases and nonfinite or nonpositive timings.
+Each build ran first, second and third once on CPU 18. Round 1 is the [original aligned measurement](https://github.com/dmarce1/bfp/tree/beeb9fa309040e9e528f20b765bcc6d653161ac1/docs). The two additional rounds used the same executables, verified against the SHA-256 values below. The [median script](../../benchmark/bfp/median.py) rejects incomplete or duplicate cases and nonfinite or nonpositive timings.
 
 Each row links to one raw CSV and summarizes its 80 arithmetic cases. The first two numbers in each link give the round and position. Host and sibling activity include kernel time and count I/O wait as non-idle.
 
@@ -284,7 +284,7 @@ On this processor the three raw user-mode events below count partial address ali
 
 ```sh
 taskset -c 18 perf stat -e cycles:u,instructions:u,r0107:u,r41d0:u,r42d0:u \
-    build/vl/bfp_integer_bench --profile float mul_block
+    "$build/vl/bfp_integer_bench" --profile float mul_block
 ```
 
 ## Reproduction
@@ -293,9 +293,9 @@ To recompute the published medians from the raw CSVs without rerunning
 the benchmarks, use these commands from the repository root.
 
 ```bash
-python3 bench/median.py docs/runs/avx2_{1,2,3}.csv | cmp - docs/hybrid_avx2.csv
-python3 bench/median.py docs/runs/vl_{1,2,3}.csv | cmp - docs/hybrid_avx512vl.csv
-python3 bench/median.py docs/runs/avx512_{1,2,3}.csv | cmp - docs/hybrid.csv
+python3 benchmark/bfp/median.py docs/bfp/runs/avx2_{1,2,3}.csv | cmp - docs/bfp/hybrid_avx2.csv
+python3 benchmark/bfp/median.py docs/bfp/runs/vl_{1,2,3}.csv | cmp - docs/bfp/hybrid_avx512vl.csv
+python3 benchmark/bfp/median.py docs/bfp/runs/avx512_{1,2,3}.csv | cmp - docs/bfp/hybrid.csv
 ```
 
 [Measured source](https://github.com/dmarce1/bfp/tree/58b5abac3139c3d4845b91afb4df70144733c45a)
@@ -307,6 +307,8 @@ available physical core. The integer reference tests need Boost.Multiprecision.
 ```bash
 set -eu
 export CXX=g++
+export TMPDIR=/var/tmp
+build=$(mktemp -d /var/tmp/octoii_bfp_hybrid.XXXXXXXX)
 cpu=18
 for isa in avx2 vl avx512; do
     flags="-march=skylake-avx512"
@@ -316,8 +318,8 @@ for isa in avx2 vl avx512; do
         vl) vl=ON ;;
         avx512) flags+=" -mprefer-vector-width=512" ;;
     esac
-    dir=build/$isa
-    cmake -S . -B "$dir" -DCMAKE_BUILD_TYPE=Release -DBFP_NATIVE=OFF \
+    dir="$build/$isa"
+    cmake -S benchmark/bfp -B "$dir" -DCMAKE_BUILD_TYPE=Release -DBFP_NATIVE=OFF \
         -DCMAKE_CXX_FLAGS="$flags" -DBFP_AVX512VL256="$vl"
     cmake --build "$dir" --parallel 1 --target bfp_integer_bench bfp_test \
         bfp_cpu_timer_test bfp_hybrid_test bfp_integer_test
@@ -327,12 +329,12 @@ done
 order=(avx2 vl avx512)
 for r in 1 2 3; do
     for isa in "${order[@]}"; do
-        taskset -c "$cpu" "build/$isa/bfp_integer_bench" > "${isa}_$r.csv"
+        taskset -c "$cpu" "$build/$isa/bfp_integer_bench" > "${isa}_$r.csv"
     done
     order=("${order[1]}" "${order[2]}" "${order[0]}")
 done
 for isa in avx2 vl avx512; do
-    python3 bench/median.py "${isa}_"[123].csv > "$isa.csv"
+    python3 benchmark/bfp/median.py "${isa}_"[123].csv > "$isa.csv"
 done
 ```
 
@@ -353,7 +355,7 @@ validation and all instantiated widths.
 
 The host arithmetic, warmup timer, buffer layout, hybrid and exact integer
 tests passed for each build on MrCharlie. To check the allocation alone,
-run `build/vl/bfp_integer_bench --check-layout`. This uses the same
+run `"$build/vl/bfp_integer_bench" --check-layout`. This uses the same
 constructors and destination arrays as the timed run.
 
 <details>

@@ -1,6 +1,6 @@
 # Integer SIMD versus binary64 intermediates on MrCharlie
 
-[All 80 timings](integer.csv) · [Hardware counters](integer_counters.csv) · [Original benchmark](https://github.com/dmarce1/bfp/blob/de2e4014752ddb48139760420a1ba7f029ed1284/bench/integer.cpp) · [Exact tests](../tests/integer.cpp)
+[All 80 timings](integer.csv) · [Hardware counters](integer_counters.csv) · [Original benchmark](https://github.com/dmarce1/bfp/blob/de2e4014752ddb48139760420a1ba7f029ed1284/bench/integer.cpp) · [Exact tests](../../tests/bfp/integer.cpp)
 
 These historical results use commit `de2e401` and predate per-sample CPU
 warmup. The [corrected five-way comparison](hybrid.md) also covers the
@@ -114,16 +114,18 @@ MrCharlie, Xeon Gold 5118, GCC 13.3, one thread pinned to logical CPU 15
 with both sibling locks held. The host was shared. A separate lock serialized
 participating benchmarks. Each case used `floor(4096/N)` complete blocks.
 The four implementations received the same [exactly representable input
-arrays and scalar constants](../bench/formats.hpp), with one warmup followed by eight
+arrays and scalar constants](../../benchmark/bfp/formats.hpp), with one warmup followed by eight
 samples in rotating order. Each sample targeted 2 ms. The CSV gives the
 median across three runs of the within-run median. Small margins can vary.
 The scalar factors are compile-time constants, so the compiler can reuse
 coefficient calculations across blocks.
 
 ```sh
-g++ -std=c++17 -O3 -march=native -mprefer-vector-width=512 -Iinclude bench/integer.cpp -o ibench
-taskset -c 15 ./ibench
-taskset -c 15 perf stat -r 3 -e instructions:u,cycles:u ./ibench --profile integer add_block
+export TMPDIR=/var/tmp
+build=$(mktemp -d /var/tmp/octoii_bfp.XXXXXXXX)
+g++ -std=c++17 -O3 -march=native -mprefer-vector-width=512 -Iinclude benchmark/bfp/integer.cpp -o "$build/ibench"
+taskset -c 15 "$build/ibench"
+taskset -c 15 perf stat -r 3 -e instructions:u,cycles:u "$build/ibench" --profile integer add_block
 ```
 
 The profile accepts `float`, `double`, `old` and `integer` and each operation

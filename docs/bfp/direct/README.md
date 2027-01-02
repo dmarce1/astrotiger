@@ -1,6 +1,6 @@
 # Direct hybrid output and independent SIMD maxima on MrCharlie
 
-27 December 2026 · [AVX2](avx2.csv) · [AVX-512VL, 256 bits](vl.csv) · [AVX-512, 512 bits](avx512.csv) · [Nine raw runs](runs/) · [Benchmark](../../bench/integer.cpp)
+27 December 2026 · [AVX2](avx2.csv) · [AVX-512VL, 256 bits](vl.csv) · [AVX-512, 512 bits](avx512.csv) · [Nine raw runs](runs/) · [Benchmark](../../../benchmark/bfp/integer.cpp)
 
 **Full-width AVX-512 gave the lowest overall optimized hybrid arithmetic time at 1.4495 ns/value.** The 256-bit AVX-512VL build had the largest relative improvement at 1.293×. All three improved the geometric mean across the ten arithmetic operations at each width. Some individual width and operation pairs regressed.
 
@@ -198,18 +198,18 @@ Each row gives the geometric mean of the 80 arithmetic cases in one invocation. 
 
 The baseline uses the hybrid headers from [2d4d9bd](https://github.com/dmarce1/bfp/tree/2d4d9bdd698b43a7368c7ced382890ac2546ebeb/include/bfp), with only the namespace renamed. The optimized source is `2faa674`. Both versions use the same inputs, compiler flags and timer within each executable.
 
-- [Direct destinations](../../include/bfp/bfp.hpp) compute into an existing block. The benchmark calls `out.assign_product(a, s)` and the corresponding block, division, addition, subtraction and packing methods. Compound assignments also use these kernels. Existing value-returning operators remain available. A compiler can still materialize a temporary when assigning a returned value to existing storage.
-- [Peak reductions](../../include/bfp/detail.hpp) split full vectors among up to four independent maxima and combine them with a balanced reduction. Integer magnitudes and sign-cleared floating point encodings preserve the original order-independent peak and nonfinite input checks.
-- [Widened add, subtract and multiply](../../include/bfp/integer.hpp) use independent partial maxima while generating the exact intermediate lanes. The AVX2 path now explicitly vectorizes this part as well. The intermediate values remain available until the shared shift is known. The final rounding pass writes to the destination. Block division still uses binary64 quotients and repacks them.
+- [Direct destinations](../../../include/bfp/bfp.hpp) compute into an existing block. The benchmark calls `out.assign_product(a, s)` and the corresponding block, division, addition, subtraction and packing methods. Compound assignments also use these kernels. Existing value-returning operators remain available. A compiler can still materialize a temporary when assigning a returned value to existing storage.
+- [Peak reductions](../../../include/bfp/detail.hpp) split full vectors among up to four independent maxima and combine them with a balanced reduction. Integer magnitudes and sign-cleared floating point encodings preserve the original order-independent peak and nonfinite input checks.
+- [Widened add, subtract and multiply](../../../include/bfp/integer.hpp) use independent partial maxima while generating the exact intermediate lanes. The AVX2 path now explicitly vectorizes this part as well. The intermediate values remain available until the shared shift is known. The final rounding pass writes to the destination. Block division still uses binary64 quotients and repacks them.
 - These changes were measured together. The comparison cannot independently price the effect of each change. [Eigen's discussion of aliasing](https://libeigen.gitlab.io/eigen/docs-nightly/TopicLazyEvaluation.html) and [LLVM's discussion of unrolling reductions](https://releases.llvm.org/23.1.0/docs/Vectorizers.html) describe the underlying techniques.
 
 ## Measurement
 
 MrCharlie, Xeon Gold 5118, GCC 13.3.0, CMake Release, one thread on CPU 20 with sibling 44 reserved. Each width uses `N × floor(1024 / N)` values for all four formats, matching the [1,024-value study](../l1/README.md). The active lengths are 1,024, 1,023, 1,022, 1,024, 1,024, 999, 1,024 and 1,000. Arrays start at offset zero in 4 KiB pages.
 
-The benchmark calibrates outside the samples and warms the same kernel for at least 6 ms before each timing. Each of the four formats goes first once in each direction. Eight samples give one median per case in a run. The three build orders put each build first, second and third once. [The median script](../../bench/median.py) validates all 112 width and operation pairs, checks each time is finite and positive and takes the middle run value independently for each cell. This gives 1,344 medians across the three builds and four formats.
+The benchmark calibrates outside the samples and warms the same kernel for at least 6 ms before each timing. Each of the four formats goes first once in each direction. Eight samples give one median per case in a run. The three build orders put each build first, second and third once. [The median script](../../../benchmark/bfp/median.py) validates all 112 width and operation pairs, checks each time is finite and positive and takes the middle run value independently for each cell. This gives 1,344 medians across the three builds and four formats.
 
-After timing, the benchmark compares results against a long-double reference. It also requires identical mantissas and exponents for both hybrid implementations and equal unpacked arrays. [Tests](../../tests/hybrid.cpp) cover negative maxima at every lane, aliasing either or both inputs, rounding, overflow, underflow and exceptions.
+After timing, the benchmark compares results against a long-double reference. It also requires identical mantissas and exponents for both hybrid implementations and equal unpacked arrays. [Tests](../../../tests/bfp/hybrid.cpp) cover negative maxima at every lane, aliasing either or both inputs, rounding, overflow, underflow and exceptions.
 
 ## Generated code at width 64
 
@@ -255,8 +255,9 @@ Run at the repository root with the baseline commit available locally, Boost.Mul
 set -euo pipefail
 export CXX=g++
 cpu=20
-dir="$PWD/build/direct"
-bash bench/freeze_hybrid.sh "$dir/frozen"
+export TMPDIR=/var/tmp
+dir=$(mktemp -d /var/tmp/octoii_bfp_direct.XXXXXXXX)
+bash benchmark/bfp/freeze_hybrid.sh "$dir/frozen"
 for isa in avx2 vl avx512; do
     flags="-march=skylake-avx512"
     vl=OFF
@@ -265,7 +266,7 @@ for isa in avx2 vl avx512; do
         vl) vl=ON ;;
         avx512) flags+=" -mprefer-vector-width=512" ;;
     esac
-    cmake -S . -B "$dir/$isa" -DCMAKE_BUILD_TYPE=Release -DBFP_NATIVE=OFF \
+    cmake -S benchmark/bfp -B "$dir/$isa" -DCMAKE_BUILD_TYPE=Release -DBFP_NATIVE=OFF \
         -DBFP_BASELINE_DIR="$dir/frozen" -DCMAKE_CXX_FLAGS="$flags" -DBFP_AVX512VL256="$vl"
     cmake --build "$dir/$isa" --parallel 1 --target bfp_hybrid_bench bfp_test \
         bfp_cpu_timer_test bfp_hybrid_test bfp_integer_test
@@ -279,7 +280,7 @@ for r in 1 2 3; do
     order=("${order[1]}" "${order[2]}" "${order[0]}")
 done
 for isa in avx2 vl avx512; do
-    python3 bench/median.py --hybrid "$dir/${isa}_"[123].csv > "$dir/$isa.csv"
+    python3 benchmark/bfp/median.py --hybrid "$dir/${isa}_"[123].csv > "$dir/$isa.csv"
 done
 ```
 

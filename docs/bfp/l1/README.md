@@ -1,6 +1,6 @@
 # MrCharlie benchmarks with up to 1,024 values per array
 
-27 December 2026 · [AVX2](avx2.csv) · [AVX-512VL, 256 bits](vl.csv) · [AVX-512, 512 bits](avx512.csv) · [Nine raw runs](runs/) · [Five-way benchmark](../../bench/integer.cpp)
+27 December 2026 · [AVX2](avx2.csv) · [AVX-512VL, 256 bits](vl.csv) · [AVX-512, 512 bits](avx512.csv) · [Nine raw runs](runs/) · [Five-way benchmark](../../../benchmark/bfp/integer.cpp)
 
 **Full-width AVX-512 had the lowest overall arithmetic time for all five formats in every round.** Reducing the array size reversed the result for double. At 4,096 values AVX-512 took 2.9% more time than AVX2. At 1,024 values it took 37.9% less time than AVX2 and 34.7% less than AVX-512VL. Hybrid BFP was the fastest BFP policy overall on AVX-512 at 1.3963 ns per value.
 
@@ -94,7 +94,7 @@ For width `N`, every format processes `N * floor(1024 / N)` values. Timing divid
 | 64 | 16 | 1024 | 24576 |
 | 100 | 10 | 1000 | 24000 |
 
-The [input generator](../../bench/formats.hpp) uses the same seed and scalar operands as the larger benchmark. Each buffer starts at offset zero in a 4 KiB page. Each sample gets at least 6 ms of [warm-up](../../bench/cpu_timer.hpp) on the same kernel after calibration. The five formats rotate in both directions. Each invocation reports the median of ten samples for each case, and [median.py](../../bench/median.py) takes the median of three invocations separately for each build, format, width and operation. All outputs are checked against a long double reference after timing.
+The [input generator](../../../benchmark/bfp/formats.hpp) uses the same seed and scalar operands as the larger benchmark. Each buffer starts at offset zero in a 4 KiB page. Each sample gets at least 6 ms of [warm-up](../../../benchmark/bfp/cpu_timer.hpp) on the same kernel after calibration. The five formats rotate in both directions. Each invocation reports the median of ten samples for each case, and [median.py](../../../benchmark/bfp/median.py) takes the median of three invocations separately for each build, format, width and operation. All outputs are checked against a long double reference after timing.
 
 ## Run order
 
@@ -226,6 +226,6 @@ Use the [same build commands and rotation](../hybrid.md#reproduction) with the 1
 
 ```sh
 for mode in avx2 vl avx512; do
-    python3 bench/median.py docs/l1/runs/"${mode}_"[123].csv > "docs/l1/$mode.csv"
+    python3 benchmark/bfp/median.py docs/bfp/l1/runs/"${mode}_"[123].csv > "docs/bfp/l1/$mode.csv"
 done
 ```

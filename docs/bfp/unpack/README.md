@@ -37,9 +37,9 @@ All three runs took place from 02:50:48 to 02:50:52 CST on the shared Xeon Gold 
 
 ## What changed
 
-The [field loop](../../bench/cpu_field.hpp) calls the existing double store for two adjacent blocks per iteration. Each call reads its own signed exponent. The original loop handles a remaining odd block. Widths 3 and 37 exercise that tail in the timed runs. No extra staging array is needed. The library API and default loops are unchanged.
+The [field loop](../../../benchmark/bfp/cpu_field.hpp) calls the existing double store for two adjacent blocks per iteration. Each call reads its own signed exponent. The original loop handles a remaining odd block. Widths 3 and 37 exercise that tail in the timed runs. No extra staging array is needed. The library API and default loops are unchanged.
 
-The [three-way driver](../../bench/asm_compare.cpp) instantiates the current `hybrid_block<N>` and `asm_hybrid_block<N>` from the same headers as the unrolled assembly column. At widths 1 and 3 the assembly backend delegates double unpacking to C++. Widths 7 through 100 in this table exercise explicit AVX-512 assembly. The intrinsics column uses the existing hybrid C++ source, including compiler vectorization for double unpacking.
+The [three-way driver](../../../benchmark/bfp/asm_compare.cpp) instantiates the current `hybrid_block<N>` and `asm_hybrid_block<N>` from the same headers as the unrolled assembly column. At widths 1 and 3 the assembly backend delegates double unpacking to C++. Widths 7 through 100 in this table exercise explicit AVX-512 assembly. The intrinsics column uses the existing hybrid C++ source, including compiler vectorization for double unpacking.
 
 I chose a factor of two to halve the steady-state loop branches while limiting code growth. [Intel's Optimization Reference Manual](https://cdrdv2-public.intel.com/814198/248966-Optimization-Reference-Manual-V1-049.pdf#page=109) and [Agner Fog's assembly guide](https://www.agner.org/optimize/optimizing_assembly.pdf#page=97) discuss both effects. Neither predicts a particular speedup for this BFP layout.
 
@@ -47,7 +47,7 @@ I chose a factor of two to halve the steady-state loop branches while limiting c
 
 Each pass unpacks `floor(1024 / N)` complete blocks into doubles. All arrays begin at offset zero within a 4 KiB page. All three variants use the same deterministic input sequence and run in one executable. Compare the columns within this experiment. The [previous full matrix](../optimized_assembly/README.md) used a different binary layout, which can affect branch prediction.
 
-The [timer](../../bench/cpu_timer.hpp) calibrates each kernel to approximately 2 ms and warms that same batch for at least 6 ms before each timed sample. The driver keeps the pass loop out of line for all three variants. Every invocation samples all six permutations once per width and takes the middle-pair average for each variant. The three invocations start with intrinsics, assembly and unrolled assembly in turn. Each reported cell is the median of the three invocation results. Percentages use the unrounded medians.
+The [timer](../../../benchmark/bfp/cpu_timer.hpp) calibrates each kernel to approximately 2 ms and warms that same batch for at least 6 ms before each timed sample. The driver keeps the pass loop out of line for all three variants. Every invocation samples all six permutations once per width and takes the middle-pair average for each variant. The three invocations start with intrinsics, assembly and unrolled assembly in turn. Each reported cell is the median of the three invocation results. Percentages use the unrounded medians.
 
 Each invocation checks exact agreement with the original dyadic inputs and across all three outputs. The untimed check also tests zero through three blocks at every width and checks for writes past the output.
 
@@ -56,12 +56,14 @@ Each invocation checks exact agreement with the original dyadic inputs and acros
 On a full-width AVX-512 host with an idle physical core, set `cpu` to its primary logical processor and keep its sibling idle.
 
 ```bash
-cmake -S . -B build/unpack -DCMAKE_BUILD_TYPE=Release -DBFP_UNPACK_BENCH=ON \
+export TMPDIR=/var/tmp
+dir=$(mktemp -d /var/tmp/octoii_bfp_unpack.XXXXXXXX)
+cmake -S benchmark/bfp -B "$dir" -DCMAKE_BUILD_TYPE=Release -DBFP_UNPACK_BENCH=ON \
   -DCMAKE_CXX_FLAGS="-march=skylake-avx512 -mprefer-vector-width=512"
-cmake --build build/unpack -j1 --target bfp_unpack_bench bfp_cpu_timer_test
-ctest --test-dir build/unpack -R '^(unpack_compare|cpu_timer)$' --output-on-failure
+cmake --build "$dir" -j1 --target bfp_unpack_bench bfp_cpu_timer_test
+ctest --test-dir "$dir" -R '^(unpack_compare|cpu_timer)$' --output-on-failure
 for i in 0 1 2; do
-  taskset -c "$cpu" build/unpack/bfp_unpack_bench "$i" > "run_$i.csv"
+  taskset -c "$cpu" "$dir/bfp_unpack_bench" "$i" > "run_$i.csv"
 done
-python3 bench/median.py --unpack run_0.csv run_1.csv run_2.csv
+python3 benchmark/bfp/median.py --unpack run_0.csv run_1.csv run_2.csv
 ```

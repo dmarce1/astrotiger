@@ -63,8 +63,8 @@ remainders of 4–7 lanes on AVX-512VL CPUs.
   4 ms each. The CSV reports the median across six executions of each
   build. The starting build rotated each round. These are cache-resident
   CPU measurements.
-- Run `bash bench/compare.sh` to build, test, and produce one CSV per mode.
-  See [the CPU benchmark](../bench/host.cpp) for the workloads.
+- Run `bash benchmark/bfp/compare.sh` to build, test, and produce one CSV per mode.
+  See [the CPU benchmark](../../benchmark/bfp/host.cpp) for the workloads.
 
 ### Host validation
 
@@ -84,7 +84,7 @@ uses 257 blocks per width. The tests include zero denominators, subnormals,
 large values, rounding boundaries and a batch ending partway through a CUDA
 thread block. The independent long-double accuracy tests run on the CPU.
 
-The [CUDA benchmark](../tests/device.cu) processes roughly 4,194,304 values
+The [CUDA benchmark](../../tests/bfp/device.cu) processes roughly 4,194,304 values
 per launch, rounded down to whole blocks. Each timing is the median of seven
 CUDA event samples, with eight launches per sample following a warmup.
 All buffers reside on the device. Times exclude allocation and host transfers.

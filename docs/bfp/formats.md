@@ -4,7 +4,7 @@ This historical comparison predates per-sample CPU warmup. Use the
 [corrected five-way results](hybrid.md) for MrCharlie CPU timings.
 The CUDA measurements use a separate timing path.
 
-[All 448 comparisons in CSV](formats.csv) · [CPU benchmark](../bench/formats.cpp) · [GPU benchmark](../bench/formats.cu) · [Inputs and timing order](../bench/formats.hpp)
+[All 448 comparisons in CSV](formats.csv) · [CPU benchmark](../../benchmark/bfp/formats.cpp) · [GPU benchmark](../../benchmark/bfp/formats.cu) · [Inputs and timing order](../../benchmark/bfp/formats.hpp)
 
 **Float was the fastest format on average on all four processors.** On the
 A100, BFP took about 35% less time than double at widths 64 and 100 and
@@ -154,16 +154,20 @@ logical CPU for `CPU`. Run the executable three times and take each cell's
 median for the reported CPU procedure.
 
 ```sh
-g++ -O3 -std=c++17 -march=native -mprefer-vector-width=512 -Iinclude bench/formats.cpp -o bfp_formats
-taskset -c "$CPU" ./bfp_formats
+export TMPDIR=/var/tmp
+build=$(mktemp -d /var/tmp/octoii_bfp.XXXXXXXX)
+g++ -O3 -std=c++17 -march=native -mprefer-vector-width=512 -Iinclude benchmark/bfp/formats.cpp -o "$build/bfp_formats"
+taskset -c "$CPU" "$build/bfp_formats"
 ```
 
 For an A100 use the following commands with a supported host compiler.
 For the P400 substitute `sm_61` and select GCC 8 on MrCharlie.
 
 ```sh
-nvcc -std=c++17 -O3 -arch=sm_80 -Iinclude bench/formats.cu -o bfp_formats_cuda
-./bfp_formats_cuda
+export TMPDIR=/var/tmp
+build=$(mktemp -d /var/tmp/octoii_bfp_cuda.XXXXXXXX)
+nvcc -std=c++17 -O3 -arch=sm_80 -Iinclude benchmark/bfp/formats.cu -o "$build/bfp_formats_cuda"
+"$build/bfp_formats_cuda"
 ```
 
 CMake also provides `bfp_formats` and, with `BFP_CUDA=ON`,

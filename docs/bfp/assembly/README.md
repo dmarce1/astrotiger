@@ -1,6 +1,6 @@
 # Handwritten AVX-512 versus Intel intrinsics on MrCharlie
 
-28 December 2026 · [All medians](avx512.csv) · [Raw runs](runs/) · [Assembly code](../../include/bfp/asm_wide.hpp) · [Conversion and division code](../../include/bfp/asm_vectors.hpp)
+28 December 2026 · [All medians](avx512.csv) · [Raw runs](runs/) · [Assembly code](../../../include/bfp/asm_wide.hpp) · [Conversion and division code](../../../include/bfp/asm_vectors.hpp)
 
 **At width 100, assembly cut the time for block addition by 25.49%, subtraction by 25.54% and multiplication by 9.39%.** Division at this width took 10.92% longer by the ratio of the medians. The two BFP implementations traded places on division across runs.
 
@@ -79,21 +79,21 @@ All times are nanoseconds per value. Lower is better. Speedup divides intrinsics
 
 ## Implementation
 
-The [assembly backend](../../include/bfp/bfp.hpp) is opt-in. Both BFP types share the representation, public operations and exception handling. The current intrinsics implementation has the forced-inline reduction from `928c14a`. The comparison was built from `ecf490f`.
+The [assembly backend](../../../include/bfp/bfp.hpp) is opt-in. Both BFP types share the representation, public operations and exception handling. The current intrinsics implementation has the forced-inline reduction from `928c14a`. The comparison was built from `ecf490f`.
 
 - Block addition, subtraction and multiplication keep up to 16 groups of eight widened results in ZMM registers until the maximum and rounded shared exponent are known. The width-100 multiply disassembly contains 13 `vpmuldq` instructions. The final four lanes are masked. The output may alias either input.
 - Array packing, unpacking, peak reduction, scaling and division use explicit GNU extended assembly for the vector operations. C++ supplies template expansion, scalar control, exponent handling and exceptional paths. Block division still uses temporary double quotients. The [GCC operand constraints](https://gcc.gnu.org/onlinedocs/gcc/Extended-Asm.html) express register and memory dependencies. [LIBXSMM](https://libxsmm.github.io/libxsmm/documentation/libxsmm_be.html) describes a related approach to specializing kernels and assigning registers.
-- The [comparison tests](../../tests/assembly.cpp) exercise random signed values, ties, exponent gaps, exception behavior and aliases at all eight widths. Linux guard pages follow arrays and blocks to catch unmasked accesses. All five selected CTests passed, including the dedicated assembly layout test.
+- The [comparison tests](../../../tests/bfp/assembly.cpp) exercise random signed values, ties, exponent gaps, exception behavior and aliases at all eight widths. Linux guard pages follow arrays and blocks to catch unmasked accesses. All five selected CTests passed, including the dedicated assembly layout test.
 
 ## Measurements
 
-MrCharlie, Intel Xeon Gold 5118, CPU 19 pinned with sibling 43 reserved, GCC 13.3.0. Each of three full invocations uses the same four-format [timer](../../bench/integer.cpp). Within every case, all four formats start once in each direction. Each sample gets at least 6 ms of warmup. The inner median uses eight samples. The final median takes the middle of three invocations independently for each of 448 cells. All cases check a long-double reference, and both BFP kernels must match exactly in mantissas, exponents and unpacked values.
+MrCharlie, Intel Xeon Gold 5118, CPU 19 pinned with sibling 43 reserved, GCC 13.3.0. Each of three full invocations uses the same four-format [timer](../../../benchmark/bfp/integer.cpp). Within every case, all four formats start once in each direction. Each sample gets at least 6 ms of warmup. The inner median uses eight samples. The final median takes the middle of three invocations independently for each of 448 cells. All cases check a long-double reference, and both BFP kernels must match exactly in mantissas, exponents and unpacked values.
 
 Arrays start on 4 KiB page boundaries. Each width uses `N × floor(1024 / N)` values across all formats, including 1,000 at width 100. The host was shared. Use timings from the same executable for comparisons.
 
 ## Portability checks
 
-After adding the optional [experimental SIMD fallback](../../include/bfp/simd_vectors.hpp) in `782e019`, I rebuilt the four-format target and verified that the entire executable matched the timed binary byte for byte. Both have SHA-256 `1d361c3a87ca39b86a9caa85bb044982b84088ecb39e96c589dd3249ab7652c8`.
+After adding the optional [experimental SIMD fallback](../../../include/bfp/simd_vectors.hpp) in `782e019`, I rebuilt the four-format target and verified that the entire executable matched the timed binary byte for byte. Both have SHA-256 `1d361c3a87ca39b86a9caa85bb044982b84088ecb39e96c589dd3249ab7652c8`.
 
 The comparison suite passed on MrCharlie for the experimental SIMD implementation with AVX disabled (`-march=x86-64 -mno-avx`) and with AVX-512 enabled. The automatic fallback with AVX disabled, the plain C++ scalar build and the AVX-512 assembly path also passed. The final tests include exponent carry, cancellation and ties at the underflow limit. These are x86-64 correctness checks. The timing tables cover only the four formats listed.
 
@@ -104,13 +104,14 @@ On a compatible x86-64 system with an available physical core, run from the repo
 ```bash
 set -euo pipefail
 cpu=19
-dir=build/assembly
-cmake -S . -B "$dir" -DCMAKE_BUILD_TYPE=Release -DBFP_NATIVE=OFF \
+export TMPDIR=/var/tmp
+dir=$(mktemp -d /var/tmp/octoii_bfp_assembly.XXXXXXXX)
+cmake -S benchmark/bfp -B "$dir" -DCMAKE_BUILD_TYPE=Release -DBFP_NATIVE=OFF \
     -DBFP_ASM_BENCH=ON -DCMAKE_CXX_FLAGS="-march=skylake-avx512 -mprefer-vector-width=512"
 cmake --build "$dir" -j1 --target bfp_asm_test bfp_asm_bench bfp_hybrid_test bfp_test bfp_cpu_timer_test
 ctest --test-dir "$dir" -R '^(assembly|asm_layout|host|cpu_timer|hybrid)$' --output-on-failure
 for run in 1 2 3; do
     taskset -c "$cpu" "$dir/bfp_asm_bench" > "$dir/avx512_$run.csv"
 done
-python3 bench/median.py --asm "$dir"/avx512_[123].csv > "$dir/avx512.csv"
+python3 benchmark/bfp/median.py --asm "$dir"/avx512_[123].csv > "$dir/avx512.csv"
 ```

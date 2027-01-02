@@ -1,6 +1,6 @@
 # Inlining SIMD maximum reductions on MrCharlie
 
-28 December 2026 · [AVX2](avx2.csv) · [AVX-512VL, 256 bits](vl.csv) · [AVX-512, 512 bits](avx512.csv) · [Nine raw runs](runs/) · [Benchmark](../../bench/integer.cpp)
+28 December 2026 · [AVX2](avx2.csv) · [AVX-512VL, 256 bits](vl.csv) · [AVX-512, 512 bits](avx512.csv) · [Nine raw runs](runs/) · [Benchmark](../../../benchmark/bfp/integer.cpp)
 
 **AVX-512 block multiplication at width 100 took 4.01% less time than the frozen hybrid.** It finished faster in all three rounds. In the [previous comparison](../direct/README.md#where-the-speedup-varies) the optimized version took 25.30% longer than the same baseline. At this width, AVX-512 block addition and subtraction still took 14.23% and 15.02% longer in the new comparison.
 
@@ -223,10 +223,10 @@ Each row gives the geometric mean of the 80 arithmetic cases in one invocation. 
 ## Method
 
 - MrCharlie, Intel Xeon Gold 5118, GCC 13.3.0, one thread pinned to logical CPU 14 with sibling 38 reserved. Other users could run on other cores.
-- The [one-line change](../../include/bfp/detail.hpp#L56) adds `[[gnu::always_inline]]` to `reduce_vectors`. The [four-format benchmark](../../bench/integer.cpp) and [frozen baseline](../../bench/freeze_hybrid.sh) match the [previous study](../direct/README.md). The baseline comes from `2d4d9bd` with a namespace change so that both versions can run in the same executable.
+- The [one-line change](../../../include/bfp/detail.hpp#L56) adds `[[gnu::always_inline]]` to `reduce_vectors`. The [four-format benchmark](../../../benchmark/bfp/integer.cpp) and [frozen baseline](../../../benchmark/bfp/freeze_hybrid.sh) match the [previous study](../direct/README.md). The baseline comes from `2d4d9bd` with a namespace change so that both versions can run in the same executable.
 - Each operation uses the same inputs for all four formats. Buffers begin at 4 KiB page boundaries. The length is `N × floor(1024 / N)` so each case uses whole blocks. In width order the lengths are 1,024, 1,023, 1,022, 1,024, 1,024, 999, 1,024 and 1,000.
 - Calibration precedes sampling. Each sample warms its kernel for at least 6 ms. Within a run each format goes first once in each direction. The benchmark takes the median of eight samples. Each build goes first, second and third once across the three rounds.
-- The [median script](../../bench/median.py) takes the median of three runs independently for every build, width, operation and format. That gives 1,344 medians from 4,032 timings. Each aggregate is the equal-weight geometric mean of the indicated medians. Speedup divides frozen hybrid time by inline hybrid time.
+- The [median script](../../../benchmark/bfp/median.py) takes the median of three runs independently for every build, width, operation and format. That gives 1,344 medians from 4,032 timings. Each aggregate is the equal-weight geometric mean of the indicated medians. Speedup divides frozen hybrid time by inline hybrid time.
 - All runs check results against a long-double reference and require identical hybrid mantissas, exponents and unpacked values. Each build also runs the host, CPU timer, four-format layout, hybrid and exact-integer tests.
 
 ## Generated code
@@ -249,8 +249,9 @@ Run at the repository root with the baseline commit available locally, Boost.Mul
 set -euo pipefail
 export CXX=g++
 cpu=14
-dir="$PWD/build/inline"
-bash bench/freeze_hybrid.sh "$dir/frozen"
+export TMPDIR=/var/tmp
+dir=$(mktemp -d /var/tmp/octoii_bfp_inline.XXXXXXXX)
+bash benchmark/bfp/freeze_hybrid.sh "$dir/frozen"
 for isa in avx2 vl avx512; do
     flags="-march=skylake-avx512"
     vl=OFF
@@ -259,7 +260,7 @@ for isa in avx2 vl avx512; do
         vl) vl=ON ;;
         avx512) flags+=" -mprefer-vector-width=512" ;;
     esac
-    cmake -S . -B "$dir/$isa" -DCMAKE_BUILD_TYPE=Release -DBFP_NATIVE=OFF \
+    cmake -S benchmark/bfp -B "$dir/$isa" -DCMAKE_BUILD_TYPE=Release -DBFP_NATIVE=OFF \
         -DBFP_BASELINE_DIR="$dir/frozen" -DCMAKE_CXX_FLAGS="$flags" -DBFP_AVX512VL256="$vl"
     cmake --build "$dir/$isa" --parallel 1 --target bfp_hybrid_bench bfp_test \
         bfp_cpu_timer_test bfp_hybrid_test bfp_integer_test
@@ -273,7 +274,7 @@ for r in 1 2 3; do
     order=("${order[1]}" "${order[2]}" "${order[0]}")
 done
 for isa in avx2 vl avx512; do
-    python3 bench/median.py --hybrid "$dir/${isa}_"[123].csv > "$dir/$isa.csv"
+    python3 benchmark/bfp/median.py --hybrid "$dir/${isa}_"[123].csv > "$dir/$isa.csv"
 done
 ```
 

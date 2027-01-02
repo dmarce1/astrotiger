@@ -91,12 +91,12 @@ All eight CTests passed. Separate backend checks passed for full AVX-512, AVX-51
 
 ## Implementation
 
-The benchmark at `32e1ab6` freezes both earlier implementations at [`3dddcdf`](../../bench/freeze_assembly.sh) in namespace `original`. All three implementations call the [same destination and timing code](../../bench/cpu_field.hpp). The optimized column uses `bfp::asm_hybrid_block<N>` with compile-time dispatch.
+The benchmark at `32e1ab6` freezes both earlier implementations at [`3dddcdf`](../../../benchmark/bfp/freeze_assembly.sh) in namespace `original`. All three implementations call the [same destination and timing code](../../../benchmark/bfp/cpu_field.hpp). The optimized column uses `bfp::asm_hybrid_block<N>` with compile-time dispatch.
 
 - **Small widths.** Width 1 uses the C++ hybrid paths. Widths 2 and 3 keep handwritten float conversions and scalar scaling. Double conversions and block arithmetic use the C++ paths at those widths. This avoids a masked eight-lane product followed by a horizontal maximum for one to three values.
 - **Inlining.** Force the vector chunk lambdas and the surrounding store, arithmetic and scaling wrappers inline in the full-width build. [GCC documents how the estimated length of an assembly statement influences inlining](https://gcc.gnu.org/onlinedocs/gcc/Size-of-an-asm.html). In particular, the old width-64 float pack made eight calls to a quantization lambda. Only the enclosing expansion had been marked for inlining. In the new three-way executable, GCC already inlined that lambda and the width-100 double unpack store in the original assembly baseline. These results compare the two source versions compiled together. The previous four-format executable had different call sites. The scalar arguments in this benchmark are compile-time constants, so gains from folding reciprocals may be smaller with runtime factors.
 - **Block division.** On the assembly path, round the private quotient array up to eight doubles. Inactive division lanes remain masked and zeroed. Store the full final vector into that array and pack only the original lanes. This allows store forwarding on the immediate reload, as discussed in [Intel’s optimization manual, section 18.4](https://cdrdv2-public.intel.com/814198/248966-Optimization-Reference-Manual-V1-049.pdf#page=613). The temporary needs at most 56 additional bytes. Public block sizes and input and output bounds are unchanged.
-- **Normalization.** Use `shrx` and `shlx` when BMI2 is enabled. Keep shifts through CL on other AVX-512 targets. The handwritten code is GNU extended inline assembly in [asm_wide.hpp](../../include/bfp/asm_wide.hpp) and [asm_vectors.hpp](../../include/bfp/asm_vectors.hpp).
+- **Normalization.** Use `shrx` and `shlx` when BMI2 is enabled. Keep shifts through CL on other AVX-512 targets. The handwritten code is GNU extended inline assembly in [asm_wide.hpp](../../../include/bfp/asm_wide.hpp) and [asm_vectors.hpp](../../../include/bfp/asm_vectors.hpp).
 
 ## Measurement and validation
 
@@ -115,15 +115,16 @@ From the repository root with the baseline commit available, select a free physi
 ```bash
 set -euo pipefail
 cpu=13
-dir=build/optimized_assembly
-bash bench/freeze_assembly.sh "$dir/frozen"
-cmake -S . -B "$dir" -DCMAKE_BUILD_TYPE=Release -DBFP_NATIVE=OFF -DBFP_ASM_BENCH=ON \
-    -DBFP_ASM_BASELINE_DIR="$PWD/$dir/frozen" \
+export TMPDIR=/var/tmp
+dir=$(mktemp -d /var/tmp/octoii_bfp_optimized_assembly.XXXXXXXX)
+bash benchmark/bfp/freeze_assembly.sh "$dir/frozen"
+cmake -S benchmark/bfp -B "$dir" -DCMAKE_BUILD_TYPE=Release -DBFP_NATIVE=OFF -DBFP_ASM_BENCH=ON \
+    -DBFP_ASM_BASELINE_DIR="$dir/frozen" \
     -DCMAKE_CXX_FLAGS="-march=skylake-avx512 -mprefer-vector-width=512"
 cmake --build "$dir" -j1 --target bfp_asm_compare bfp_asm_test
 ctest --test-dir "$dir" -R '^(asm_compare|assembly)$' --output-on-failure
 for start in 0 1 2; do
     taskset -c "$cpu" "$dir/bfp_asm_compare" "$start" > "$dir/avx512_$((start+1)).csv"
 done
-python3 bench/median.py --asm-compare "$dir"/avx512_{1,2,3}.csv > "$dir/avx512.csv"
+python3 benchmark/bfp/median.py --asm-compare "$dir"/avx512_{1,2,3}.csv > "$dir/avx512.csv"
 ```
