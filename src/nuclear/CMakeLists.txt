@@ -25,17 +25,14 @@ if(net STREQUAL "net90")
     SOURCE_SUBDIR unused)
   FetchContent_MakeAvailable(net90)
   set(src "${net90_SOURCE_DIR}/src")
-  add_custom_command(OUTPUT "${gen}/nuclear90_module.f90" "${gen}/net90.f90"
+  add_custom_command(OUTPUT "${gen}/gpu90_tables.inc" "${gen}/gpu90_rhs.inc"
     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/prepare_net90.py"
             "${src}" "${gen}"
-    DEPENDS prepare_net90.py "${PROJECT_SOURCE_DIR}/tools/physical_constants.py"
+    DEPENDS prepare_net90.py
             "${src}/nuclear90_module.f90" "${src}/net90.f90"
             "${src}/TableratesFFNT9_corr.dat" VERBATIM)
-  target_sources(astro_nuclear PRIVATE net90.cpp net90_bridge.f90 "${src}/interp.f90"
-    "${gen}/nuclear90_module.f90" "${gen}/net90.f90")
-  set_target_properties(astro_nuclear PROPERTIES Fortran_MODULE_DIRECTORY "${gen}")
-  target_compile_options(astro_nuclear PRIVATE
-    $<$<COMPILE_LANG_AND_ID:Fortran,GNU>:-ffree-line-length-none>)
+  target_sources(astro_nuclear PRIVATE net90.cpp "${gen}/gpu90_tables.inc" "${gen}/gpu90_rhs.inc")
+  target_include_directories(astro_nuclear PRIVATE "${gen}")
 else()
   if(net STREQUAL "aprox13")
     set(nuclei 13)
@@ -112,13 +109,6 @@ if(OCTOII_CUDA)
     $<$<COMPILE_LANG_AND_ID:CUDA,NVIDIA>:--expt-relaxed-constexpr --extended-lambda>)
   if(net STREQUAL "net90")
     target_compile_definitions(astro_nuclear PRIVATE OCTOII_GPU_NET90)
-    target_include_directories(astro_nuclear PRIVATE "${gen}")
-    add_custom_command(OUTPUT "${gen}/gpu90_tables.inc" "${gen}/gpu90_rhs.inc"
-      COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/prepare_gpu90.py"
-              "${src}" "${gen}"
-      DEPENDS prepare_gpu90.py prepare_net90.py "${src}/nuclear90_module.f90" "${src}/net90.f90"
-              "${src}/TableratesFFNT9_corr.dat" VERBATIM)
-    target_sources(astro_nuclear PRIVATE "${gen}/gpu90_tables.inc" "${gen}/gpu90_rhs.inc")
   endif()
 endif()
 if(BUILD_TESTING)

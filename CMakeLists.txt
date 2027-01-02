@@ -595,9 +595,6 @@ if(OCTOII_HELMHOLTZ OR OCTOII_NUCLEAR_NETWORK)
 endif()
 
 if(OCTOII_NUCLEAR_NETWORK)
-  if(OCTOII_NUCLEAR_NETWORK STREQUAL "net90")
-    enable_language(Fortran)
-  endif()
   # All translation units must see the same Options layout.
   add_compile_definitions(OCTOII_NUCLEAR)
   if(OCTOII_HELMHOLTZ)

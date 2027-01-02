@@ -26,7 +26,7 @@ HELMHOLTZ_HD HELMHOLTZ_DEVICE_NOINLINE inline void assemble(
         fp[i] = 0.;
     }
     // myfunc, myfuncprima, and the composition block of phicalc, generated
-    // from the same corrected expressions compiled into the CPU provider.
+    // from the corrected upstream reaction and Jacobian expressions.
 #include "gpu90_rhs.inc"
 }
 
@@ -106,8 +106,8 @@ HELMHOLTZ_HD HELMHOLTZ_DEVICE_NOINLINE inline bool step(Data const& d, Scratch& 
     w.y1[iso] = w.y0[iso] = initialYe;
     next = t;
     double previous = 0.;
-    // The reference bridge accepts at least two iterations and strictly
-    // fewer than NR_iter (10). A rejected attempt leaves x untouched.
+    // The upstream solver uses at least two iterations and rejects at the
+    // limit of ten. A rejected attempt leaves x untouched.
     for (int iter = 1; iter < 10; ++iter) {
         double const temp = t * (1. - theta) + next * theta;
         for (int i = 2; i <= iso; ++i)
