@@ -87,6 +87,14 @@ new files. Add `--ref HEAD` to audit a commit or `--changed-since main` to
 check just the paths changed from local main. The same limit applies to all
 files.
 
+## OctoII coordination
+
+Follow the [coordination policy](docs/coordination.md) for model and effort
+selection, assignments, direct wakes, file handoffs, scheduling, evidence and
+incremental integration. Always choose the most advanced available version
+within the selected model family. Apply the policy's usage comparison before
+assigning Max or Ultra to a worker.
+
 ## Completing OctoII tasks
 
 Apply this rule to every OctoII chat, including master, on every prompt.
