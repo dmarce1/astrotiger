@@ -293,6 +293,8 @@ namespace {
             if constexpr (owned) {
                 result = mesh.advance(time, run.finalTime, count, problem.length, problem.constant,
                     regrid.due(step + count), nullptr, stars.referenceDensity);
+                if constexpr (helmholtz)
+                    report.sourceHeat += result.sourceHeat;
             } else {
                 result = gravity->advanceBatch(time, run.finalTime, model ? 1 : count, stepping, bool(model));
                 if constexpr (helmholtz) {
@@ -481,11 +483,14 @@ void runAmrGravity(Run const &run) {
     }
 #ifdef OCTOII_HELMHOLTZ
     if (opts.hydro.eos == "helmholtz") {
-        if (problem.wave || problem.cosmology || opts.gravity.darkMatter || opts.amr.distributed ||
+        if (problem.wave || problem.cosmology || opts.gravity.darkMatter ||
             opts.starFormation.enabled || run.integrator != "rk" || run.srhd)
-            throw std::invalid_argument("Helmholtz gravity requires local Newtonian RK gas on sod_3d or sedov_3d");
+            throw std::invalid_argument("Helmholtz gravity requires Newtonian RK gas on sod_3d or sedov_3d");
         reportHelmholtz();
-        return evolve<amr::HydroImpl<amr::Hydro::RK, 3, HelmholtzState>>(run, problem);
+        using Gas = amr::HydroImpl<amr::Hydro::RK, 3, HelmholtzState>;
+        if (opts.amr.distributed)
+            return evolve<ResidentMesh<Gas>>(run, problem);
+        return evolve<Gas>(run, problem);
     }
 #endif
     if (opts.hydro.eos != "ideal")

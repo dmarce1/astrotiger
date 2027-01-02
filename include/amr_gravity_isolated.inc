@@ -194,10 +194,12 @@
 
     void configureIsolated(std::optional<PeriodicGravity *> console) {
         if constexpr (Mesh::isHelmholtz) {
-            if (mesh_.partitioned() != console.has_value() ||
-                (console && (!isolated_ || !traffic_ || distributed::sites() < 2)) ||
-                (!console && traffic_))
-                throw std::invalid_argument("Distributed Helmholtz gravity requires a shared James field");
+            // Periodic owners solve on slabs. Only isolated owners borrow
+            // the console's James field, with a null pointer on peers.
+            bool const owners = mesh_.partitioned();
+            if (owners != bool(traffic_) || (owners && distributed::sites() < 2) ||
+                console.has_value() != (owners && isolated_))
+                throw std::invalid_argument("Inconsistent Helmholtz gravity ownership or boundary");
             shared_ = console;
         } else if (console) {
             throw std::invalid_argument("A shared James field requires Helmholtz gas");

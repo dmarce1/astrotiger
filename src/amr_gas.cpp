@@ -195,6 +195,9 @@ d::WorkerReply run(d::OwnerSlot<Mesh> &slot, Command job) {
         return {{}, diagnostics(*current, job)};
     if (job.phase == Phase::tag) return {{}, tags(*current, job.end, job.count)};
 
+    // Helmholtz gas has no ideal-gas entropy tracer, but uses the same
+    // periodic Poisson slabs and binding-energy remap.
+    constexpr bool gravity = Mesh::dimensions == 3 && !Mesh::isAir && (Mesh::hasTracer || Mesh::isHelmholtz);
     d::Result routing;
     Field work;
     double mean = 0;
@@ -217,7 +220,7 @@ d::WorkerReply run(d::OwnerSlot<Mesh> &slot, Command job) {
             trial->candidate = makeGrid<Mesh>(job);
             polynomials.emplace(*current);
         });
-        if constexpr (Mesh::dimensions == 3 && Mesh::hasTracer && !Mesh::isAir)
+        if constexpr (gravity)
             if (job.binding) mean = background(*current);
         if (!project(*current, *trial->candidate, endpoint.phi, mean, work, routing))
             return {{}, {0.}};
@@ -261,25 +264,34 @@ d::WorkerReply run(d::OwnerSlot<Mesh> &slot, Command job) {
         throw std::invalid_argument("Shadow AMR requires Euler hydro");
     }
     auto const evolve = [&] {
-        if constexpr (Mesh::dimensions == 3 && Mesh::hasTracer && !Mesh::isAir) {
+        if constexpr (gravity) {
             if (job.length > 0) {
-                if (d::resident)
-                    distributeBodies(mesh, job.length, change ? &particles : nullptr, routing);
-                std::optional<star_formation::Model> formation;
                 auto const &opts = getOptions();
-                if (!change && d::resident && opts.starFormation.enabled)
-                    formation = star_formation::makeModel(opts, job.constant, job.referenceDensity,
-                        opts.run.mode == "2lpt");
-                auto result = d::evolveGravity(mesh, job.time, change ? job.time : job.end,
-                    change ? 0 : job.count, stepping, job.length, job.constant,
-                    bool(d::resident), {}, d::resident ? &d::resident->bodies : nullptr,
-                    change ? &refreshed : job.binding ? &endpoint : nullptr,
-                    opts.gravity.solver, true, [&](auto &step, double dt, auto &field) {
+                auto const advance = [&](auto source) {
+                    auto result = d::evolveGravity(mesh, job.time, change ? job.time : job.end,
+                        change ? 0 : job.count, stepping, job.length, job.constant,
+                        bool(d::resident), {}, d::resident ? &d::resident->bodies : nullptr,
+                        change ? &refreshed : job.binding ? &endpoint : nullptr,
+                        opts.gravity.solver, true, source);
+                    if (change)
+                        settle(mesh, job.length, mean, work, refreshed.phi, routing, endpoint.frameScale);
+                    return result;
+                };
+                if constexpr (Mesh::isHelmholtz) {
+                    if (d::resident || opts.gravity.darkMatter || opts.gravity.isolated)
+                        throw std::invalid_argument("Resident Helmholtz gravity requires periodic gas only");
+                    return advance(nullptr);
+                } else {
+                    if (d::resident)
+                        distributeBodies(mesh, job.length, change ? &particles : nullptr, routing);
+                    std::optional<star_formation::Model> formation;
+                    if (!change && d::resident && opts.starFormation.enabled)
+                        formation = star_formation::makeModel(opts, job.constant, job.referenceDensity,
+                            opts.run.mode == "2lpt");
+                    return advance([&](auto &step, double dt, auto &field) {
                         return formation && stellar::form(mesh, job.length, dt, *formation, step, field);
                     });
-                if (change)
-                    settle(mesh, job.length, mean, work, refreshed.phi, routing, endpoint.frameScale);
-                return result;
+                }
             }
         }
         return d::advanceHydro(mesh, job.time, job.end, job.count, stepping);
