@@ -12,7 +12,7 @@
 #include <cub/device/device_radix_sort.cuh>
 #include <cuda_runtime.h>
 
-#include "cuda_common.cuh"
+#include "cuda_common.hpp"
 #include "cuda_euler_field.hpp"
 
 namespace astro_cuda::hydro {

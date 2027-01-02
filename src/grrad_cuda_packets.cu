@@ -3,8 +3,8 @@
 
 #include <cuda_runtime.h>
 
-#include "cuda_common.cuh"
-#include "grrad_cuda_packet_data.cuh"
+#include "cuda_common.hpp"
+#include "grrad_cuda_packet_data.hpp"
 
 namespace grrad::gpu::packets {
 namespace {

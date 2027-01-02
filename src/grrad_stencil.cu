@@ -4,7 +4,7 @@
 #include <cuda_runtime.h>
 
 #include "grrad_cuda_stage.hpp"
-#include "grrad_device.cuh"
+#include "grrad_device.hpp"
 #include "grrad_stencil.hpp"
 
 namespace grrad::gpu {

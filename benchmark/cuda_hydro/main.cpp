@@ -8,7 +8,7 @@
 #include <sched.h>
 
 #include "bench.hpp"
-#include "cuda_common.cuh"
+#include "cuda_common.hpp"
 
 void run_steps();
 

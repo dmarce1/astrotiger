@@ -8,7 +8,7 @@
 #include <stdexcept>
 #include <vector>
 
-#include "grrad_cuda_packet_data.cuh"
+#include "grrad_cuda_packet_data.hpp"
 #include "grrad_cuda_packets.hpp"
 
 namespace grrad::gpu {

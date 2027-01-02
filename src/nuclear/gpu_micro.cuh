@@ -9,7 +9,7 @@
 #include <actual_network.H>
 #include <burner.H>
 
-#include "cuda_common.cuh"
+#include "cuda_common.hpp"
 #include "gpu_micro_eos.cuh"
 #include "nuclear_config.hpp"
 

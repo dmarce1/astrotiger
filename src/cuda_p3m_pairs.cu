@@ -7,7 +7,7 @@
 #include <cuda_runtime.h>
 #include <math_constants.h>
 
-#include "cuda_common.cuh"
+#include "cuda_common.hpp"
 #include "cuda_p3m_pairs.hpp"
 
 namespace astro_cuda::p3m {

@@ -77,6 +77,17 @@ authorization includes private and unpublished source, tests, build files
 and source dependencies. No separate user confirmation is needed for each
 transfer. Coordinate transfers with the active MrCharlie timing windows.
 
+## C++ and CUDA header names
+
+Use `.hpp` for first-party headers that GCC can parse with the supported
+include paths, compile definitions, and generated inputs. This applies to
+host-callable CUDA runtime wrappers and headers with guarded device code.
+Use `.cuh` for headers that require the CUDA compiler. Keep `.ipp` and `.inc`
+for textual fragments included in a surrounding implementation or data
+initializer. Preserve upstream filenames where required by their consumers,
+using a build-directory copy when an upstream include needs a different
+name for a first-party header.
+
 ## Source file length
 
 Keep every file under `src/` and `include/` at or below 999 physical lines.

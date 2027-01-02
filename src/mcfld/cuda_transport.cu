@@ -13,7 +13,7 @@
 #include <math_constants.h>
 
 #include "physical_constants.hpp"
-#include "../cuda_common.cuh"
+#include "../cuda_common.hpp"
 #include "mcfld/cuda_transport.hpp"
 
 namespace mcfld {

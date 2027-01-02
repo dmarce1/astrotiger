@@ -8,7 +8,7 @@
 
 #include "grrad_cuda_entropy.cuh"
 #include "grrad_cuda_stream.hpp"
-#include "grrad_device.cuh"
+#include "grrad_device.hpp"
 #include "lepton_faces.hpp"
 
 namespace grrad::gpu::lepton_detail {

@@ -3,7 +3,7 @@
 #include <string_view>
 
 #include "cuda_backend.hpp"
-#include "cuda_common.cuh"
+#include "cuda_common.hpp"
 
 namespace astro_cuda {
 namespace {

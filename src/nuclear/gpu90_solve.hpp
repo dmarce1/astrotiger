@@ -7,7 +7,7 @@
 
 #include <helmholtz/device.hpp>
 
-#include "gpu90_data.cuh"
+#include "gpu90_data.hpp"
 
 namespace nuclear::gpu90 {
 

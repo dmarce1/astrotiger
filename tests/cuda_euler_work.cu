@@ -7,7 +7,7 @@
 #include <exception>
 #include <stdexcept>
 
-#include "cuda_common.cuh"
+#include "cuda_common.hpp"
 #include "cuda_euler_work.hpp"
 
 int main() {
