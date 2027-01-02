@@ -139,10 +139,51 @@ set. The rectangular-mesh positivity theorem does not establish a mapped CFL
 here. No close precedent was found for this exact OctoII combination of
 weighted modal moments, dual-energy state, forest tiles and RK retry protocol.
 
+## Local disk stage
+
+[LocalStage<2,2>](../include/coord/modal_stage.hpp) applies the same weighted
+operators to one cell or mortar at a time. The caller owns all coefficients,
+mass factors and trial storage. Bind a validated disk layout and nonthrowing
+callbacks before a stage. A failed operation can leave partial scratch. Discard
+it with the trial and keep the accepted state unchanged.
+
+1. Call `volume` once per cell. It resets the weak moments and returns the
+   maximum sampled rate times three, rejecting a nonfinite sample before the
+   maximum. A source callback returns a physical rate. Its optional observer
+   receives `(weightTimesJ, sourceState)` in quadrature order.
+2. Select `mortarRule` from both charts and levels. For a remote tile, pass
+   `peerTrace`, `solve` and `lift` exactly five doubles per common node in
+   `mx, my, rho, E, tau` order. Reversing the peer tangent changes the point
+   evaluated, leaving the row in owner node order. The owner applies the
+   quadrature weight and `ownerPoint` measure once. The measure includes the
+   tile scale. Exchange signs +1 and −1 give weak signs −1 and +1, respectively.
+   Replay in incident forest order, using `local` to solve same-site tiles
+   directly as they occur.
+3. Apply `exterior` after all tiles. Its observer receives
+   `(node, point, weightedOutwardFlux)`. Fold individual nodes in serial face
+   order in binary64 before multiplying the stage total by `dt * RK::b(s)`.
+   Call `cell.solve(weak)`, then `update` with immutable base coefficients.
+   The output may reuse the stage input. The limiter returns its scaling
+   factor through `theta`.
+
+The [serial parity fixture](../tests/coord_modal_stage.cpp) uses two sets of
+slots in one process. It fills remote rows in reverse order and compares every
+weighted flux, weak moment, solved derivative, stage, rate, time step, minimum
+limiter factor and budget bitwise with `Operator` under strict CPU arithmetic.
+The split +Y wedge contributes two 15-node tiles after three 24-node core
+interfaces, for 102 nodes and 8,160 bytes across the two directions. For unit
+density and velocity `(1/4, -1/8)`, outward core mass flux is −1/16 per half.
+The core weak density moments in constant, y, x order are
+`(+1/16, +1/16, −1/32)` and `(+1/16, +1/16, +1/32)`. The fixture also checks
+the opposite refinement, nonconstant traces, the disk contact, an empty site,
+an active limiter and numerical rejection. Transport, collective votes and
+endpoint publication require separate integration checks.
+
 ## Verification
 
 Include [the CMake fragment](../cmake/coord_modal_hydro.cmake) inside
-`BUILD_TESTING`, build `coord_modal_hydro` and `coord_modal_evolution`, then run
+`BUILD_TESTING`, build `coord_modal_hydro`, `coord_modal_evolution` and
+`coord_modal_stage`, then run
 `ctest -R '^Coord[.]Modal[.]' -V`. The full evolution matrix is intended for
 optimized builds. Use `-R '^Coord[.]Modal[.]operators$'` for the smaller Debug
 gate. The following results used the integrated Wave 1 base `5e46e951`, GCC
