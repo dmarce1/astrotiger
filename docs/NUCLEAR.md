@@ -1,8 +1,8 @@
 # Nuclear reaction networks
 
 The OctoII adapters supply the same [CGS constants](physical_constants.md)
-to the CPU and CUDA paths, including the generated net90 Fortran module and
-the Microphysics constants interface. Reaction fits, partition functions,
+to the CPU and CUDA paths through the shared net90 C++ solver and the
+Microphysics constants interface. Reaction fits, partition functions,
 binding energies and weak-rate tables retain their provider data.
 
 Select one network per build. The default is `off`. A network adds the
@@ -186,11 +186,9 @@ each CUDA thread advances an independent state. The device recovers
 temperature with the same Helmholtz table, integrates the coupled system,
 and recovers the final temperature from the new composition and energy.
 The four Microphysics networks call the device version of the same VODE
-burner. For `net90`, the [generator](../src/nuclear/prepare_gpu90.py) extracts
-the rate coefficients, capture table, reaction terms and Jacobian from
-the same pinned sources as the Fortran backend. The CUDA solver stores the
-dense border and nonzero band of the Newton matrix. It checks the generated
-index pattern at build time.
+burner. For `net90`, CPU and CUDA use the same C++ burner and the same
+[rate data and reaction expressions](../data/net90/README.md). The solver
+stores the dense border and nonzero band of the Newton matrix.
 
 The host still evaluates the DG polynomials, subtracts kinetic energy,
 projects the results, limits the species and controls the timestep and
@@ -248,30 +246,25 @@ the network header and constants from the upstream input files. Only
 are used. The local kernels do not start a second parallel runtime.
 
 [net90](https://github.com/rmcabezon/net90/tree/1e5aa0fd64a1210a5d46eff4eb61721affc64012)
-follows [García-Senz et al.](https://arxiv.org/abs/2403.03743). Its Fortran
+follows [García-Senz et al.](https://arxiv.org/abs/2403.03743). The shared C++
 step uses screening, θ = 0.7 and the upstream capture table. The supported
 range is 10⁷ ≤ T < 10¹¹ K and 10⁶ ≤ ρ Ye ≤ 10¹¹ g/cm³. A step limits the
 temperature change to 1% and the duration to 2 ms, retrying with a smaller
-step on nonconvergence. Calls into Fortran are serialized per process because
-the solver shares mutable module state.
+step on nonconvergence. Each CPU call and CUDA lane owns its Newton workspace.
 
-[The net90 build adapter](../src/nuclear/prepare_net90.py) embeds the original
-binary table and makes targeted changes to a build-tree copy of the solver.
-It returns failures to the caller, initializes Newton work arrays, separates
-aliased solver arguments and fixes a skipped elimination row. It includes
-both electron and positron captures in the charge equation and Jacobian,
-and pairs each neutrino loss with the corresponding nucleon. The bridge
-checks the independently evolved electron fraction against nuclear charge.
-It computes heat from the binding energy change of the normalized output
-and subtracts both escaping neutrino losses.
+The reaction expressions include both electron and positron captures in the
+charge equation and Jacobian. The solver checks the independently evolved
+electron fraction against nuclear charge. It computes heat from the binding
+energy change of the normalized output and subtracts both escaping neutrino
+losses.
 
 ## Dependencies
 
-Use Python 3.9 or newer for the build scripts and a Fortran compiler for
-`net90`. CMake 3.25 or newer builds the same in-tree Helmholtz library
-used by hydro, even when `OCTOII_HELMHOLTZ=OFF`.
-For offline builds set either
-`FETCHCONTENT_SOURCE_DIR_NET90` or both `FETCHCONTENT_SOURCE_DIR_MICROPHYSICS`
+The `net90` build uses the checked-in C++ rate data and expressions. The
+Microphysics adapters use Python 3.9 or newer for their build scripts. CMake
+3.25 or newer builds the same in-tree Helmholtz library used by hydro, even
+when `OCTOII_HELMHOLTZ=OFF`.
+For offline Microphysics builds, set `FETCHCONTENT_SOURCE_DIR_MICROPHYSICS`
 and `FETCHCONTENT_SOURCE_DIR_AMREX_HEADERS` to the corresponding pinned source
 trees in [the build file](../src/nuclear/CMakeLists.txt). No rate downloads or
 external data files are needed at runtime.

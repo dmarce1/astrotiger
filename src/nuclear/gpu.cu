@@ -29,6 +29,39 @@
 // the host has checked every point. Errors travel back in the T plane.
 namespace nuclear::gpu {
 
+#ifdef OCTOII_GPU_NET90
+using Work = gpu90::Scratch;
+struct Extra {
+    gpu90::Data* data;
+};
+
+inline Extra upload(helmholtz::TableView const&) {
+    auto const& source = gpu90::hostData();
+    gpu90::Data* device = nullptr;
+    astro_cuda::check(cudaMalloc(&device, sizeof(source)), "net90 rate table allocation");
+    auto const status = cudaMemcpy(device, &source, sizeof(source), cudaMemcpyHostToDevice);
+    if (status != cudaSuccess) {
+        cudaFree(device);
+        astro_cuda::check(status, "net90 rate table upload");
+    }
+    astro_cuda::recordTransfer(cudaMemcpyHostToDevice, sizeof(source));
+    return {device};
+}
+
+inline void release(Extra& extra) noexcept {
+    cudaFree(extra.data);
+    extra.data = nullptr;
+}
+
+__device__ inline int integrate(helmholtz::TableView const& table, Extra const& extra,
+    Work& work, double rho, double temperature, double dt, double* x, double& heat) {
+    auto const status = gpu90::integrate(table, *extra.data, work, rho, temperature, dt, x, heat);
+    if (status == gpu90::BurnStatus::success)
+        return 0;
+    return status == gpu90::BurnStatus::initialOutOfRange ? 1 : 2;
+}
+#endif
+
 struct Inventory {
     unsigned char a[count], z[count];
 };

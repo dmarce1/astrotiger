@@ -8,14 +8,13 @@
 
 The inventory covers the main build, optional modules and standalone
 benchmarks. It includes direct dependencies and omits libraries used
-only for tests. The counts cover 1,040 tracked files in `src/` and
+only for tests. The counts cover 1,038 tracked files in `src/` and
 `include/`. Generated build files and the separate `data/` tree are outside
 those counts.
 
 **No Fortran.** The [project policy](../AGENTS.md) applies to every build,
-including tests. The net90 bridge and the Timmes reference appear here
-because their source files remain in the tree. Keep the legacy net90
-provider and `HELMHOLTZ_FORTRAN_VALIDATION` disabled.
+including tests. The legacy Timmes reference files remain archived in the
+tree. Keep `HELMHOLTZ_FORTRAN_VALIDATION` disabled.
 
 ## Source file suffixes
 
@@ -31,23 +30,22 @@ The file that includes a header determines the language used to compile it.
 | `.hpp` | 197 | 477 | C++ headers for use with the configured compiler settings and dependencies. Examples include the [CUDA runtime wrapper](../src/cuda_common.hpp), [physical constants](../include/physical_constants.hpp), and the [Microphysics EOS adapter](../src/nuclear/eos.hpp). |
 | `.cuh` | 38 | 1 | CUDA-compiler headers and device-code fragments, such as the [CUDA Bernstein evaluator](../src/cuda_bernstein.cuh), the [hydro advance fragment](../src/cuda_hydro_advance.cuh), and [BFP CUDA operations](../include/bfp/cuda.cuh). |
 | `.ipp` | 33 | 12 | C++ definitions, often templates, included after their declarations. Examples include [AMR hydro stepping](../src/amr_hydro_step.ipp) and [subgrid flux](../include/hyper_subgrid/flux.ipp). |
-| `.inc` | 2 | 7 | Textual fragments inserted into C++, such as the [linear GR catalog](../src/linear_gr_catalog.inc) and [gravity device dispatch](../include/amr_gravity_device.inc). |
-| `.f90` | 1 | 0 | The legacy [Fortran bridge](../src/nuclear/net90_bridge.f90) to the net90 CPU network. |
+| `.inc` | 3 | 7 | Textual fragments inserted into C++, such as the [linear GR catalog](../src/linear_gr_catalog.inc), [net90 reaction expressions](../src/nuclear/net90_rhs.inc), and [gravity device dispatch](../include/amr_gravity_device.inc). |
 | `.hpp.in` | 1 | 0 | Compound suffix for the [nuclear configuration template](../src/nuclear/nuclear_config.hpp.in), expanded by CMake to a build-tree header. |
 | `.cmake` | 6 | 0 | Included build modules, such as [CUDA targets](../src/cuda.cmake) and [floating-point options](../src/floating_point.cmake). |
 | `.txt` | 3 | 0 | The conventional `CMakeLists.txt` entry points for [MCFLD](../src/mcfld/CMakeLists.txt), [nuclear](../src/nuclear/CMakeLists.txt), and [Helmholtz](../src/helmholtz/CMakeLists.txt). |
-| `.py` | 3 | 0 | The nuclear source preparation scripts, including the [net90 CUDA generator](../src/nuclear/prepare_gpu90.py). |
+| `.py` | 1 | 0 | The [Microphysics source preparation script](../src/nuclear/prepare_microphysics.py). |
 | `.md` | 0 | 1 | Provenance for the [vendored mathlib headers](../include/third_party/mathlib/README.md). |
-| **Total** | **542** | **498** | |
+| **Total** | **540** | **498** | |
 
 The checked-in generated table sources are under [data/](../data), outside the
 suffix counts. The [OPAL](../tools/opal/generate.py),
 [TOPS](../tools/tops/generate.py), and [BSk24](../tools/bsk24/import.py)
 regeneration tools live under [tools/](../tools). The nuclear build generates
 `nuclear_config.hpp`, Microphysics provider headers (including the
-`COPYONLY` outputs `eos.H` and `fundamental_constants.H`), and, for net90,
-Fortran sources and optional `gpu90_{tables,rhs}.inc` fragments in the build
-tree. `.H` is another C++ header suffix. CMake copies `eos.hpp` to
+`COPYONLY` outputs `eos.H` and `fundamental_constants.H`). Net90 uses the
+checked-in [C++ rate data and reaction expressions](../data/net90/README.md).
+`.H` is another C++ header suffix. CMake copies `eos.hpp` to
 `eos.H` in the build directory because upstream Microphysics includes
 `<eos.H>` by name. See the [nuclear build rules](../src/nuclear/CMakeLists.txt).
 
@@ -143,5 +141,5 @@ the same local target name in independent CMake projects or workspaces.
 | Default periodic MMS and optional local FFT consumers | `OCTOII_BUILD_MMS` is ON by default. The local provider is `PkgConfig::FFTW3` from the system `fftw3` package, or bundled `fftw3` when the hpxfft subproject is active. `OCTOII_JAMES` defaults to whether pkg-config found FFTW3. A build with no local FFT provider requires both options OFF. |
 | Distributed FFT and composable physics MMS | The pinned hpxfft submodule stages its pinned FFTW source and uses the FFTW 3.3.11 archive for codelets, plus Bash and `patch`. OctoII configures static libraries, HPX enabled, and upstream tests and Fortran wrappers off. The default precision yields `fftw3` and `fftw3_hpx`. Upstream precision switches select `fftw3f` or `fftw3l` and a matching HPX variant. The HPX 2 build needs networking and the MPI parcelport, TCP parcelport off, and allocator caching off. Communication goes through HPX. |
 | CUDA and profiling | `OCTOII_CUDA` uses a CUDA C++20 toolchain and CUDA runtime, with `CUDAToolkit` and its `CUDA::cufft` target for P3M. `OCTOII_WITH_APEX` uses APEX supplied by the HPX build. |
-| Nuclear networks | Python 3.9+ generates the provider inputs. `aprox13`, `he-burn-19am`, `cno_he_burn_34am`, and `ase-iron` use pinned AMReX Base and AMReX-Astro Microphysics sources via FetchContent. `aprox13` also compiles the upstream rates data into `astro_nuclear`. The legacy `net90` path uses a pinned net90 source archive and a Fortran compiler, with additional generated CUDA inputs when CUDA is enabled. |
+| Nuclear networks | `aprox13`, `he-burn-19am`, `cno_he_burn_34am`, and `ase-iron` use pinned AMReX Base and AMReX-Astro Microphysics sources via FetchContent and generate provider inputs with Python 3.9+. `aprox13` also compiles the upstream rates data into `astro_nuclear`. Net90 compiles its checked-in C++ code and tables for CPU and CUDA. |
 | Optional tools and tests | CTest uses installed GoogleTest 1.11+ or FetchContent GoogleTest 1.15.2. Python drives optional checks, fixture generation and benchmark scripts. `OCTOII_GRACKLE_TESTS` uses pkg-config Grackle 3.4+. Helmholtz validation uses Threads and Python. The legacy Timmes Fortran reference stays disabled. Binary inspiral uses OpenMP C++ when detected. |

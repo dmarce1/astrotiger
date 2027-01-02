@@ -1,13 +1,6 @@
 # The upstream headers have global, network-dependent types. Compile one
 # network per build and keep all provider symbols out of the public headers.
-include(FetchContent)
-find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
-if(POLICY CMP0135)
-  cmake_policy(SET CMP0135 NEW)
-endif()
-
 set(net "${OCTOII_NUCLEAR_NETWORK}")
-set(gen "${CMAKE_CURRENT_BINARY_DIR}/${net}")
 add_library(astro_nuclear STATIC nuclear.cpp)
 target_link_libraries(astro_nuclear PUBLIC chemistry PRIVATE helmholtz::helmholtz)
 target_include_directories(astro_nuclear PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -19,24 +12,16 @@ endif()
 
 if(net STREQUAL "net90")
   set(nuclei 89)
-  FetchContent_Declare(net90
-    URL https://codeload.github.com/rmcabezon/net90/tar.gz/1e5aa0fd64a1210a5d46eff4eb61721affc64012
-    URL_HASH SHA256=f527424712e3189e1069cf6101d145e6ecd26afc22b329b4b50dcbb9f180de38
-    SOURCE_SUBDIR unused)
-  FetchContent_MakeAvailable(net90)
-  set(src "${net90_SOURCE_DIR}/src")
-  add_custom_command(OUTPUT "${gen}/nuclear90_module.f90" "${gen}/net90.f90"
-    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/prepare_net90.py"
-            "${src}" "${gen}"
-    DEPENDS prepare_net90.py "${PROJECT_SOURCE_DIR}/tools/physical_constants.py"
-            "${src}/nuclear90_module.f90" "${src}/net90.f90"
-            "${src}/TableratesFFNT9_corr.dat" VERBATIM)
-  target_sources(astro_nuclear PRIVATE net90.cpp net90_bridge.f90 "${src}/interp.f90"
-    "${gen}/nuclear90_module.f90" "${gen}/net90.f90")
-  set_target_properties(astro_nuclear PROPERTIES Fortran_MODULE_DIRECTORY "${gen}")
-  target_compile_options(astro_nuclear PRIVATE
-    $<$<COMPILE_LANG_AND_ID:Fortran,GNU>:-ffree-line-length-none>)
+  target_sources(astro_nuclear PRIVATE net90.cpp)
+  target_include_directories(astro_nuclear PRIVATE "${PROJECT_SOURCE_DIR}/data/net90")
 else()
+  include(FetchContent)
+  find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+  if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+  endif()
+  set(gen "${CMAKE_CURRENT_BINARY_DIR}/${net}")
+
   if(net STREQUAL "aprox13")
     set(nuclei 13)
     set(directory aprox13)
@@ -114,13 +99,6 @@ if(OCTOII_CUDA)
     $<$<COMPILE_LANG_AND_ID:CUDA,NVIDIA>:--expt-relaxed-constexpr --extended-lambda>)
   if(net STREQUAL "net90")
     target_compile_definitions(astro_nuclear PRIVATE OCTOII_GPU_NET90)
-    target_include_directories(astro_nuclear PRIVATE "${gen}")
-    add_custom_command(OUTPUT "${gen}/gpu90_tables.inc" "${gen}/gpu90_rhs.inc"
-      COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/prepare_gpu90.py"
-              "${src}" "${gen}"
-      DEPENDS prepare_gpu90.py prepare_net90.py "${src}/nuclear90_module.f90" "${src}/net90.f90"
-              "${src}/TableratesFFNT9_corr.dat" VERBATIM)
-    target_sources(astro_nuclear PRIVATE "${gen}/gpu90_tables.inc" "${gen}/gpu90_rhs.inc")
   endif()
 endif()
 if(BUILD_TESTING)
