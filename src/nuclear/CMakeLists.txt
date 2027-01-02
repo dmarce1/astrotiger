@@ -1,13 +1,6 @@
 # The upstream headers have global, network-dependent types. Compile one
 # network per build and keep all provider symbols out of the public headers.
-include(FetchContent)
-find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
-if(POLICY CMP0135)
-  cmake_policy(SET CMP0135 NEW)
-endif()
-
 set(net "${OCTOII_NUCLEAR_NETWORK}")
-set(gen "${CMAKE_CURRENT_BINARY_DIR}/${net}")
 add_library(astro_nuclear STATIC nuclear.cpp)
 target_link_libraries(astro_nuclear PUBLIC chemistry PRIVATE helmholtz::helmholtz)
 target_include_directories(astro_nuclear PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -19,21 +12,16 @@ endif()
 
 if(net STREQUAL "net90")
   set(nuclei 89)
-  FetchContent_Declare(net90
-    URL https://codeload.github.com/rmcabezon/net90/tar.gz/1e5aa0fd64a1210a5d46eff4eb61721affc64012
-    URL_HASH SHA256=f527424712e3189e1069cf6101d145e6ecd26afc22b329b4b50dcbb9f180de38
-    SOURCE_SUBDIR unused)
-  FetchContent_MakeAvailable(net90)
-  set(src "${net90_SOURCE_DIR}/src")
-  add_custom_command(OUTPUT "${gen}/gpu90_tables.inc" "${gen}/gpu90_rhs.inc"
-    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/prepare_net90.py"
-            "${src}" "${gen}"
-    DEPENDS prepare_net90.py
-            "${src}/nuclear90_module.f90" "${src}/net90.f90"
-            "${src}/TableratesFFNT9_corr.dat" VERBATIM)
-  target_sources(astro_nuclear PRIVATE net90.cpp "${gen}/gpu90_tables.inc" "${gen}/gpu90_rhs.inc")
-  target_include_directories(astro_nuclear PRIVATE "${gen}")
+  target_sources(astro_nuclear PRIVATE net90.cpp)
+  target_include_directories(astro_nuclear PRIVATE "${PROJECT_SOURCE_DIR}/data/net90")
 else()
+  include(FetchContent)
+  find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+  if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+  endif()
+  set(gen "${CMAKE_CURRENT_BINARY_DIR}/${net}")
+
   if(net STREQUAL "aprox13")
     set(nuclei 13)
     set(directory aprox13)
@@ -65,6 +53,8 @@ else()
   FetchContent_MakeAvailable(amrex_headers microphysics)
   set(m "${microphysics_SOURCE_DIR}")
   set(network "${m}/networks/${directory}")
+  # Upstream Microphysics includes the EOS adapter under this exact name.
+  configure_file(eos.hpp "${gen}/eos.H" COPYONLY)
   configure_file(microphysics_constants.hpp "${gen}/fundamental_constants.H" COPYONLY)
   set(headers "${gen}/AMReX_Config.H" "${gen}/network_properties.H" "${gen}/extern_parameters.H")
   if(NOT net STREQUAL "aprox13")

@@ -5,7 +5,7 @@
 
 #include <helmholtz/device.hpp>
 
-#include "gpu90_step.cuh"
+#include "gpu90_step.hpp"
 
 namespace nuclear::gpu90 {
 

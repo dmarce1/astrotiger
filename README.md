@@ -13,6 +13,9 @@ Download the timeline HTML and open it in a browser to explore the milestones, p
 The [physical constants reference](docs/physical_constants.md) documents the
 CGS values, unit conversions and language bindings shared by the solvers.
 
+See the [source and library guide](docs/source_guide.md) for file extensions,
+compiled libraries, and required and optional dependencies.
+
 Build with GCC 13 or newer, CMake, HPX, Boost.Units and Boost.Stacktrace
 headers, libbacktrace, HDF5 (C and C++) and Silo with its HDF5 driver
 (`libsilo-dev` on Debian/Ubuntu). The [fatal signal diagnostics](tests/stacktrace/README.md)

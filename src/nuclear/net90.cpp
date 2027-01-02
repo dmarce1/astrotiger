@@ -2,13 +2,13 @@
 #include <stdexcept>
 
 #include "backend.hpp"
-#include "gpu90.cuh"
+#include "gpu90.hpp"
 
 namespace nuclear {
 
 gpu90::Data const& gpu90::hostData() {
     static constexpr Data source =
-#include "gpu90_tables.inc"
+#include "net90_tables.inc"
         ;
     return source;
 }

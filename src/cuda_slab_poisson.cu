@@ -7,7 +7,7 @@
 
 #include <cuda_runtime.h>
 
-#include "cuda_common.cuh"
+#include "cuda_common.hpp"
 #include "cuda_slab_poisson.hpp"
 
 namespace astro_cuda {

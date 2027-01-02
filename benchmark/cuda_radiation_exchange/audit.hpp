@@ -7,7 +7,7 @@
 
 #include <cuda_runtime.h>
 
-#include "../../src/cuda_common.cuh"
+#include "../../src/cuda_common.hpp"
 #include "../../src/cuda_radiation_exchange.hpp"
 
 namespace astro_cuda {

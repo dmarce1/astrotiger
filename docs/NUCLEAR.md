@@ -186,11 +186,9 @@ each CUDA thread advances an independent state. The device recovers
 temperature with the same Helmholtz table, integrates the coupled system,
 and recovers the final temperature from the new composition and energy.
 The four Microphysics networks call the device version of the same VODE
-burner. For `net90`, CPU and CUDA use the same C++ burner. The
-[generator](../src/nuclear/prepare_net90.py) extracts the rate coefficients,
-capture table, reaction terms and Jacobian from the pinned upstream sources.
-The solver stores the dense border and nonzero band of the Newton matrix. The
-generator checks the matrix index pattern at build time.
+burner. For `net90`, CPU and CUDA use the same C++ burner and the same
+[rate data and reaction expressions](../data/net90/README.md). The solver
+stores the dense border and nonzero band of the Newton matrix.
 
 The host still evaluates the DG polynomials, subtracts kinetic energy,
 projects the results, limits the species and controls the timestep and
@@ -254,7 +252,7 @@ range is 10⁷ ≤ T < 10¹¹ K and 10⁶ ≤ ρ Ye ≤ 10¹¹ g/cm³. A step li
 temperature change to 1% and the duration to 2 ms, retrying with a smaller
 step on nonconvergence. Each CPU call and CUDA lane owns its Newton workspace.
 
-The generated expressions include both electron and positron captures in the
+The reaction expressions include both electron and positron captures in the
 charge equation and Jacobian. The solver checks the independently evolved
 electron fraction against nuclear charge. It computes heat from the binding
 energy change of the normalized output and subtracts both escaping neutrino
@@ -262,12 +260,11 @@ losses.
 
 ## Dependencies
 
-Use Python 3.9 or newer for the build scripts. The `net90` generator reads
-the upstream Fortran sources and emits C++ code and tables. A C++ compiler is
-sufficient for CPU burns. CMake 3.25 or newer builds the same in-tree Helmholtz
-library used by hydro, even when `OCTOII_HELMHOLTZ=OFF`.
-For offline builds set either
-`FETCHCONTENT_SOURCE_DIR_NET90` or both `FETCHCONTENT_SOURCE_DIR_MICROPHYSICS`
+The `net90` build uses the checked-in C++ rate data and expressions. The
+Microphysics adapters use Python 3.9 or newer for their build scripts. CMake
+3.25 or newer builds the same in-tree Helmholtz library used by hydro, even
+when `OCTOII_HELMHOLTZ=OFF`.
+For offline Microphysics builds, set `FETCHCONTENT_SOURCE_DIR_MICROPHYSICS`
 and `FETCHCONTENT_SOURCE_DIR_AMREX_HEADERS` to the corresponding pinned source
 trees in [the build file](../src/nuclear/CMakeLists.txt). No rate downloads or
 external data files are needed at runtime.

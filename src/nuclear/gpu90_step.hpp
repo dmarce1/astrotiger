@@ -7,8 +7,8 @@
 #include <helmholtz/device.hpp>
 
 #include "physical_constants.hpp"
-#include "gpu90_rates.cuh"
-#include "gpu90_solve.cuh"
+#include "gpu90_rates.hpp"
+#include "gpu90_solve.hpp"
 
 namespace nuclear::gpu90 {
 
@@ -25,9 +25,8 @@ HELMHOLTZ_HD HELMHOLTZ_DEVICE_NOINLINE inline void assemble(
         f[i] = 0.;
         fp[i] = 0.;
     }
-    // myfunc, myfuncprima, and the composition block of phicalc, generated
-    // from the corrected upstream reaction and Jacobian expressions.
-#include "gpu90_rhs.inc"
+    // Corrected upstream reaction and Jacobian expressions.
+#include "net90_rhs.inc"
 }
 
 HELMHOLTZ_HD inline bool inTable(double t, double rhoYe) {

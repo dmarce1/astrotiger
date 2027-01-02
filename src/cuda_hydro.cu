@@ -15,7 +15,7 @@
 
 #include <cuda_runtime.h>
 
-#include "cuda_common.cuh"
+#include "cuda_common.hpp"
 #include "cuda_hydro.hpp"
 #include "cuda_hydro_limiter.cuh"
 #include "cuda_hydro_moments.cuh"

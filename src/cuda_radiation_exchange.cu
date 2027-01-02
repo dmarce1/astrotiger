@@ -9,9 +9,9 @@
 #include <cuda_runtime.h>
 
 #ifdef OCTOII_AUDIT_SLAB_EXCHANGE
-#include "../benchmark/cuda_radiation_exchange/audit.cuh"
+#include "../benchmark/cuda_radiation_exchange/audit.hpp"
 #endif
-#include "cuda_common.cuh"
+#include "cuda_common.hpp"
 #include "cuda_radiation_exchange.hpp"
 #include "cuda_radiation_exchange_detail.hpp"
 

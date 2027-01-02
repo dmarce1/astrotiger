@@ -10,7 +10,7 @@
 
 #include <cuda_runtime.h>
 
-#include "cuda_common.cuh"
+#include "cuda_common.hpp"
 #include "cuda_species.hpp"
 
 namespace astro_cuda::species_device {
