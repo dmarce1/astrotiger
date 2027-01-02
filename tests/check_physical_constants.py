@@ -22,7 +22,11 @@ EXEMPT = {
     "tests/helmholtz/timmes/const.dek",
     "tests/helmholtz/timmes/helmholtz.f90",
 }
-TABLES = {"data/bsk24/bsk24_segments.cpp", "src/m34_predict.hpp"}
+TABLES = {
+    "data/bsk24/bsk24_segments.cpp",
+    "data/net90/net90_tables.inc",
+    "src/m34_predict.hpp",
+}
 DATA_PREFIX = ("data/opal/", "data/tops/", "data/helmholtz/embedded/")
 SUFFIX = {
     ".c", ".cc", ".cpp", ".cu", ".cuh", ".f", ".f90", ".h", ".hh", ".hpp",
