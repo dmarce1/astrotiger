@@ -3,7 +3,7 @@ project(octoII_dg_bfp LANGUAGES CXX)
 
 # An opt-in CPU experiment. No change to the solver or its build flags.
 set(root "${CMAKE_CURRENT_SOURCE_DIR}/../..")
-add_subdirectory("${root}/bfp" bfp EXCLUDE_FROM_ALL)
+include("${root}/cmake/bfp.cmake")
 find_path(BOOST_HEADERS boost/multiprecision/cpp_int.hpp REQUIRED)
 add_executable(dg_bfp benchmark.cpp)
 add_executable(dg_bfp_test test.cpp)

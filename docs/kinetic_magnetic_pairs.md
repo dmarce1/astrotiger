@@ -63,7 +63,7 @@ generations and large-scale ray tracing belong to the caller.
   zero work. Gyrophase-averaged populations have zero mean transverse
   momentum. Keep a secondary photon with the same packet weight for each
   decay and account for its three-vector separately.
-* The [thermal step](../MAGNETIC_PAIR_PRODUCTION.md) operates on disjoint
+* The [thermal step](MAGNETIC_PAIR_PRODUCTION.md) operates on disjoint
   radiation and material. Never pass these photons through it or count
   their daughters again in comoving abundances. If launching packets from
   a moment calculation, transfer their initial energy and momentum out of

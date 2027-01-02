@@ -1,6 +1,6 @@
 # A live stellar boundary for GRFFE
 
-The exterior is the existing three-dimensional [GRFFE solver](../FFE.md).
+The exterior is the existing three-dimensional [GRFFE solver](FFE.md).
 Each stellar control volume evolves angular momentum, energy and toroidal
 magnetic flux. A loss at the interface changes the recovered stellar velocity
 and hence the electric boundary condition at the next SSPRK stage. In

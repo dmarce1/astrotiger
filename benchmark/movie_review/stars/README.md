@@ -92,7 +92,7 @@ m=benchmark/movie_review/stars
 mkdir -p fine
 common=(g++ -std=c++23 -flto=1 -fopenmp -O3 -march=native -fno-fast-math
         -ffp-contract=off -ffunction-sections -fdata-sections -Wl,--gc-sections
-        -Wall -Wextra -Isrc -Iinclude src/{fo_ccz4,tov,bsk24,valencia}.cpp)
+        -Wall -Wextra -Isrc -Iinclude -Idata/bsk24 src/{fo_ccz4,tov,bsk24,valencia}.cpp data/bsk24/bsk24_segments.cpp)
 "${common[@]}" "$m/check.cpp" -o fine/check
 fine/check
 "${common[@]}" "$m/evolve.cpp" -o fine/ns

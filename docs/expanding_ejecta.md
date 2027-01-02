@@ -110,7 +110,7 @@ enlarged DWD restart. Never feed a modified size to an old DWD restart.
 
 ## Successive homology checks
 
-Use the pinned Microphysics source as in [SUPERNOVA.md](../SUPERNOVA.md).
+Use the pinned Microphysics source as in [SUPERNOVA.md](SUPERNOVA.md).
 Run from the repository root with the physical frame at explosion.
 
 ```sh
@@ -125,7 +125,7 @@ s ≤ 0.9 t, then uses s as the next endpoint, working backwards. The
 search excludes the endpoint and checks the measured time gap after
 rounding the absolute cutoff. This matters on large-offset clocks. Use
 `--intervals` for more than two intervals. Each interval reports all
-[seven homology checks](../SUPERNOVA.md#check-expansion-and-process-recorded-data),
+[seven homology checks](SUPERNOVA.md#check-expansion-and-process-recorded-data),
 the bound and unbound masses, the fastest outgoing ID and speed and the
 kinetic energy. The command requires every interval to pass the tighter
 limit for exit status zero. Defaults are 5% and 2.5%. These are engineering

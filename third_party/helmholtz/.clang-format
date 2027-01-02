@@ -1,7 +1,0 @@
-BasedOnStyle: LLVM
-IndentWidth: 4
-ColumnLimit: 110
-QualifierAlignment: Right
-PointerAlignment: Right
-ReferenceAlignment: Right
-SortIncludes: Never

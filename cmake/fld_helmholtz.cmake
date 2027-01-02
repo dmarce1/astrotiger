@@ -2,12 +2,15 @@
 # This module provides only the stationary material step, independent of HPX.
 if(OCTOII_HELMHOLTZ)
   get_filename_component(fld_helmholtz_root "${CMAKE_CURRENT_LIST_DIR}" DIRECTORY)
+  if(NOT TARGET opal_data)
+    add_subdirectory("${fld_helmholtz_root}/data" data EXCLUDE_FROM_ALL)
+  endif()
   add_library(fld_helmholtz STATIC
     "${fld_helmholtz_root}/src/fld_helmholtz.cpp"
     "${fld_helmholtz_root}/src/opal.cpp"
     "${fld_helmholtz_root}/src/constants.cpp")
   target_include_directories(fld_helmholtz PUBLIC "${fld_helmholtz_root}/include")
-  target_link_libraries(fld_helmholtz PRIVATE helmholtz::helmholtz)
+  target_link_libraries(fld_helmholtz PRIVATE helmholtz::helmholtz opal_data tops_data)
   target_compile_options(fld_helmholtz PRIVATE ${CXX_FLAGS} -fno-fast-math -ffp-contract=off
     $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
   target_link_options(fld_helmholtz INTERFACE $<$<CONFIG:Debug>:-fsanitize=address,undefined>)

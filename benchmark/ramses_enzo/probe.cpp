@@ -15,6 +15,7 @@
 #include "constants.hpp"
 #include "dark_matter_detail.hpp"
 #include "opacities.hpp"
+#include "opacity_tables.hpp"
 
 namespace {
 
@@ -132,12 +133,8 @@ void leapfrog(int order, bool check) {
 
 // Reuse the native coordinates for coverage only. The old and new
 // production libraries do all searching, hole checks and interpolation.
-struct TopsRow {
-    double logT;
-    int first, last, offset;
-};
-constexpr auto missing = std::numeric_limits<std::int32_t>::min();
-#include "tops/grid.inc"
+using opacity_tables::temperatures;
+using opacity_tables::logDensities;
 
 void checkTables() {
     auto const check = [](double t, double r) {

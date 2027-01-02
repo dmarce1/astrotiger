@@ -1,0 +1,23 @@
+cmake_minimum_required(VERSION 3.18)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  project(OctoIIData LANGUAGES CXX)
+endif()
+
+if(NOT TARGET bsk24_data)
+  add_subdirectory(bsk24)
+endif()
+
+add_library(opal_data STATIC)
+add_library(tops_data STATIC tops/grid.cpp)
+foreach(z IN ITEMS 0000 0001 0003 0010 0020 0040 0100 0200 0300 0400 0600 0800 1000)
+  target_sources(opal_data PRIVATE opal/z${z}.cpp)
+  target_sources(tops_data PRIVATE tops/z${z}.cpp tops/s${z}.cpp)
+endforeach()
+foreach(target IN ITEMS opal_data tops_data)
+  target_compile_features(${target} PRIVATE cxx_std_17)
+  target_include_directories(${target} INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}")
+endforeach()
+
+if(NOT TARGET helmholtz_data)
+  add_subdirectory(helmholtz)
+endif()

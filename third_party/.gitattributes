@@ -1,5 +1,0 @@
-# The generated binary64 literals and Timmes' reference table encode the same data.
-helmholtz/src/embedded/*.cpp linguist-generated=true -diff -text
-helmholtz/data/helm_table.dat -diff -text
-# Preserve the original Fortran sources and their published checksums.
-helmholtz/third_party/timmes/* -text -whitespace

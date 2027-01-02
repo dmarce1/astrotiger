@@ -23,7 +23,7 @@ work=$(mktemp -d /var/tmp/octoII_merger.XXXXXXXX)
 m=$PWD/benchmark/movie_review/stars
 g++ -std=c++23 -flto=1 -fopenmp -O3 -march=native -fno-fast-math -ffp-contract=off \
     -ffunction-sections -fdata-sections -Wl,--gc-sections -Wall -Wextra -Isrc -Iinclude \
-    src/{fo_ccz4,tov,bsk24,valencia}.cpp "$m/evolve.cpp" -o "$work/ns"
+    -Idata/bsk24 src/{fo_ccz4,tov,bsk24,valencia}.cpp data/bsk24/bsk24_segments.cpp "$m/evolve.cpp" -o "$work/ns"
 pushd "$work"
 mkdir control long
 ./ns control/p 28 .98 200 20 .29 615 3 .32 >control/orb

@@ -11,7 +11,7 @@ set(BUILD_TESTING OFF)
 find_path(MATHLIB_INCLUDE_DIR mathlib/physics/periodic_table.hpp
     HINTS "${root}/../mathlib/include" REQUIRED)
 add_compile_definitions(OCTOII_NUCLEAR OCTOII_REACTIVE_HYDRO OCTOII_HELMHOLTZ)
-add_subdirectory("${root}/third_party/helmholtz" helmholtz EXCLUDE_FROM_ALL)
+add_subdirectory("${root}/src/helmholtz" helmholtz EXCLUDE_FROM_ALL)
 add_library(chemistry STATIC "${root}/src/chemistry.cpp")
 target_include_directories(chemistry PUBLIC "${root}/include" PRIVATE "${MATHLIB_INCLUDE_DIR}")
 add_subdirectory("${root}/src/nuclear" nuclear EXCLUDE_FROM_ALL)

@@ -1,6 +1,6 @@
 # Distributed Double_Det evolution
 
-Use the [merger driver](../DWD_MERGER.md) with the James, Helmholtz and
+Use the [merger driver](DWD_MERGER.md) with the James, Helmholtz and
 aprox13 options enabled. Add `-DOCTOII_CUDA=ON` for device support.
 Set `-DOCTOII_WITH_APEX=ON` with an APEX-enabled HPX build to collect
 the action and phase labels below.

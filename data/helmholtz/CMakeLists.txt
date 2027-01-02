@@ -1,0 +1,7 @@
+add_library(helmholtz_data STATIC)
+foreach(field IN ITEMS f fd ft fdd ftt fdt fddt fdtt fddtt dpdf dpdfd dpdft dpdfdt ef efd eft efdt xf xfd xft xfdt)
+  target_sources(helmholtz_data PRIVATE embedded/${field}.cpp)
+endforeach()
+target_compile_features(helmholtz_data PRIVATE cxx_std_17)
+target_include_directories(helmholtz_data INTERFACE "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>")
+set_target_properties(helmholtz_data PROPERTIES POSITION_INDEPENDENT_CODE ON)

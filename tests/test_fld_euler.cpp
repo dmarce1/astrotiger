@@ -124,6 +124,55 @@ auto snapshot(Euler const &s) {
     return values;
 }
 
+void stepLimits() {
+    // The second locality has no cells on this layout, but must still
+    // participate in the moving-material reduction.
+    fld::Layout const single{{0, amr::Region<3>(width)}};
+    auto const counters = [](Euler const &s) {
+        auto const &gas = s.gas();
+        return std::array{s.ownedCells(), gas.payloadBytes(), gas.packets(),
+            gas.lastCellUpdates(), std::size_t(gas.lastFineSteps())};
+    };
+
+    {
+        Euler fixed(single, width, {0., 30., 1., true}, material(0.), pulse);
+        auto const before = snapshot(fixed);
+        auto const counts = counters(fixed);
+        double const limit = fixed.radiationStepLimit();
+        require(std::isinf(limit) && limit > 0., "Fixed material radiation step limit");
+        compare(before, snapshot(fixed), 0., "Fixed step limit changed fields or clock");
+        require(counts == counters(fixed), "Fixed step limit changed counters");
+    }
+
+    auto const moving = [&](fld::Layout const &grid, bool singlePatch) {
+        constexpr double velocity = .04;
+        Euler s(grid, width, {0., 30., 1.}, material(velocity), pulse);
+        auto const before = snapshot(s);
+        auto const counts = counters(s);
+
+        // The prescribed state has unit density and x-velocity only.
+        // Evaluate the signal from the initial data and physical cell width.
+        double localRate = 0.;
+        cells(s, [&](int level, auto const &x, auto const &, auto, double) {
+            double const rate = (velocity + 2. * std::sqrt(pulse(level, x))) *
+                (width * amr::refinementPower(level));
+            localRate = std::max(localRate, rate);
+        });
+        auto const bounds = dist::maximum({localRate, double(!s.ownedCells()), 0., 0.});
+        double const limit = s.radiationStepLimit();
+        double const expected = .4 / bounds[0];
+        require(std::isfinite(expected) && expected > 0. && std::isfinite(limit) &&
+            std::abs(limit - expected) <= 8. * std::numeric_limits<double>::epsilon() * expected,
+            "Moving material radiation step limit");
+        require(!singlePatch || (bounds[1] != 0.) == (dist::sites() > 1),
+            "Single-patch radiation step limit did not exercise an empty owner");
+        compare(before, snapshot(s), 0., "Moving step limit changed fields or clock");
+        require(counts == counters(s), "Moving step limit changed counters");
+    };
+    moving(single, true);
+    moving(layout(true), false);
+}
+
 void stationary() {
     auto const grid = layout(true);
     Euler s(grid, width, {0., 30., 1., true}, material(0), pulse);
@@ -380,6 +429,7 @@ int run(po::variables_map &vm) {
         globalOptions.amr.ratio = 2;
         globalOptions.amr.levels = 1;
         globalOptions.amr.parallel = false;
+        stepLimits();
         stationary();
         recoil(true);
         recoil(false);

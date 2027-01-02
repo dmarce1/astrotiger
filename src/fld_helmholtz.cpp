@@ -18,7 +18,7 @@ namespace {
     using Exchange = HelmholtzExchange;
 
     // GN93hz (10/03/95), relative metal mass fractions, and the same atomic
-    // weights as src/tops/scattering.py. Compile the normalized mixture once.
+    // weights as tools/tops/scattering.py. Compile the normalized mixture once.
     constexpr auto metal = [] {
         struct Element {
             int charge;
