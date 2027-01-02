@@ -7,7 +7,7 @@
 - [Dependencies and build tools](#dependencies-and-build-tools)
 
 Counts describe tracked files in `src/` and `include/` after the header
-renames on the `b2932f47` source-layout baseline. The library inventory
+renames on the `ca97f198` source-layout baseline. The library inventory
 covers the root project, its CMake modules and subprojects, and the checked-in
 standalone benchmark projects and injectable CMake modules. Dependencies in
 the tables are direct links or required headers and generated inputs. Object
@@ -17,25 +17,30 @@ libraries compile source for a consumer without producing a separate archive.
 
 | Suffix | `src/` | `include/` | Purpose and examples |
 | --- | ---: | ---: | --- |
-| `.cpp` | 219 | 0 | C++ translation units, such as [AMR hydro](../src/amr_hydro.cpp) and the [MCFLD mesh](../src/mcfld/mesh.cpp). |
+| `.cpp` | 221 | 0 | C++ translation units, such as [AMR hydro](../src/amr_hydro.cpp) and the [MCFLD mesh](../src/mcfld/mesh.cpp). |
 | `.cu` | 37 | 0 | CUDA translation units, such as the [backend](../src/cuda_backend.cu). |
-| `.hpp` | 194 | 468 | C++ headers GCC can parse with their configured inputs. Examples include the [CUDA runtime wrapper](../src/cuda_common.hpp), [physical constants](../include/physical_constants.hpp), and the [Microphysics EOS adapter](../src/nuclear/eos.hpp). |
-| `.cuh` | 41 | 0 | CUDA-compiler headers and device-code fragments, such as the [CUDA Bernstein evaluator](../src/cuda_bernstein.cuh) and the [hydro advance fragment](../src/cuda_hydro_advance.cuh). |
+| `.hpp` | 197 | 477 | C++ headers GCC can parse with their configured inputs. Examples include the [CUDA runtime wrapper](../src/cuda_common.hpp), [physical constants](../include/physical_constants.hpp), and the [Microphysics EOS adapter](../src/nuclear/eos.hpp). |
+| `.cuh` | 38 | 1 | CUDA-compiler headers and device-code fragments, such as the [CUDA Bernstein evaluator](../src/cuda_bernstein.cuh) the [hydro advance fragment](../src/cuda_hydro_advance.cuh), and [BFP CUDA operations](../include/bfp/cuda.cuh). |
 | `.ipp` | 33 | 12 | Implementation fragments that rely on their including context, such as [AMR hydro stepping](../src/amr_hydro_step.ipp) and [subgrid flux](../include/hyper_subgrid/flux.ipp). |
-| `.inc` | 43 | 7 | Textual fragments or data inserted into C++. Examples include the [linear GR catalog](../src/linear_gr_catalog.inc), [gravity device dispatch](../include/amr_gravity_device.inc), and checked-in generated [OPAL](../src/opal/z0000.inc), [TOPS](../src/tops/grid.inc), and [BSk24](../src/bsk24_segments.inc) data. |
+| `.inc` | 2 | 7 | Textual fragments inserted into C++, such as the [linear GR catalog](../src/linear_gr_catalog.inc) and [gravity device dispatch](../include/amr_gravity_device.inc). |
 | `.f90` | 1 | 0 | The [Fortran bridge](../src/nuclear/net90_bridge.f90) to the net90 CPU network. |
 | `.hpp.in` | 1 | 0 | Compound suffix for the [nuclear configuration template](../src/nuclear/nuclear_config.hpp.in), expanded by CMake to a build-tree header. |
 | `.cmake` | 6 | 0 | Included build modules, such as [CUDA targets](../src/cuda.cmake) and [floating-point options](../src/floating_point.cmake). |
-| `.txt` | 2 | 0 | The conventional `CMakeLists.txt` entry points for [MCFLD](../src/mcfld/CMakeLists.txt) and [nuclear](../src/nuclear/CMakeLists.txt). |
-| `.py` | 6 | 0 | Source preparation utilities, including the [net90 CUDA generator](../src/nuclear/prepare_gpu90.py), [OPAL generator](../src/opal/generate.py), and [TOPS generator](../src/tops/generate.py). |
+| `.txt` | 3 | 0 | The conventional `CMakeLists.txt` entry points for [MCFLD](../src/mcfld/CMakeLists.txt), [nuclear](../src/nuclear/CMakeLists.txt), and [Helmholtz](../src/helmholtz/CMakeLists.txt). |
+| `.py` | 3 | 0 | The nuclear source preparation scripts, including the [net90 CUDA generator](../src/nuclear/prepare_gpu90.py). |
 | `.md` | 0 | 1 | Provenance for the [vendored mathlib headers](../include/third_party/mathlib/README.md). |
-| **Total** | **583** | **488** | |
+| **Total** | **542** | **498** | |
 
-The counts include checked-in table fragments. The nuclear build generates
+The checked-in generated table sources are under [data/](../data), outside the
+suffix counts. The [OPAL](../tools/opal/generate.py),
+[TOPS](../tools/tops/generate.py), and [BSk24](../tools/bsk24/import.py)
+regeneration tools live under [tools/](../tools). The nuclear build generates
 `nuclear_config.hpp`, Microphysics provider headers (including the
 `COPYONLY` outputs `eos.H` and `fundamental_constants.H`), and, for net90,
 Fortran sources and optional `gpu90_{tables,rhs}.inc` fragments in the build
-tree. See the [nuclear build rules](../src/nuclear/CMakeLists.txt).
+tree. The first-party `eos.hpp` source keeps its host-parsable C++ name,
+and the build supplies the exact `<eos.H>` spelling required by upstream
+Microphysics. See the [nuclear build rules](../src/nuclear/CMakeLists.txt).
 
 ## Main build libraries
 
@@ -47,7 +52,7 @@ otherwise. A dash indicates no direct linked target or extra header provider.
 | --- | --- | --- |
 | `chemistry` | Primordial chemistry, including Abel reaction, rate, and cooling kernels | mathlib periodic-table headers. |
 | `linear_gr` | Linearized GR evolution | `dg_transforms`. |
-| `fo_ccz4` | Full spacetime evolution, Valencia GRHD, GRMHD, and relativistic stellar models | `dg_transforms`. |
+| `fo_ccz4` | Full spacetime evolution, Valencia GRHD, GRMHD, and relativistic stellar models | `dg_transforms`, `bsk24_data`. |
 | `fo_ccz4_inspiral` | Binary-inspiral diagnostics | `fo_ccz4`; OpenMP C++ when found. [Build rules](../cmake/binary_inspiral.cmake) |
 | `linear_gr_valencia` | Linearized gravity coupled to Valencia hydro | `linear_gr`, `fo_ccz4`; local FFTW when available for the multidimensional scalar-vector-tensor projection. |
 | `gr_radiation` | Local GR radiation physics and transport | `fo_ccz4`. [Build rules](../src/grrad.cmake) |
@@ -60,16 +65,19 @@ otherwise. A dash indicates no direct linked target or extra header provider.
 | `amr_physical`, `amr_volume_tube`, `amr_mhd_tube` | Planar and volume hydro and MHD AMR problem libraries | Each links `amr_parallel`. [Physical](../cmake/amr_physical.cmake), [volume tube](../cmake/amr_volume_tube.cmake), [MHD tube](../cmake/amr_mhd_tube.cmake) |
 | `relativistic_order_{1,2,3,4}` (object) | Order-specific instantiations for the relativistic AMR driver | `amr_parallel`, `fo_ccz4`. [Build rules](../cmake/relativistic_amr.cmake) |
 | `cosmology` | Cosmological expansion, Boltzmann evolution, and recombination | — |
-| `gravity` | Gravity, FMM, multipoles, and self-consistent field | Local FFTW when available. `OCTOII_JAMES` adds James isolated boundaries. |
+| `gravity` | Gravity, FMM, multipoles, and self-consistent field | Local FFTW when available; `astro_cuda` with CUDA. `OCTOII_JAMES` adds James isolated boundaries. |
 | `lpt` | Initial-condition generation | `cosmology`; adds local FFTW and `HPX::hpx` for local 2LPT when FFTW is available, and `FFTW3::fftw3_hpx` with `OCTOII_DISTRIBUTED_2LPT`. |
 | `dark_matter` | Particle evolution, halo finding, light cones, and their I/O | `gravity`, `cosmology`, `HDF5::HDF5`; `octoII_apex` with APEX; `astro_cuda` with CUDA and local FFTW. |
 | `fld` | Flux-limited diffusion and AMR remapping/reductions | `amr_parallel`; `fld_cuda` with CUDA. |
-| `fld_euler` | Coupled moving-mesh FLD and Euler hydro | `fld`, `amr_hydro`. [Build rules](../cmake/fld_euler.cmake) |
+| `fld_euler` | Coupled FLD and Euler hydrodynamics | `fld`, `amr_hydro`. [Build rules](../cmake/fld_euler.cmake) |
 | `dust_thermal` | Dust phase and temperature evolution, including Planck means | `dust`. |
 | `curvature_synchrotron` | Pulsar curvature and synchrotron emission | `dg_transforms`. [Build rules](../cmake/curvature_synchrotron.cmake) |
 | `octoII_stacktrace` | Crash diagnostics | Non-MSVC builds link `Boost::headers`, `Libbacktrace::libbacktrace`, and the platform dynamic-loading libraries. |
 | `octoII_apex` | APEX instrumentation adapter | `HPX::hpx` built with APEX; enabled by `OCTOII_WITH_APEX`. |
-| `helmholtz` (bundled, static by default) | Timmes EOS evaluator, inverse temperature solver, and embedded table | Shared OctoII constants header. Built when `OCTOII_HELMHOLTZ` or a nuclear network is selected. [Build rules](../third_party/helmholtz/CMakeLists.txt) |
+| `helmholtz` (bundled, static by default) | Timmes EOS evaluator and inverse temperature solver | `helmholtz_data` and the shared OctoII constants header. Built when `OCTOII_HELMHOLTZ` or a nuclear network is selected. [Build rules](../src/helmholtz/CMakeLists.txt) |
+| `bsk24_data` | Generated BSk24 neutron-star EOS segments | Linked by `fo_ccz4` and the standalone stellar movie benchmark. [Build rules](../data/bsk24/CMakeLists.txt) |
+| `helmholtz_data` | Embedded Timmes EOS interpolation tables | Linked by `helmholtz`. [Build rules](../data/helmholtz/CMakeLists.txt) |
+| `opal_data`, `tops_data` | OPAL radiative opacity and TOPS opacity/scattering tables | Both link into `octoII` and the optional `fld_helmholtz` check library. [Build rules](../data/CMakeLists.txt) |
 | `astro_helmholtz` | Newtonian Helmholtz EOS and Saha integration | `dg_transforms`, `helmholtz::helmholtz`; `astro_nuclear` when selected. Requires `OCTOII_HELMHOLTZ`. |
 | `astro_nuclear` | Nuclear network and optional reacting hydro adapters | `chemistry`, `helmholtz::helmholtz`; `astro_cuda` with CUDA; mathlib headers for the hydro adapter. `OCTOII_NUCLEAR_NETWORK` selects one provider and its generated inputs. [Build rules](../src/nuclear/CMakeLists.txt) |
 | `white_dwarf` | White-dwarf stellar models | `gravity`, `astro_helmholtz`; needs Helmholtz and a nuclear network. |
@@ -112,7 +120,7 @@ libraries when the same recipe also runs checks.
 - `dg_transforms` supplies the OctoII headers, C++23, and native CPU options.
   `grid_io` supplies Silo headers and links HDF5, Silo and `chemistry`,
   plus `octoII_apex` or `astro_cuda` when enabled.
-- `dust` supplies the `amr_hydro` interface. [BFP](../bfp/CMakeLists.txt)
+- `dust` supplies the `amr_hydro` interface. [BFP](../cmake/bfp.cmake)
   declares `bfp` as a header-only interface for CPU and CUDA consumers.
 - `helmholtz::helmholtz` and `FFTW3::fftw3_hpx` are aliases of the
   corresponding bundled libraries. `Libbacktrace::libbacktrace` is an
