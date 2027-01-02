@@ -4,7 +4,7 @@
 #include <cuda_runtime.h>
 
 #include "grrad_cuda_entropy.cuh"
-#include "grrad_cuda_moment_geometry.cuh"
+#include "grrad_cuda_moment_geometry.hpp"
 #include "grrad_device.hpp"
 
 namespace grrad::gpu::moments {
