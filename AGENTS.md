@@ -92,8 +92,11 @@ files.
 Follow the [coordination policy](docs/coordination.md) for model and effort
 selection, assignments, direct wakes, file handoffs, scheduling, evidence and
 incremental integration. Always choose the most advanced available version
-within the selected model family. Apply the policy's usage comparison before
-assigning Max or Ultra to a worker.
+within the selected model family. Master always uses the newest Astra at Ultra.
+Only three worker settings require prior user approval through a clickable
+question. They are Astra Ultra, Astra Max and Sol Ultra. Master may choose
+all other supported settings, including Sol Max, Terra Max and Ultra, and
+Luna Max and Ultra.
 
 ## Completing OctoII tasks
 

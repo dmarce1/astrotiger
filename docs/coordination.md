@@ -26,28 +26,26 @@ implementation and verification to a less expensive worker. First check for a
 missing file, tool, permission or test input. More reasoning cannot supply it.
 Reuse existing evidence and keep idle checks short.
 
-### When Max or Ultra is allowed
+### Approval for model and effort settings
 
-Master has standing approval for Astra Ultra. A **Luna, Terra or Sol** worker
-may use a supported **Max or Ultra** setting without additional approval when
-its expected total usage for comparable work is no greater than that of the
-latest **Astra at Extra-High**. Equality qualifies. Record the basis for the
-comparison in the assignment. This exception permits the higher effort when
-useful. It does not make it the default.
+**Master always uses the most advanced available Astra version at Ultra.**
+This standing instruction applies to interactive work and scheduled reviews.
 
-Use the applicable [OpenAI credit rate card](https://help.openai.com/en/articles/12642688-chatgpt-rate-card-for-plus-pro-and-business)
-and comparable task receipts or a conservative usage bound. Compare the same
-scope, context, tools and speed. Count uncached input, cached input and output
-separately, including billed reasoning. Sum tokens times each applicable
-rate per million, divide by one million and include applicable tool charges.
-Avoid double-counting cached input. A lower token rate alone cannot establish
-a lower task total. [Reasoning effort can change usage](https://help.openai.com/en/articles/20001516-managing-usage-with-gpt-6-astra-in-chatgpt-and-codex).
+Only three worker settings require prior user approval. Ask with a clickable
+choice before assigning **Astra Ultra**, **Astra Max** or **Sol Ultra**.
+All other supported settings are at master's discretion.
 
-If the comparison is unknown or exceeds the threshold, use an adequate lower
-setting. If Max or Ultra is still necessary, ask the user with a clickable
-choice first. The same approval requirement applies to Max or Ultra for any
-other worker, including Astra and Claude. Never run duplicate expensive tasks
-solely to justify an effort increase.
+| Model family | Master may assign to workers | Ask the user first |
+|---|---|---|
+| Astra | All supported settings below Max and Ultra | Max, Ultra |
+| Sol | All supported settings including Max, except Ultra | Ultra |
+| Terra | All supported settings including Max and Ultra | None |
+| Luna | All supported settings including Max and Ultra | None |
+
+Use judgment about cost and difficulty within those permissions. The
+[OpenAI credit rate card](https://help.openai.com/en/articles/12642688-chatgpt-rate-card-for-plus-pro-and-business)
+helps estimate usage. It does not determine approval. Keep routine work on an
+economical setting and record the reason for a higher effort assignment.
 
 ## Assign work that can proceed in parallel
 
