@@ -7,8 +7,8 @@
 #include <helmholtz/device.hpp>
 
 #include "physical_constants.hpp"
-#include "gpu90_rates.cuh"
-#include "gpu90_solve.cuh"
+#include "gpu90_rates.hpp"
+#include "gpu90_solve.hpp"
 
 namespace nuclear::gpu90 {
 

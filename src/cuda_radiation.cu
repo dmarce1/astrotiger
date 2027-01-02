@@ -10,7 +10,7 @@
 #include <cuda_runtime.h>
 
 #include "cuda_bernstein.cuh"
-#include "cuda_common.cuh"
+#include "cuda_common.hpp"
 #include "cuda_gray_closure.cuh"
 #include "cuda_hydro.hpp"
 #include "cuda_radiation.hpp"

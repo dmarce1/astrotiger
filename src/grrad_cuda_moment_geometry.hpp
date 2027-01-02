@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cmath>
+
 #include <cuda_runtime.h>
 
 #include "grrad_cuda_moment_data.hpp"

@@ -12,7 +12,7 @@
 #include "grrad_cuda_ps.hpp"
 #include "grrad_cuda_shells.cuh"
 #include "grrad_cuda_three.hpp"
-#include "grrad_device.cuh"
+#include "grrad_device.hpp"
 
 namespace grrad::gpu::collisions {
 namespace {

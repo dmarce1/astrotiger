@@ -4,7 +4,7 @@
 
 #include <cuda_runtime.h>
 
-#include "cuda_common.cuh"
+#include "cuda_common.hpp"
 #include "cuda_gravity_heat.cuh"
 #include "cuda_owner_gravity.hpp"
 

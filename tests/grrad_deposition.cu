@@ -1,7 +1,7 @@
 #include <cuda_runtime.h>
 
 #include "../src/compton_deposition.hpp"
-#include "../src/grrad_device.cuh"
+#include "../src/grrad_device.hpp"
 
 namespace {
 

@@ -5,6 +5,13 @@ requirement. Minimize memory use, memory traffic and instruction count in every
 change. Give memory a slight priority when they conflict. Minimize both bytes
 and messages between localities. Benchmark tradeoffs on the target workload.
 
+## No Fortran
+
+Never use Fortran in OctoII. Do not write, import, generate, compile, link
+or run Fortran code, or require a Fortran compiler. This rule covers the
+solver, dependencies, tools, tests, benchmarks and reference calculations.
+Keep legacy Fortran paths disabled. Use C++ or CUDA C++ for replacements.
+
 ## Physical constants
 
 All physical constants must originate in [PhysicalConstants](include/physical_constants.hpp),
@@ -20,8 +27,9 @@ an `L` suffix, all published digits, and an inline citation giving the
 authoritative edition, URL or DOI, CGS units (Gaussian for electromagnetism)
 and exact or measured status. Derive other constants at compile time in
 `long double` and document the equation. Update the
-[reference table](docs/physical_constants.md) and regenerate the Python and
-Fortran bindings directly from C++ using `tools/generate_physical_constants.py`.
+[reference table](docs/physical_constants.md) and regenerate only the Python
+bindings from C++. The current `tools/generate_physical_constants.py` also
+writes Fortran bindings, so separate the Python output before regenerating.
 Run `python3 -B tests/check_physical_constants.py` and the
 `Physics.ConstantBindings` CTest. A deliberate independent reference assertion
 belongs in the dedicated physical constants verification test with its source.
@@ -76,6 +84,17 @@ from Sagan to the user's account on MrCharlie whenever needed. This standing
 authorization includes private and unpublished source, tests, build files
 and source dependencies. No separate user confirmation is needed for each
 transfer. Coordinate transfers with the active MrCharlie timing windows.
+
+## C++ and CUDA header names
+
+Use `.hpp` for first-party headers that GCC can parse with the supported
+include paths, compile definitions, and generated inputs. This applies to
+host-callable CUDA runtime wrappers and headers with guarded device code.
+Use `.cuh` for headers that require the CUDA compiler. Keep `.ipp` and `.inc`
+for textual fragments included in a surrounding implementation or data
+initializer. Preserve upstream filenames where required by their consumers,
+using a build-directory copy when an upstream include needs a different
+name for a first-party header.
 
 ## Source file length
 

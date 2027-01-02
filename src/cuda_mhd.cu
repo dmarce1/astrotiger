@@ -8,10 +8,10 @@
 
 #include <cuda_runtime.h>
 
-#include "cuda_common.cuh"
+#include "cuda_common.hpp"
 #include "cuda_mhd.hpp"
 #include "cuda_mhd_faces.hpp"
-#include "cuda_mhd_flux.cuh"
+#include "cuda_mhd_flux.hpp"
 
 namespace astro_cuda::mhd {
 namespace {

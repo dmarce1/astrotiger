@@ -13,9 +13,9 @@
 #include <cufft.h>
 
 #include "physical_constants.hpp"
-#include "cuda_common.cuh"
-#include "cuda_p3m_mesh.cuh"
+#include "cuda_common.hpp"
 #include "cuda_p3m_mesh.hpp"
+#include "cuda_p3m_multiplier.hpp"
 
 namespace astro_cuda {
 namespace {

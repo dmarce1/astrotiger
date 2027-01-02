@@ -14,7 +14,7 @@
 #include <cuda_runtime.h>
 
 #include "amr_collectives.hpp"
-#include "cuda_common.cuh"
+#include "cuda_common.hpp"
 #include "fld_euler_gpu.cuh"
 #include "fld_gpu.hpp"
 #include "fld_gpu_reduce.cuh"

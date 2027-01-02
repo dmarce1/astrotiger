@@ -10,7 +10,7 @@
 
 #include "compton_deposition.hpp"
 #include "grrad_cuda_kinetics.hpp"
-#include "grrad_device.cuh"
+#include "grrad_device.hpp"
 
 namespace grrad::gpu::collisions {
 namespace {

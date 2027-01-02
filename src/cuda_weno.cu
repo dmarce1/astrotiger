@@ -5,7 +5,7 @@
 #include <memory>
 #include <mutex>
 
-#include "cuda_common.cuh"
+#include "cuda_common.hpp"
 #include "cuda_weno.hpp"
 
 namespace astro_cuda::weno {

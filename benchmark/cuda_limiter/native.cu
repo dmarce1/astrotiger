@@ -8,7 +8,7 @@
 
 #include <cuda_runtime.h>
 
-#include "cuda_common.cuh"
+#include "cuda_common.hpp"
 #include "cuda_hydro_limiter.cuh"
 
 namespace hydro = astro_cuda::hydro;

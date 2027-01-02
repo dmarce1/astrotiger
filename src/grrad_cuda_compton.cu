@@ -16,7 +16,7 @@
 #include "grrad_cuda_scatter.cuh"
 #include "grrad_cuda_shells.cuh"
 #include "grrad_cuda_three.hpp"
-#include "grrad_device.cuh"
+#include "grrad_device.hpp"
 
 namespace grrad::gpu::collisions {
 namespace {

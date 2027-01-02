@@ -7,7 +7,7 @@
 
 #include <cuda_runtime.h>
 
-#include "cuda_common.cuh"
+#include "cuda_common.hpp"
 #include "cuda_species_positivity.hpp"
 #include "species_transport.hpp"
 

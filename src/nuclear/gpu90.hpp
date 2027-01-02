@@ -10,9 +10,9 @@
 #include <helmholtz/device.hpp>
 
 #ifdef __CUDACC__
-#include "cuda_common.cuh"
+#include "cuda_common.hpp"
 #endif
-#include "gpu90_step.cuh"
+#include "gpu90_step.hpp"
 
 namespace nuclear::gpu {
 

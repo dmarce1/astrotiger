@@ -7,7 +7,7 @@
 #include <cuda_runtime.h>
 
 #include "physical_constants.hpp"
-#include "cuda_common.cuh"
+#include "cuda_common.hpp"
 #include "fld_material.hpp"
 #include "planck.hpp"
 

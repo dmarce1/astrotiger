@@ -4,7 +4,7 @@
 #include <cstddef>
 #include <stdexcept>
 
-#include "cuda_common.cuh"
+#include "cuda_common.hpp"
 #include "cuda_species_volume.hpp"
 
 namespace astro_cuda::species_device {

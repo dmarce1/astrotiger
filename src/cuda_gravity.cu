@@ -9,7 +9,7 @@
 
 #include <cuda_runtime.h>
 
-#include "cuda_common.cuh"
+#include "cuda_common.hpp"
 #include "cuda_gravity.hpp"
 
 namespace astro_cuda {

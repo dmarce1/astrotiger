@@ -4,7 +4,7 @@
 #include <vector>
 
 #include "grrad_cg.hpp"
-#include "grrad_device.cuh"
+#include "grrad_device.hpp"
 
 namespace grrad::detail {
 namespace {

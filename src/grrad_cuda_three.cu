@@ -11,7 +11,7 @@
 
 #include "grrad_cuda_three.hpp"
 #include "grrad_cuda_three_rates.cuh"
-#include "grrad_device.cuh"
+#include "grrad_device.hpp"
 
 namespace grrad::gpu::collisions {
 namespace three {

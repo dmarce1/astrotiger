@@ -15,7 +15,7 @@
 #include <cuda_runtime.h>
 
 #include "physical_constants.hpp"
-#include "cuda_common.cuh"
+#include "cuda_common.hpp"
 #include "cuda_euler_field.hpp"
 #include "cuda_euler_particles.cuh"
 #include "cuda_gravity.hpp"

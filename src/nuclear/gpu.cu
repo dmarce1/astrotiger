@@ -12,12 +12,12 @@
 
 #include "../helmholtz_inversion.hpp"
 #include "backend.hpp"
-#include "cuda_common.cuh"
+#include "cuda_common.hpp"
 #include "detonation.hpp"
 #include "nuclear_gpu.hpp"
 #include "nuclear_gpu_helmholtz.hpp"
 #ifdef OCTOII_GPU_NET90
-#include "gpu90.cuh"
+#include "gpu90.hpp"
 #else
 #include "gpu_micro.cuh"
 #ifdef NEW_NETWORK_IMPLEMENTATION
