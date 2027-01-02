@@ -1,4 +1,4 @@
-// The Timmes table is embedded once in dmarce1/helmholtz.
+// The Timmes table is compiled once in helmholtz_data.
 #include <algorithm>
 #include <cfenv>
 #include <cmath>

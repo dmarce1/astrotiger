@@ -812,7 +812,7 @@ apply to the evolved fields and clocks.
 
 [Springel et al. (2021), pp. 41–42](https://arxiv.org/pdf/2010.03567#page=41)
 discuss the importance of summation order when reproducing distributed
-simulations. The [production drag kernel](../../DUST.md#simultaneous-drag-across-sizes)
+simulations. The [production drag kernel](../../docs/DUST.md#simultaneous-drag-across-sizes)
 now fixes the order of reductions without moving conserved records.
 The two-owner `BinsRaw` run keeps both the grain definitions and the
 populations in reverse order. It compares each output with its original

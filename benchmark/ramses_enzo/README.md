@@ -160,10 +160,19 @@ from each tree, with `driver` set to the same absolute path and `out` to
 a different output directory for each revision, use Bash and GCC as follows.
 
 ```bash
+export TMPDIR=/var/tmp
 mkdir -p "$out"
-g++ -std=c++23 -O3 -DNDEBUG -march=native -pthread -Iinclude -Isrc \
+# Use the probe's coordinate grid even when comparing a pre-library checkout.
+grid="$(dirname "$driver")/../../data"
+tables=("$grid/tops/grid.cpp")
+if [[ -d data/opal ]]; then
+    cmake -S data -B "$out/data-build" -DCMAKE_BUILD_TYPE=Release
+    cmake --build "$out/data-build" --target opal_data tops_data
+    tables=("$out/data-build/libopal_data.a" "$out/data-build/libtops_data.a")
+fi
+g++ -std=c++23 -O3 -DNDEBUG -march=native -pthread -Iinclude -Isrc -I"$grid" \
   "$driver" src/{gravity,gravity_multipole,gravity_fmm,constants,cosmology,dark_matter,opal}.cpp \
-  -o "$out/probe"
+  "${tables[@]}" -o "$out/probe"
 "$out/probe" --check > "$out/data"
 ```
 

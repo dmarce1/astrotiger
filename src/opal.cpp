@@ -1,9 +1,7 @@
-// OPAL Type 1 Rosseland extinction and TOPS absorption and scattering. See OPAL.md.
+// OPAL Type 1 Rosseland extinction and TOPS absorption and scattering. See docs/OPAL.md.
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstddef>
-#include <cstdint>
 #include <functional>
 #include <iterator>
 #include <limits>
@@ -11,42 +9,13 @@
 #include <stdexcept>
 
 #include "constants.hpp"
+#include "opacity_tables.hpp"
 #include "opacities.hpp"
 #include "stellar_opacities.hpp"
 
 namespace {
 
-// GN93hz prints log10(kappa) to three decimal places. Keep all those digits,
-// with the same marker for 9.999 and the omitted high-density tails.
-struct Table {
-    double X;
-    std::int16_t milliDex[70][19];
-};
-
-#include "opal/z0000.inc"
-#include "opal/z0001.inc"
-#include "opal/z0003.inc"
-#include "opal/z0010.inc"
-#include "opal/z0020.inc"
-#include "opal/z0040.inc"
-#include "opal/z0100.inc"
-#include "opal/z0200.inc"
-#include "opal/z0300.inc"
-#include "opal/z0400.inc"
-#include "opal/z0600.inc"
-#include "opal/z0800.inc"
-#include "opal/z1000.inc"
-
-struct TopsRow {
-    double logT;
-    std::uint8_t first;
-    std::uint8_t last;
-    std::uint16_t offset;    // Add the global density index to address this packed row.
-};
-
-constexpr auto missing = std::numeric_limits<std::int32_t>::min();
-
-#include "tops/grid.inc"
+using namespace opacity_tables;
 
 struct Layer {
     double Z;
@@ -60,11 +29,21 @@ struct Layer {
       : Z(z), tables(rosseland), planck(absorption), scattering(electrons) {}
 };
 
-constexpr Layer layers[] = {{0., z0000, p0000, s0000}, {.0001, z0001, p0001, s0001},
-    {.0003, z0003, p0003, s0003}, {.001, z0010, p0010, s0010}, {.002, z0020, p0020, s0020},
-    {.004, z0040, p0040, s0040}, {.01, z0100, p0100, s0100}, {.02, z0200, p0200, s0200},
-    {.03, z0300, p0300, s0300}, {.04, z0400, p0400, s0400}, {.06, z0600, p0600, s0600},
-    {.08, z0800, p0800, s0800}, {.10, z1000, p1000, s1000}};
+constexpr Layer layers[] = {
+    {0x0.0p+0, z0000, p0000, s0000},
+    {0x1.a36e2eb1c432dp-14, z0001, p0001, s0001},
+    {0x1.3a92a30553261p-12, z0003, p0003, s0003},
+    {0x1.0624dd2f1a9fcp-10, z0010, p0010, s0010},
+    {0x1.0624dd2f1a9fcp-9, z0020, p0020, s0020},
+    {0x1.0624dd2f1a9fcp-8, z0040, p0040, s0040},
+    {0x1.47ae147ae147bp-7, z0100, p0100, s0100},
+    {0x1.47ae147ae147bp-6, z0200, p0200, s0200},
+    {0x1.eb851eb851eb8p-6, z0300, p0300, s0300},
+    {0x1.47ae147ae147bp-5, z0400, p0400, s0400},
+    {0x1.eb851eb851eb8p-5, z0600, p0600, s0600},
+    {0x1.47ae147ae147bp-4, z0800, p0800, s0800},
+    {0x1.999999999999ap-4, z1000, p1000, s1000},
+};
 
 struct Interval {
     int lo;
@@ -194,39 +173,15 @@ double rosseland(Point const& point) {
 // Each node stays in its own bin, so one comparison gives the exact lower
 // bound, even just below a printed node or outside the table.
 double const *topsDensityUpper(double logRho) {
-    constexpr int first = int(2 * logDensities[0]);
     constexpr int count = std::size(logDensities);
-    static_assert([] {
-        for (int i = 0; i < count; ++i) {
-            if (!(first + i <= 2 * logDensities[i] && 2 * logDensities[i] < first + i + 1))
-                return false;
-        }
-        return true;
-    }());
     // locate() took log10 of a positive finite double.
-    int const i = std::clamp(int(std::floor(2 * logRho)) - first, 0, count - 1);
+    int const i = std::clamp(int(std::floor(2 * logRho)) - densityFirstBin, 0, count - 1);
     return logDensities + i + (logRho > logDensities[i]);
 }
 
-// The temperature grid is irregular. At 64 bins per decade no bin
-// contains two nodes. Empty bins point to the next occupied bin's row.
 TopsRow const *topsTemperatureUpper(double logT) {
-    constexpr int first = int(64 * temperatures[0].logT);
-    constexpr int last = int(64 * std::rbegin(temperatures)->logT);
-    static constexpr auto rows = [] {
-        std::array<std::uint8_t, last - first + 1> index{};
-        int next = first;
-        for (std::size_t i = 0; i < std::size(temperatures); ++i) {
-            int const bin = int(64 * temperatures[i].logT);
-            if (bin < next || i > std::numeric_limits<std::uint8_t>::max())
-                throw "TOPS temperature index needs more bins or wider entries";
-            while (next <= bin)
-                index[next++ - first] = std::uint8_t(i);
-        }
-        return index;
-    }();
-    int const bin = std::clamp(int(64 * logT), first, last);
-    auto const *row = temperatures + rows[bin - first];
+    int const bin = std::clamp(int(64 * logT), temperatureFirstBin, temperatureLastBin);
+    auto const *row = temperatures + temperatureRows[bin - temperatureFirstBin];
     return row + (logT > row->logT);
 }
 

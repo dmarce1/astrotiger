@@ -88,5 +88,5 @@ The integration tests additionally cover 2D and 3D three-level hierarchies,
 waiting corner donors, the maximum over fine siblings, a single constituent,
 rollback after a rejected step, copies made before publication and retained
 writable references. Split sources exercise the old packet path. See
-[CUDA residency](../../CUDA.md#device-residency) for the dispatch conditions
+[CUDA residency](../../docs/CUDA.md#device-residency) for the dispatch conditions
 and additional device storage.

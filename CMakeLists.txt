@@ -306,13 +306,15 @@ target_link_libraries(linear_gr PUBLIC dg_transforms)
 
 add_subdirectory(src/mcfld)
 
+include(cmake/bfp.cmake)
+add_subdirectory(data EXCLUDE_FROM_ALL)
 add_library(fo_ccz4 STATIC src/fo_ccz4.cpp src/fo_ccz4_run.cpp
   src/kerr_schild.cpp src/kerr_schild_run.cpp
   src/schwarzschild_puncture.cpp src/schwarzschild_puncture_run.cpp
   src/valencia.cpp src/valencia_coupled.cpp src/valencia_run.cpp
   src/valencia_atmosphere.cpp src/bsk24.cpp src/tov.cpp src/rotating_star.cpp src/tov_run.cpp
   src/grmhd.cpp src/grmhd_coupled.cpp)
-target_link_libraries(fo_ccz4 PUBLIC dg_transforms)
+target_link_libraries(fo_ccz4 PUBLIC dg_transforms PRIVATE bsk24_data)
 
 add_executable(ffe_pulsar benchmark/ffe/main.cpp)
 target_link_libraries(ffe_pulsar PRIVATE dg_transforms)
@@ -588,7 +590,7 @@ if(OCTOII_NUCLEAR_NETWORK AND NOT OCTOII_NUCLEAR_NETWORK MATCHES
 endif()
 
 if(OCTOII_HELMHOLTZ OR OCTOII_NUCLEAR_NETWORK)
-  add_subdirectory(third_party/helmholtz)
+  add_subdirectory(src/helmholtz)
   set_property(TARGET helmholtz_example PROPERTY EXCLUDE_FROM_ALL TRUE)
 endif()
 
@@ -836,6 +838,7 @@ add_hpx_executable(
     ${octoII_header}
 )
 set_target_properties(octoII PROPERTIES ENABLE_EXPORTS ON)
+target_link_libraries(octoII PRIVATE opal_data tops_data)
 if(BUILD_TESTING AND UNIX)
   add_subdirectory(tests/stacktrace)
 endif()
@@ -2316,7 +2319,7 @@ if(BUILD_TESTING)
     src/random.cpp
     src/constants.cpp
   )
-  target_link_libraries(octoII_tests PRIVATE gr_radiation gravity dark_matter amr_hydro HPX::hpx grid_io ${OCTOII_STACKTRACE_LIBRARY})
+  target_link_libraries(octoII_tests PRIVATE opal_data tops_data gr_radiation gravity dark_matter amr_hydro HPX::hpx grid_io ${OCTOII_STACKTRACE_LIBRARY})
   if(OCTOII_BUILD_MMS)
     target_sources(octoII_tests PRIVATE tests/test_mms.cpp tests/test_imex.cpp)
     target_link_libraries(octoII_tests PRIVATE mms_problem mms_order_1)

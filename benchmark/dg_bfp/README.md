@@ -1,6 +1,6 @@
 # Fused block floating point volume kernels
 
-This standalone experiment evaluates order 3 total-degree DG in two and three dimensions. It leaves OctoII's solver defaults unchanged. The benchmark links OctoII’s [header-only BFP library](../../bfp/README.md).
+This standalone experiment evaluates order 3 total-degree DG in two and three dimensions. It leaves OctoII's solver defaults unchanged. The benchmark links OctoII’s [header-only BFP library](../../docs/bfp/README.md).
 
 ## Build and run
 
@@ -94,7 +94,7 @@ The tests cover hand-derived cases, 960 seeded original dots, 1,280 seeded pairs
 
 ## Paired double unpacking
 
-The separate storage comparison ports [BFP's two-block loop](../../bfp/bench/cpu_field.hpp) to the DG volume kernel. The imported headers from 98a5e133 are identical to those at 87bab9f3. [The upstream results](../../bfp/docs/unpack/README.md) measure conversion alone. Unrolling can expose independent memory operations and increase register pressure, as described in [MIT-LCS-TR-938](https://publications.csail.mit.edu/lcs/pubs/pdf/MIT-LCS-TR-938.pdf#page=2). Here both timings include unpacking, native double SIMD, and output packing.
+The separate storage comparison ports [BFP's two-block loop](../bfp/cpu_field.hpp) to the DG volume kernel. The imported headers from 98a5e133 are identical to those at 87bab9f3. [The upstream results](../../docs/bfp/unpack/README.md) measure conversion alone. Unrolling can expose independent memory operations and increase register pressure, as described in [MIT-LCS-TR-938](https://publications.csail.mit.edu/lcs/pubs/pdf/MIT-LCS-TR-938.pdf#page=2). Here both timings include unpacking, native double SIMD, and output packing.
 
 The original `storage` control unpacks one block per mode. The `storage_pair` path reads two adjacent blocks of the same mode into separate halves of a 64-double row. Each load uses the stored exponent of that block. The second block reuses the output scratch only after the first is packed. A final unpaired block uses the one-block code. Decoded input scratch grows from 1,536 to 3,072 bytes in 2D and from 2,560 to 5,120 bytes in 3D. Output scratch is unchanged. The integer methods and the default nine-method timing run are unchanged.
 

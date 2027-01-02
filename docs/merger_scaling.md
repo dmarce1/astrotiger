@@ -250,7 +250,7 @@ and regrid overlap. Do not infer a size or time ratio from spacing alone.
 ## Reproduction
 
 Use a clean checkout at the frozen commit, installed HPX, James, Helmholtz and pinned aprox13
-dependencies as for [Double_Det](../DWD_MERGER.md). Run the offline tests
+dependencies as for [Double_Det](DWD_MERGER.md). Run the offline tests
 from the repository root. No Python packages are required.
 
 ```sh

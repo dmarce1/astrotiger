@@ -1,4 +1,4 @@
-// Periodic snapshot adapter for CosmicTiger's ROCKSTAR. See ROCKSTAR.md.
+// Periodic snapshot adapter for CosmicTiger's ROCKSTAR. See docs/ROCKSTAR.md.
 #include <algorithm>
 #include <array>
 #include <cmath>
