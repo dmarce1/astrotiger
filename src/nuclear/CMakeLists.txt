@@ -68,6 +68,8 @@ else()
   FetchContent_MakeAvailable(amrex_headers microphysics)
   set(m "${microphysics_SOURCE_DIR}")
   set(network "${m}/networks/${directory}")
+  # Upstream Microphysics includes the EOS adapter under this exact name.
+  configure_file(eos.hpp "${gen}/eos.H" COPYONLY)
   configure_file(microphysics_constants.hpp "${gen}/fundamental_constants.H" COPYONLY)
   set(headers "${gen}/AMReX_Config.H" "${gen}/network_properties.H" "${gen}/extern_parameters.H")
   if(NOT net STREQUAL "aprox13")
